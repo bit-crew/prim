@@ -2,7 +2,7 @@
 //! harness-install — installs and configures a coding agent.
 //!
 //! Two layers, one component:
-//!   - AGENT RUNTIME (agent.rs): Google ADK (uv), Pi, gentle-ai + Pi settings.
+//!   - AGENT RUNTIME (agent.rs): Pi + gentle-ai + Pi settings.
 //!   - AGENT CONFIG: skills (own + external) into ~/.agents/skills, plus curation
 //!     (instructions into AGENTS.md, Engram local, skill-registry refresh).
 //!
@@ -83,7 +83,6 @@ fn run_install() -> io::Result<()> {
     let dest = agents_skills_dir(&home);
     std::fs::create_dir_all(&dest)?;
 
-    ensure_uv();
     ensure_node();
     agent::install_runtime();
 
@@ -104,20 +103,6 @@ fn install_skills(dest: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Ensure uv is available (the agent runtime's ADK needs it). Installs via the
-/// official script if missing, so `harness` can set up the agent standalone.
-fn ensure_uv() {
-    if which("uv") {
-        return;
-    }
-    log("Instalando uv (requerido por el runtime del agente)...");
-    if let Some(script) = curl_text("https://astral.sh/uv/install.sh") {
-        let _ = pipe_sh(&script);
-    } else {
-        err("no se pudo descargar el instalador de uv (continuo; ADK podria fallar).");
-    }
-}
-
 /// Fetch a URL body as text (IPv4 forced).
 fn curl_text(url: &str) -> Option<String> {
     let out = Command::new("curl")
@@ -127,21 +112,6 @@ fn curl_text(url: &str) -> Option<String> {
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-/// Pipe a script to sh.
-fn pipe_sh(script: &str) -> bool {
-    use std::io::Write as _;
-    use std::process::Stdio;
-    match Command::new("sh").stdin(Stdio::piped()).spawn() {
-        Ok(mut c) => {
-            if let Some(mut stdin) = c.stdin.take() {
-                let _ = stdin.write_all(script.as_bytes());
-            }
-            c.wait().map(|s| s.success()).unwrap_or(false)
-        }
-        Err(_) => false,
-    }
 }
 
 /// Ensure Node/npx is available (external skills install via `npx skills add`).

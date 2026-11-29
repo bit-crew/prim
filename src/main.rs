@@ -67,7 +67,7 @@ const COMPONENTS: &[Component] = &[
         key: "harness",
         name: "Harness (agent)",
         description:
-            "agent runtime (ADK/Pi/gentle-ai) + skills. Use --skills-only for skills alone.",
+            "agent runtime (Pi + gentle-ai) + skills. Use --skills-only for skills alone.",
         install_path: Some("harness/install.sh"),
         in_all: true,
     },
@@ -289,7 +289,7 @@ fn interactive_select() -> Vec<&'static str> {
 
 /// Ask whether to install harness as agent runtime+skills or skills only.
 fn ask_skills_only() -> bool {
-    print!("[prim] harness: instalar el agente completo (ADK/Pi/gentle-ai) o solo skills? [completo/skills] (completo): ");
+    print!("[prim] harness: instalar el agente completo (Pi + gentle-ai) o solo skills? [completo/skills] (completo): ");
     let _ = io::stdout().flush();
     let mut line = String::new();
     if io::stdin().read_line(&mut line).is_err() {

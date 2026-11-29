@@ -1,8 +1,11 @@
 //! Agent runtime install + curation (moved here from rig).
 //!
-//! Harness owns the agent: it installs the runtime (Google ADK, Pi, gentle-ai)
-//! and configures it (Pi settings fix, instructions into AGENTS.md, Engram
-//! local, skill-registry refresh). Skills themselves are installed by the
+//! Harness owns the agent: it installs the runtime (Pi, gentle-ai) and
+//! configures it (Pi settings fix, instructions into AGENTS.md, Engram
+//! local, skill-registry refresh).
+//!
+//! Toolchains are NOT the harness's job: `uv` belongs to the rig (nix profile
+//! `vps`), Node is only pulled in because the external skills need `npx`. Skills themselves are installed by the
 //! harness skill path (install_own_skills / install_external_skills in main.rs),
 //! which the curation here calls IN-PROCESS — no `curl | sh` of install.sh.
 //!
@@ -22,24 +25,12 @@ fn note(msg: &str) {
 const CONTENT_REPO: &str = "https://github.com/bit-crew/prim.git";
 const INSTRUCTIONS_SUBPATH: &str = "harness/instructions";
 
-/// Install the agent runtime: Google ADK (uv), Pi, gentle-ai. uv is ensured by
-/// the caller (main.rs) before this runs.
+/// Install the agent runtime: Pi, gentle-ai. The harness configures its own
+/// agent; every other toolchain (uv, ZeroClaw, ...) belongs to the rig.
 pub fn install_runtime() {
-    install_adk();
     install_pi();
     install_gentle();
     configure_pi_settings();
-}
-
-/// Google Agent Development Kit (ADK) — installed globally via uv (a2a extra).
-fn install_adk() {
-    if !which("uv") || which("adk") {
-        return;
-    }
-    note("Instalando google-adk (uv tool, con extra a2a)...");
-    if !run_ok("uv", &["tool", "install", "google-adk[a2a]"]) {
-        note("fallo uv tool install google-adk (continuo)");
-    }
 }
 
 /// Pi — the base coding agent (gentle-ai refuses to run without it), so Pi
@@ -293,14 +284,6 @@ fn which(bin: &str) -> bool {
             p.is_file()
         })
     })
-}
-
-fn run_ok(program: &str, args: &[&str]) -> bool {
-    Command::new(program)
-        .args(args)
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
 }
 
 /// Fetch a URL's body as text. IPv4 forced to avoid hanging on broken IPv6.

@@ -3,9 +3,9 @@
 #
 # Downloads the prebuilt `harness-install` binary (published by GitHub Actions
 # in the "latest" release of bit-crew/prim), verifies its sha256, and runs it.
-# The binary installs the agent runtime (Google ADK, Pi, gentle-ai) and
-# configures it (skills into ~/.agents/skills, instructions into AGENTS.md,
-# Engram local, skill-registry refresh).
+# The binary installs the agent runtime (Pi, gentle-ai) and configures it
+# (skills into ~/.agents/skills, instructions into AGENTS.md, Engram local,
+# skill-registry refresh). Toolchains (uv) belong to the rig, not here.
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/bit-crew/prim/main/harness/install.sh | sh
