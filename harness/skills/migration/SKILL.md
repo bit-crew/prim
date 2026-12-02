@@ -1,5 +1,5 @@
 ---
-name: pipeline-migration
+name: migration
 description: >
   Standard process for migrating data pipelines between technologies (Cloudera/Hive → AWS EMR,
   on-prem → cloud, batch → streaming, relational → Data Lake, cloud → cloud, etc.).

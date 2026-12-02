@@ -1,9 +1,6 @@
 ---
-id: "arch:decisions"
-name: "Architectural Decisions"
+name: architect-decisions
 description: "HOW to evaluate technical decisions. Use when user asks to design architecture or choose between options."
-scope: "Architectural decision-making"
-activation: "When user asks to design, evaluate options, or make technical decisions"
 tags: [architecture, decisions]
 allowed-tools: [Read, Write, Edit, Glob, Grep]
 ---
