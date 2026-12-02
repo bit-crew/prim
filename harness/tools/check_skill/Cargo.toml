@@ -1,0 +1,14 @@
+[package]
+name = "check_skill"
+version = "0.1.0"
+edition = "2021"
+description = "Verifica el formato de las skills del harness contra el estandar de Agent Skills"
+license = "MIT"
+
+[[bin]]
+name = "check_skill"
+path = "src/main.rs"
+
+[dependencies]
+regex = "1"
+serde_yaml = "0.9"
