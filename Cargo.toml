@@ -18,7 +18,7 @@ path = "src/main.rs"
 dirs = "5.0"
 
 [workspace]
-members = ["harness/installer"]
+members = ["harness/installer", "harness/tools/check_style"]
 
 [profile.release]
 opt-level = "z"
