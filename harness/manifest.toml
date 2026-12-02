@@ -27,15 +27,19 @@ file = "instructions/odd.md"
 always = true
 
 [[instructions]]
-id = "visual-style"
-file = "instructions/visual-style.md"
-# Not always-on in Kiro (fileMatch on *.html/*.md). Adapters without a
-# conditional-include capability degrade this to always-on or omit it.
-always = false
-match = ["*.html", "*.md"]
+id = "style"
+file = "instructions/style.md"
+# Visual format: colors, typography and the skills that produce it. The
+# procedures live in the skills; this only points at them.
+always = true
 
 # Roles / subagents. tools are canonical verbs; each adapter maps them to its
 # own permission/tools model.
+[[instructions]]
+id = "communication"
+file = "instructions/communication.md"
+always = true
+
 [[roles]]
 id = "architect"
 name = "Architect"

@@ -198,7 +198,12 @@ fn clone_content() -> Option<PathBuf> {
 /// Append our always-on instructions to Pi's AGENTS.md (strip frontmatter,
 /// resolve the ODD memory marker). Appends; never clobbers gentle's content.
 fn append_our_instructions(content: &Path, agent_dir: &Path) {
-    let files = ["tech.md", "code-conventions.md", "odd.md"];
+    let files = [
+        "tech.md",
+        "code-conventions.md",
+        "odd.md",
+        "communication.md",
+    ];
     let mut body = String::from("\n<!-- Managed by harness-install. Source: prim/harness -->\n\n");
     let instr = content.join(INSTRUCTIONS_SUBPATH);
     for f in files {
@@ -212,8 +217,8 @@ fn append_our_instructions(content: &Path, agent_dir: &Path) {
             Err(_) => note(&format!("instruccion {f} no encontrada (continuo)")),
         }
     }
-    if let Ok(raw) = std::fs::read_to_string(instr.join("visual-style.md")) {
-        body.push_str("---\n\n# Conditional guidance (applies to *.html, *.md)\n\n");
+    if let Ok(raw) = std::fs::read_to_string(instr.join("style.md")) {
+        body.push_str("---\n\n# Visual style\n\n");
         body.push_str(&strip_frontmatter(&raw));
         body.push_str("\n\n");
     }
