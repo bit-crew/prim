@@ -1,0 +1,48 @@
+#!/bin/sh
+# Hook de git: revisa el formato de las skills antes de commitearlas.
+#
+# Se activa una vez por clon con:
+#   git config core.hooksPath .githooks
+#
+# Si el verificador no está instalado, el hook avisa y deja pasar: no bloquea
+# el trabajo de alguien que todavía no lo compiló.
+
+set -eu
+
+root="$(git rev-parse --show-toplevel)"
+
+checker=""
+for candidate in \
+    "$HOME/.local/bin/check_skill" \
+    "$root/target/release/check_skill" \
+    "$root/target/debug/check_skill"
+do
+    if [ -x "$candidate" ]; then
+        checker="$candidate"
+        break
+    fi
+done
+
+if [ -z "$checker" ]; then
+    echo "check_skill no está disponible; se omite la revisión de skills." >&2
+    exit 0
+fi
+
+staged="$(mktemp)"
+trap 'rm -f "$staged"' EXIT
+
+git diff --cached --name-only --diff-filter=ACMR -- \
+    'harness/skills' 'harness/common/skills' 'harness/agents' > "$staged"
+
+status=0
+while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    dir="$(dirname "$file")"
+    if [ -f "$dir/SKILL.md" ]; then
+        if ! "$checker" "$dir"; then
+            status=1
+        fi
+    fi
+done < "$staged"
+
+exit $status
