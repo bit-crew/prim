@@ -1,5 +1,5 @@
 #!/bin/sh
-# Hook de git: revisa el formato de las skills antes de commitearlas.
+# Hook de git: revisa las skills y el material visual antes de commitearlos.
 #
 # Se activa una vez por clon con:
 #   git config core.hooksPath .githooks
@@ -11,38 +11,53 @@ set -eu
 
 root="$(git rev-parse --show-toplevel)"
 
-checker=""
-for candidate in \
-    "$HOME/.local/bin/check_skill" \
-    "$root/target/release/check_skill" \
-    "$root/target/debug/check_skill"
-do
-    if [ -x "$candidate" ]; then
-        checker="$candidate"
-        break
-    fi
-done
+# find_tool <nombre>: la ruta del binario, si está en algún lado conocido.
+find_tool() {
+    for candidate in \
+        "$HOME/.local/bin/$1" \
+        "$root/target/release/$1" \
+        "$root/target/debug/$1"
+    do
+        if [ -x "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
 
-if [ -z "$checker" ]; then
-    echo "check_skill no está disponible; se omite la revisión de skills." >&2
-    exit 0
-fi
-
+status=0
 staged="$(mktemp)"
 trap 'rm -f "$staged"' EXIT
 
-git diff --cached --name-only --diff-filter=ACMR -- \
-    'harness/skills' 'harness/common/skills' 'harness/agents' > "$staged"
+# 1. Las skills: el formato.
+if checker="$(find_tool check_skill)"; then
+    git diff --cached --name-only --diff-filter=ACMR -- \
+        'harness/skills' 'harness/common/skills' 'harness/agents' > "$staged"
+    while IFS= read -r file; do
+        [ -n "$file" ] || continue
+        dir="$(dirname "$file")"
+        if [ -f "$dir/SKILL.md" ]; then
+            if ! "$checker" "$dir"; then
+                status=1
+            fi
+        fi
+    done < "$staged"
+else
+    echo "check_skill no está disponible; se omite la revisión de skills." >&2
+fi
 
-status=0
-while IFS= read -r file; do
-    [ -n "$file" ] || continue
-    dir="$(dirname "$file")"
-    if [ -f "$dir/SKILL.md" ]; then
-        if ! "$checker" "$dir"; then
+# 2. El material visual: el estándar.
+if visual="$(find_tool visual)"; then
+    git diff --cached --name-only --diff-filter=ACMR -- '*.svg' '*.html' > "$staged"
+    while IFS= read -r file; do
+        [ -n "$file" ] || continue
+        if ! "$visual" check "$file"; then
             status=1
         fi
-    fi
-done < "$staged"
+    done < "$staged"
+else
+    echo "visual no está disponible; se omite la revisión del material visual." >&2
+fi
 
 exit $status

@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - "harness/installer/**"
+      - "harness/tools/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/build-harness.yml"
@@ -26,10 +27,12 @@ jobs:
           - runner: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             asset: harness-install-x86_64-linux
+            asset_visual: visual-x86_64-linux
             apt_musl: ""
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
             asset: harness-install-aarch64-linux
+            asset_visual: visual-aarch64-linux
             apt_musl: "musl-tools"
     runs-on: ${{ matrix.runner }}
     steps:
@@ -45,19 +48,26 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ${{ matrix.apt_musl }}
 
       - name: Build release (${{ matrix.target }})
-        run: cargo build --release -p harness-install --target ${{ matrix.target }}
+        run: cargo build --release -p harness-install -p visual --target ${{ matrix.target }}
 
-      - name: Smoke test (binary executes and links)
+      - name: Smoke test (binaries execute and link)
         run: |
           BIN="$(pwd)/target/${{ matrix.target }}/release/harness-install"
+          VISUAL="$(pwd)/target/${{ matrix.target }}/release/visual"
           test -x "$BIN"
+          test -x "$VISUAL"
+          "$VISUAL" --help
 
-      - name: Stage artifact + checksum
+      - name: Stage artifacts + checksums
         run: |
           OUT="target/${{ matrix.target }}/release/harness-install"
           cp "$OUT" "${{ matrix.asset }}"
           sha256sum "${{ matrix.asset }}" > "${{ matrix.asset }}.sha256"
           cat "${{ matrix.asset }}.sha256"
+          OUT="target/${{ matrix.target }}/release/visual"
+          cp "$OUT" "${{ matrix.asset_visual }}"
+          sha256sum "${{ matrix.asset_visual }}" > "${{ matrix.asset_visual }}.sha256"
+          cat "${{ matrix.asset_visual }}.sha256"
 
       - name: Publish "latest" prerelease
         uses: softprops/action-gh-release@v2
@@ -68,3 +78,5 @@ jobs:
           files: |
             ${{ matrix.asset }}
             ${{ matrix.asset }}.sha256
+            ${{ matrix.asset_visual }}
+            ${{ matrix.asset_visual }}.sha256

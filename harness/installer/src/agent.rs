@@ -24,6 +24,7 @@ fn note(msg: &str) {
 /// The monorepo, cloned (sparse) for the instructions / steering.
 const CONTENT_REPO: &str = "https://github.com/bit-crew/prim.git";
 const INSTRUCTIONS_SUBPATH: &str = "harness/instructions";
+const THEME_SUBPATH: &str = "harness/theme";
 
 /// Install the agent runtime: Pi, gentle-ai. The harness configures its own
 /// agent; every other toolchain (uv, ZeroClaw, ...) belongs to the rig.
@@ -150,6 +151,7 @@ pub fn curate(install_skills: impl FnOnce()) {
 
     if let Some(content) = clone_content() {
         append_our_instructions(&content, &pi_agent_dir(&home));
+        install_theme(&content);
         let _ = std::fs::remove_dir_all(&content);
     } else {
         note("no se pudo clonar prim para instrucciones (continuo).");
@@ -159,6 +161,33 @@ pub fn curate(install_skills: impl FnOnce()) {
     refresh_index();
 
     note("Curaduria del agente completa.");
+}
+
+/// Leave the theme and the fonts where the tools look for them.
+///
+/// The theme is the default of the harness; a project overrides it with its own
+/// `.harness/theme.yaml`.
+fn install_theme(content: &Path) {
+    let source = content.join(THEME_SUBPATH);
+    let Ok(entries) = std::fs::read_dir(&source) else {
+        note("no se encontro el theme del harness (continuo).");
+        return;
+    };
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    let target = home.join(".local/share/prim/harness");
+    let _ = std::fs::create_dir_all(&target);
+    for entry in entries.filter_map(|e| e.ok()) {
+        let from = entry.path();
+        let to = target.join(entry.file_name());
+        if from.is_dir() {
+            let _ = crate::copy_dir(&from, &to);
+        } else {
+            let _ = std::fs::copy(&from, &to);
+        }
+    }
+    note("theme del harness en ~/.local/share/prim/harness");
 }
 
 /// Sparse-clone only the instructions subpath of the monorepo into a temp dir.
@@ -183,7 +212,12 @@ fn clone_content() -> Option<PathBuf> {
         return None;
     }
     let sparse = Command::new("git")
-        .args(["sparse-checkout", "set", INSTRUCTIONS_SUBPATH])
+        .args([
+            "sparse-checkout",
+            "set",
+            INSTRUCTIONS_SUBPATH,
+            THEME_SUBPATH,
+        ])
         .current_dir(&base)
         .status()
         .map(|s| s.success())

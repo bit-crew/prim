@@ -84,6 +84,7 @@ fn run_install() -> io::Result<()> {
     std::fs::create_dir_all(&dest)?;
 
     ensure_node();
+    ensure_d2();
     agent::install_runtime();
 
     // Curation installs the skills in-process (no curl|sh recursion).
@@ -101,6 +102,77 @@ fn install_skills(dest: &Path) -> io::Result<()> {
     install_own_skills(dest)?;
     install_external_skills();
     Ok(())
+}
+
+/// D2 version that the harness installs. Pinned: the diagram output has to be
+/// reproducible.
+const D2_VERSION: &str = "0.9.0";
+
+/// Ensure D2 is available: the engine behind the diagrams skill.
+///
+/// The official release is a static binary, so there is nothing to install
+/// besides the file itself.
+fn ensure_d2() {
+    if which("d2") {
+        return;
+    }
+    let Some(arch) = d2_arch() else {
+        err("arquitectura sin soporte para D2 (continuo).");
+        return;
+    };
+    let url = format!(
+        "https://github.com/terrastruct/d2/releases/download/v{D2_VERSION}/d2-v{D2_VERSION}-linux-{arch}.tar.gz"
+    );
+    let tmp = std::env::temp_dir().join(format!("harness-d2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let _ = std::fs::create_dir_all(&tmp);
+    let tar = tmp.join("d2.tar.gz");
+    if !run_ok(
+        "curl",
+        &["-4", "-fsSL", "-o", tar.to_str().unwrap_or(""), &url],
+    ) {
+        err("no se pudo descargar D2 (continuo).");
+        let _ = std::fs::remove_dir_all(&tmp);
+        return;
+    }
+    let _ = run_ok(
+        "tar",
+        &[
+            "-xzf",
+            tar.to_str().unwrap_or(""),
+            "-C",
+            tmp.to_str().unwrap_or(""),
+        ],
+    );
+    let binary = tmp.join(format!("d2-v{D2_VERSION}")).join("bin").join("d2");
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    let dest_dir = home.join(".local/bin");
+    let _ = std::fs::create_dir_all(&dest_dir);
+    let dest = dest_dir.join("d2");
+    if std::fs::copy(&binary, &dest).is_ok() {
+        set_executable(&dest);
+        log("D2 instalado en ~/.local/bin/d2");
+    } else {
+        err("no se pudo instalar D2 (continuo).");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The architecture name that D2 uses in its releases.
+fn d2_arch() -> Option<&'static str> {
+    match std::env::consts::ARCH {
+        "x86_64" => Some("amd64"),
+        "aarch64" => Some("arm64"),
+        _ => None,
+    }
+}
+
+/// Mark a file as executable.
+fn set_executable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
 }
 
 /// Fetch a URL body as text (IPv4 forced).
@@ -382,7 +454,7 @@ fn which(bin: &str) -> bool {
 }
 
 /// Recursively copy a directory tree.
-fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;

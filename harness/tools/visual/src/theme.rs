@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// El theme por defecto, embebido en el binario.
-const DEFAULT_THEME: &str = include_str!("../../../theme.yaml");
+const DEFAULT_THEME: &str = include_str!("../../../theme/theme.yaml");
 
 /// Las fuentes del theme.
 #[derive(Debug, Clone, Deserialize, Serialize)]
