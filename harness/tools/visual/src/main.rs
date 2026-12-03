@@ -13,10 +13,12 @@
 //! Todo bien, código 0 y sin salida. Errores, código 1 y una línea `error: `
 //! por problema en `stderr`. Avisos, código 0 y una línea `aviso: `.
 
-mod chart;
-mod check;
-mod render;
-mod theme;
+use visual::chart::parse_csv;
+
+use visual::check::check as check_material;
+use visual::doc::markdown_to_html;
+use visual::render::render;
+use visual::theme::Theme;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -28,6 +30,7 @@ fn main() -> ExitCode {
         Some("render") => command_render(&args[1..]),
         Some("check") => command_check(&args[1..]),
         Some("chart") => command_chart(&args[1..]),
+        Some("md") => command_md(&args[1..]),
         Some("-h") | Some("--help") | None => {
             print_usage();
             ExitCode::SUCCESS
@@ -43,7 +46,7 @@ fn main() -> ExitCode {
 /// Imprime el theme que aplica en el directorio actual.
 fn command_theme() -> ExitCode {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let (theme, path) = theme::Theme::resolve(&cwd);
+    let (theme, path) = Theme::resolve(&cwd);
     match serde_yaml::to_string(&theme) {
         Ok(yaml) => {
             println!(
@@ -80,10 +83,10 @@ fn command_render(args: &[String]) -> ExitCode {
     };
 
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let (theme, theme_path) = theme::Theme::resolve(&cwd);
+    let (theme, theme_path) = Theme::resolve(&cwd);
     let font = theme.font_file(theme_path.as_deref());
 
-    match render::render(&d2_bin, &input, &output, &theme, font.as_deref()) {
+    match render(&d2_bin, &input, &output, &theme, font.as_deref()) {
         Ok(()) => {
             println!("{}", output.display());
             ExitCode::SUCCESS
@@ -109,8 +112,8 @@ fn command_check(args: &[String]) -> ExitCode {
         }
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let (theme, _) = theme::Theme::resolve(&cwd);
-    let findings = check::check(&svg, &theme);
+    let (theme, _) = Theme::resolve(&cwd);
+    let findings = check_material(&svg, &theme);
     for error in &findings.errors {
         eprintln!("error: {error}");
     }
@@ -172,14 +175,63 @@ fn command_chart(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let rows = chart::parse_csv(&data);
+    let rows = parse_csv(&data);
     if rows.is_empty() {
         eprintln!("error: el CSV no tiene datos (etiqueta,valor por línea)");
         return ExitCode::FAILURE;
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let (theme, _) = theme::Theme::resolve(&cwd);
-    let html = chart::render_html(&rows, &theme, &title);
+    let (theme, _) = Theme::resolve(&cwd);
+    let html = visual::chart::render_html(&rows, &theme, &title);
+    match std::fs::write(&output, html) {
+        Ok(()) => {
+            println!("{}", output.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: no se pudo escribir {}: {e}", output.display());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Convierte un Markdown en una página HTML con el theme.
+fn command_md(args: &[String]) -> ExitCode {
+    let Some(input) = args.first().map(PathBuf::from) else {
+        eprintln!("error: falta el archivo .md");
+        return ExitCode::from(2);
+    };
+    let title = args
+        .iter()
+        .position(|a| a == "--title")
+        .and_then(|i| args.get(i + 1))
+        .cloned()
+        .unwrap_or_else(|| {
+            input
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "Documento".to_string())
+        });
+    let output = match args.iter().position(|a| a == "-o") {
+        Some(index) => match args.get(index + 1) {
+            Some(path) => PathBuf::from(path),
+            None => {
+                eprintln!("error: falta el archivo de salida");
+                return ExitCode::from(2);
+            }
+        },
+        None => input.with_extension("html"),
+    };
+    let markdown = match std::fs::read_to_string(&input) {
+        Ok(markdown) => markdown,
+        Err(e) => {
+            eprintln!("error: no se pudo leer {}: {e}", input.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let (theme, _) = Theme::resolve(&cwd);
+    let html = markdown_to_html(&markdown, &theme, &title);
     match std::fs::write(&output, html) {
         Ok(()) => {
             println!("{}", output.display());
@@ -202,6 +254,7 @@ Uso:
   visual render <archivo.d2> [-o salida.svg]
   visual check <archivo.svg>
   visual chart <archivo.csv> [-o salida.html] [--title \"Titulo\"]
+  visual md <archivo.md> [-o salida.html] [--title \"Titulo\"]
 
 Contrato:
   todo bien    salida 0, sin salida
