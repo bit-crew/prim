@@ -72,6 +72,9 @@ lo reemplaza).
 - S28 (user, 2026-11-29): el acceso al RAG compartido es **por el servicio** (el MCP de ZeroClaw en el core) cuando hay core; el SQLite local es el caso "sin core". Así el token de Turso nunca llega a la máquina de desarrollo.
 - L20 (2026-11-29, user): correcciones antes de publicar. (a) Los embeddings **no asumen proveedor**: el core dice "el mismo proveedor que el LLM", asi que la herramienta usa `PRIM_EMBED_URL` + `PRIM_EMBED_KEY` + `PRIM_EMBED_MODEL` y nada mas (se fue el default de OpenAI). (b) El disparo de la ingesta **es el canal, no una regla**: cuando llega un documento por donde llegue (discord, email, slack, archivo), se ingiere; no hay hook por canal. (c) Las piezas que faltan del harness son cuatro y estan nombradas: evaluacion, ciclo de trabajo, herramientas/verificacion y memoria.
 
+| W11: el embedder local — binario Rust (ort + tokenizers) con el modelo int8 multilingue (Apache-2.0, 768 dims), la descarga verificada por sha256 en el instalador, y el prefijo de consulta para el modelo | S32,S34 | writer | |
+| W12: la pieza de investigacion — la skill `research` con el procedimiento, la plantilla (respuesta primero, hallazgos, limites, fuentes, metodo) y la regla de donde aterriza cada resultado (repo / RAG / sesion) | S37 | writer | |
+
 ## Corte de entrega
 
 La rama `feat/harness` son 17 commits y ~7800 lineas (2494 de ellas son el
