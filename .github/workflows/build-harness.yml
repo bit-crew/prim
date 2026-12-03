@@ -29,12 +29,14 @@ jobs:
             asset: harness-install-x86_64-linux
             asset_visual: visual-x86_64-linux
             asset_docs: docs-x86_64-linux
+            asset_embed: embed-x86_64-linux
             apt_musl: ""
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
             asset: harness-install-aarch64-linux
             asset_visual: visual-aarch64-linux
             asset_docs: docs-aarch64-linux
+            asset_embed: embed-aarch64-linux
             apt_musl: "musl-tools"
     runs-on: ${{ matrix.runner }}
     steps:
@@ -50,18 +52,21 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ${{ matrix.apt_musl }}
 
       - name: Build release (${{ matrix.target }})
-        run: cargo build --release -p harness-install -p visual -p docs --target ${{ matrix.target }}
+        run: cargo build --release -p harness-install -p visual -p docs -p embed --target ${{ matrix.target }}
 
       - name: Smoke test (binaries execute and link)
         run: |
           BIN="$(pwd)/target/${{ matrix.target }}/release/harness-install"
           VISUAL="$(pwd)/target/${{ matrix.target }}/release/visual"
           DOCS="$(pwd)/target/${{ matrix.target }}/release/docs"
+          EMBED="$(pwd)/target/${{ matrix.target }}/release/embed"
           test -x "$BIN"
           test -x "$VISUAL"
           test -x "$DOCS"
+          test -x "$EMBED"
           "$VISUAL" --help
           "$DOCS" --help
+          "$EMBED" --help
 
       - name: Stage artifacts + checksums
         run: |
@@ -76,7 +81,11 @@ jobs:
           OUT="target/${{ matrix.target }}/release/docs"
           cp "$OUT" "${{ matrix.asset_docs }}"
           sha256sum "${{ matrix.asset_docs }}" > "${{ matrix.asset_docs }}.sha256"
-          cat "${{ matrix.asset_docs }}.sha256"
+          cat "${{ matrix.asset_docs }}.sha256
+          OUT="target/${{ matrix.target }}/release/embed"
+          cp "$OUT" "${{ matrix.asset_embed }}"
+          sha256sum "${{ matrix.asset_embed }}" > "${{ matrix.asset_embed }}.sha256"
+          cat "${{ matrix.asset_embed }}.sha256"
 
       - name: Publish "latest" prerelease
         uses: softprops/action-gh-release@v2
@@ -91,3 +100,5 @@ jobs:
             ${{ matrix.asset_visual }}.sha256
             ${{ matrix.asset_docs }}
             ${{ matrix.asset_docs }}.sha256
+            ${{ matrix.asset_embed }}
+            ${{ matrix.asset_embed }}.sha256

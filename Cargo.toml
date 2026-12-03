@@ -23,6 +23,7 @@ members = [
     "harness/tools/check_skill",
     "harness/tools/check_style",
     "harness/tools/docs",
+    "harness/tools/embed",
     "harness/tools/visual",
 ]
 

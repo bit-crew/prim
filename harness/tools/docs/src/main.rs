@@ -120,7 +120,10 @@ fn command_ingest(args: &[String]) -> ExitCode {
 
     let source = embed::source();
     let model = source.as_ref().map(|s| s.model()).unwrap_or_default();
-    let embedding = match source.as_ref().and_then(|s| embed::embed_with(s, &content)) {
+    let embedding = match source
+        .as_ref()
+        .and_then(|s| embed::embed_with(s, &content, false))
+    {
         Some(vector) => Value::Array(vector.into_iter().map(Value::from).collect()),
         None => {
             eprintln!("aviso: sin embeddings; el documento se guarda sin vector");
@@ -243,7 +246,9 @@ fn command_search(args: &[String]) -> ExitCode {
     };
     let source = embed::source();
     let model = source.as_ref().map(|s| s.model()).unwrap_or_default();
-    let embedding = source.as_ref().and_then(|s| embed::embed_with(s, &query));
+    let embedding = source
+        .as_ref()
+        .and_then(|s| embed::embed_with(s, &query, true));
     match search::search(
         &store,
         &query,
@@ -388,7 +393,7 @@ fn command_reembed(_args: &[String]) -> ExitCode {
         let id = row[0].as_str().unwrap_or_default().to_string();
         let version = row[1].as_i64().unwrap_or_default();
         let content = row[2].as_str().unwrap_or_default().to_string();
-        let Some(vector) = embed::embed_with(&source, &content) else {
+        let Some(vector) = embed::embed_with(&source, &content, false) else {
             eprintln!("error: no se pudo vectorizar {id} v{version} (continuo)");
             continue;
         };

@@ -73,16 +73,24 @@ fn find_local_embedder() -> Option<PathBuf> {
 }
 
 /// El vector de un texto con una fuente concreta.
-pub fn embed_with(source: &Source, text: &str) -> Option<Vec<f32>> {
+///
+/// `query` distingue una consulta de un documento: el embedder local lo sabe
+/// (el flag `--query`), y la API lo recibe por el prefijo que se configure.
+pub fn embed_with(source: &Source, text: &str, query: bool) -> Option<Vec<f32>> {
     match source {
-        Source::Api { url, key, model } => embed_api(url, key, model, text),
-        Source::Local { path, .. } => embed_local(path, text),
+        Source::Api { url, key, model } => embed_api(url, key, model, text, query),
+        Source::Local { path, .. } => embed_local(path, text, query),
     }
 }
 
 /// El vector contra una API compatible con `/embeddings`.
-fn embed_api(url: &str, key: &str, model: &str, text: &str) -> Option<Vec<f32>> {
-    let request = serde_json::json!({ "model": model, "input": text });
+fn embed_api(url: &str, key: &str, model: &str, text: &str, query: bool) -> Option<Vec<f32>> {
+    let prefix = if query {
+        std::env::var("PRIM_EMBED_PREFIX_QUERY").unwrap_or_default()
+    } else {
+        std::env::var("PRIM_EMBED_PREFIX_DOCUMENT").unwrap_or_default()
+    };
+    let request = serde_json::json!({ "model": model, "input": format!("{prefix}{text}") });
     let response = ureq::post(&format!("{}/embeddings", url.trim_end_matches('/')))
         .header("Authorization", &format!("Bearer {key}"))
         .send_json(request)
@@ -105,8 +113,12 @@ fn embed_api(url: &str, key: &str, model: &str, text: &str) -> Option<Vec<f32>> 
 
 /// El vector contra el modelo local: el binario lee el texto y devuelve el
 /// vector como un array JSON.
-fn embed_local(binary: &std::path::Path, text: &str) -> Option<Vec<f32>> {
-    let mut child = Command::new(binary)
+fn embed_local(binary: &std::path::Path, text: &str, query: bool) -> Option<Vec<f32>> {
+    let mut command = Command::new(binary);
+    if query {
+        command.arg("--query");
+    }
+    let mut child = command
         .arg("-")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -149,7 +161,8 @@ mod tests {
                     path: PathBuf::from("/nope"),
                     model: "x".into()
                 },
-                "hola"
+                "hola",
+                false
             )
             .is_none());
         }

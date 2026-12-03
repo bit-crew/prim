@@ -98,6 +98,7 @@ fn run_install() -> io::Result<()> {
 
     ensure_node();
     ensure_d2();
+    ensure_embed_model();
     agent::install_runtime();
 
     // Curation installs the skills in-process (no curl|sh recursion).
@@ -116,6 +117,17 @@ fn install_skills(dest: &Path, manifest: &Manifest, source: &Path) -> io::Result
     install_external_skills();
     Ok(())
 }
+
+/// The embedding model: multilingual, small, Apache-2.0 (MIT for the model).
+///
+/// Pinned: the vectors in the corpus belong to this model, and changing it
+/// means re-embedding everything (`docs reembed`).
+const EMBED_MODEL_REPO: &str = "intfloat/multilingual-e5-small";
+const EMBED_MODEL_FILE: &str = "model.onnx";
+const EMBED_MODEL_SHA256: &str = "ca456c06b3a9505ddfd9131408916dd79290368331e7d76bb621f1cba6bc8665";
+const EMBED_TOKENIZER_FILE: &str = "tokenizer.json";
+const EMBED_TOKENIZER_SHA256: &str =
+    "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39";
 
 /// D2 version that the harness installs. Pinned: the diagram output has to be
 /// reproducible.
@@ -171,6 +183,92 @@ fn ensure_d2() {
         err("no se pudo instalar D2 (continuo).");
     }
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Download the embedding model and its tokenizer, so the embedder can run
+/// locally: no API, no service, and the vectors stay ours when the chat
+/// provider changes.
+fn ensure_embed_model() {
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    let dir = home.join(".local/share/prim/harness/models");
+    if std::fs::create_dir_all(&dir).is_err() {
+        err("no se pudo crear el directorio del modelo (continuo).");
+        return;
+    }
+    let base = format!("https://huggingface.co/{EMBED_MODEL_REPO}/resolve/main/onnx");
+    download_model(
+        &dir,
+        EMBED_MODEL_FILE,
+        &format!("{base}/{EMBED_MODEL_FILE}"),
+        EMBED_MODEL_SHA256,
+    );
+    download_model(
+        &dir,
+        EMBED_TOKENIZER_FILE,
+        &format!("{base}/{EMBED_TOKENIZER_FILE}"),
+        EMBED_TOKENIZER_SHA256,
+    );
+}
+
+/// Download one model file and check its sha256.
+fn download_model(dir: &Path, name: &str, url: &str, sha256: &str) {
+    let dest = dir.join(name);
+    if dest.is_file() {
+        return;
+    }
+    let tmp = dir.join(format!("{name}.part"));
+    if !run_ok(
+        "curl",
+        &[
+            "-4",
+            "-fL",
+            "--retry",
+            "2",
+            "-o",
+            tmp.to_str().unwrap_or(""),
+            url,
+        ],
+    ) {
+        err(&format!("no se pudo descargar {name} (continuo)."));
+        let _ = std::fs::remove_file(&tmp);
+        return;
+    }
+    match sha256_of(&tmp) {
+        Ok(actual) if actual == sha256 => {
+            if std::fs::rename(&tmp, &dest).is_ok() {
+                log(&format!("modelo instalado: {}", dest.display()));
+            }
+        }
+        Ok(_) => {
+            err(&format!("el sha256 de {name} no coincide (continuo)."));
+            let _ = std::fs::remove_file(&tmp);
+        }
+        Err(message) => {
+            err(&format!(
+                "no se pudo verificar {name}: {message} (continuo)."
+            ));
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
+/// The sha256 of a file, in hex.
+fn sha256_of(path: &Path) -> Result<String, String> {
+    let output = Command::new("sha256sum")
+        .arg(path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err("sha256sum fallo".to_string());
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    Ok(text
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_string())
 }
 
 /// The architecture name that D2 uses in its releases.

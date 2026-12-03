@@ -2,7 +2,8 @@
 # install.sh - bootstrap for the Harness component (agent: runtime + config).
 #
 # Downloads the prebuilt `harness-install` binary and the tools the agent
-# uses (`visual` for the visual material, `docs` for the documents), all
+# uses (`visual` for the visual material, `docs` for the documents, `embed`
+# for the local embeddings), all
 # published by GitHub Actions in the "latest" release of bit-crew/prim,
 # verifies their sha256, and runs the installer.
 #
@@ -87,7 +88,7 @@ chmod +x "${tmp}/harness-install"
 # Las herramientas del agente: el material visual y los documentos.
 bin_dir="${HOME}/.local/bin"
 mkdir -p "$bin_dir"
-for tool in visual docs; do
+for tool in visual docs embed; do
     download "${tool}-${suffix}" "${bin_dir}/${tool}" || exit 1
     chmod +x "${bin_dir}/${tool}"
 done
