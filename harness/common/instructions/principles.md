@@ -22,6 +22,13 @@ Valen para cualquier agente: el que programa y el asistente.
 - La memoria y la velocidad son prioridades, siempre.
 - Reducí la deuda técnica cuando la tocás.
 
+## Lo que encontraste
+
+- Lo que otro agente va a necesitar va al repo (si es de este repo) o al RAG (si
+  es un documento externo). Nunca queda solo en la conversación.
+- Una consulta se responde corto y con su fuente. Una investigación de fondo la
+  hace el OAS.
+
 ## Honestidad
 
 - Lo que no verificaste, decilo. No lo disfraces de hecho.
