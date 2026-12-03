@@ -71,3 +71,23 @@ lo reemplaza).
 - S27 (user, 2026-11-29): el cliente de lectura también se queda en el harness ✓.
 - S28 (user, 2026-11-29): el acceso al RAG compartido es **por el servicio** (el MCP de ZeroClaw en el core) cuando hay core; el SQLite local es el caso "sin core". Así el token de Turso nunca llega a la máquina de desarrollo.
 - L20 (2026-11-29, user): correcciones antes de publicar. (a) Los embeddings **no asumen proveedor**: el core dice "el mismo proveedor que el LLM", asi que la herramienta usa `PRIM_EMBED_URL` + `PRIM_EMBED_KEY` + `PRIM_EMBED_MODEL` y nada mas (se fue el default de OpenAI). (b) El disparo de la ingesta **es el canal, no una regla**: cuando llega un documento por donde llegue (discord, email, slack, archivo), se ingiere; no hay hook por canal. (c) Las piezas que faltan del harness son cuatro y estan nombradas: evaluacion, ciclo de trabajo, herramientas/verificacion y memoria.
+
+## Corte de entrega
+
+La rama `feat/harness` son 17 commits y ~7800 lineas (2494 de ellas son el
+`Cargo.lock` de AnyDoc). Para que la revision sea manejable, el corte es en
+cuatro PRs encadenados (cada uno sobre el anterior):
+
+| PR | Título | Commits | Código | Qué mirar |
+|---|---|---|---|---|
+| A | `harness: fuera Google ADK y el bootstrap de uv` | `3d680de`, `09bdf3c` | 75 | que el install siga funcionando y que `uv` quede en el rig |
+| B | `harness: el estilo, el formato de las skills y los verificadores` | `f2fa274`, `8db6445`, `343cddc`, `9d1fb65`, `45a54e3` | ~1960 | el contrato de `check_style`, el estándar de skills, **el hook de git (ejecutable)** |
+| C | `harness: el material visual (theme, visual, skills)` | `6c8c9b2`, `b376210`, `689c79e`, `edc6cd8`, `e72273d`, `c293094` | ~1800 | el mapeo de slots de D2 al theme, la inyeccion de CSS, **el workflow con shell** |
+| D | `harness: los documentos en el RAG` | `b59ff97`, `f4042dd`, `b7ad7c0`, `80b2364` | ~1250 (+2494 de `Cargo.lock`) | el versionado, el dedupe, el SQL, la frontera con Turso |
+
+El assess nativo marco riesgo **alto** por dos cosas concretas: el hook de git
+ejecutable (PR B) y el shell del workflow de CI (PR C). Son las dos unicas
+piezas que ejecutan codigo: las dos son revisables con los ojos.
+
+Publicar: `git push -u origin feat/harness` y abrir los PRs en orden (o uno
+solo con los 17 commits, que ya son topicos).
