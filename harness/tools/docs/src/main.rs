@@ -1,0 +1,369 @@
+//! `docs` — los documentos: se ingieren, se versionan y se sirven.
+//!
+//! La base es SQLite local por defecto y Turso cuando hay core: el mismo
+//! esquema, el mismo DSN.
+//!
+//! Contrato de salida: igual que el resto de las herramientas del harness.
+//! Todo bien, código 0. Errores, código 1 con una línea `error: ` por problema.
+
+mod db;
+mod embed;
+mod ingest;
+mod search;
+
+use db::Store;
+use ingest::Ingest;
+use search::Filters;
+use serde_json::Value;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("ingest") => command_ingest(&args[1..]),
+        Some("extract") => command_extract(&args[1..]),
+        Some("get") => command_get(&args[1..]),
+        Some("search") => command_search(&args[1..]),
+        Some("list") => command_list(&args[1..]),
+        Some("render") => command_render(&args[1..]),
+        Some("dsn") => command_dsn(),
+        Some("-h") | Some("--help") | None => {
+            print_usage();
+            ExitCode::SUCCESS
+        }
+        Some(other) => {
+            eprintln!("error: comando desconocido: {other}");
+            print_usage();
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// El destino de la base: el DSN del entorno o el archivo local.
+fn dsn() -> String {
+    std::env::var("PRIM_DOCS_DSN").unwrap_or_else(|_| {
+        let home = dirs_home().unwrap_or_else(|| PathBuf::from("."));
+        home.join(".local/share/prim/harness/docs.db")
+            .to_string_lossy()
+            .to_string()
+    })
+}
+
+/// Imprime una línea sin panicar si el pipe se cierra (`| head`).
+fn print_line(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stdout().lock(), "{line}");
+}
+
+/// El HOME del usuario.
+fn dirs_home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+/// Abre la base y deja el esquema listo.
+fn open() -> Result<Store, String> {
+    let store = Store::open(&dsn())?;
+    store.migrate()?;
+    Ok(store)
+}
+
+/// El valor de una opción (`--clave valor`).
+fn option(args: &[String], key: &str) -> Option<String> {
+    let index = args.iter().position(|a| a == key)?;
+    args.get(index + 1).cloned()
+}
+
+/// Ingiere un documento.
+fn command_ingest(args: &[String]) -> ExitCode {
+    let Some(file) = args.first().cloned() else {
+        eprintln!("error: falta el archivo");
+        return ExitCode::from(2);
+    };
+    let Some(summary) = option(args, "--summary") else {
+        eprintln!("error: falta --summary (el resumen lo calcula el agente)");
+        return ExitCode::from(2);
+    };
+    let path = PathBuf::from(&file);
+    if !path.is_file() {
+        eprintln!("error: no existe: {file}");
+        return ExitCode::FAILURE;
+    }
+
+    let content = match ingest::extract(&path) {
+        Ok(content) => content,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let source_ref = option(args, "--source-ref").unwrap_or_else(|| file.clone());
+    let ingest = Ingest {
+        file: file.clone(),
+        summary,
+        scope: option(args, "--scope").unwrap_or_else(|| "company".into()),
+        project: option(args, "--project").unwrap_or_else(|| "company".into()),
+        title: option(args, "--title").unwrap_or_else(|| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_else(|| file.clone())
+        }),
+        sender: option(args, "--sender").unwrap_or_default(),
+        received_at: option(args, "--received-at").unwrap_or_else(ingest::current_timestamp),
+        source: option(args, "--source").unwrap_or_else(|| "archivo".into()),
+        source_ref,
+        language: option(args, "--language").unwrap_or_else(|| "es".into()),
+        ingested_by: option(args, "--ingested-by").unwrap_or_else(|| "agent".into()),
+    };
+
+    let embedding = match embed::embed(&content) {
+        Some(vector) => Value::Array(vector.into_iter().map(Value::from).collect()),
+        None => {
+            eprintln!("aviso: sin API de embeddings; el documento se guarda sin vector");
+            embed::empty_vector()
+        }
+    };
+
+    let store = match open() {
+        Ok(store) => store,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match ingest::store_document(&store, &ingest, &content, &embedding) {
+        Ok(ingest::Outcome::Stored { id, version }) => {
+            println!("{id} v{version}");
+            ExitCode::SUCCESS
+        }
+        Ok(ingest::Outcome::Duplicate { id, version }) => {
+            println!("{id} v{version} (sin cambios)");
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Extrae el texto de un documento y lo deja en la salida.
+///
+/// Es el paso previo: el agente lee el Markdown y escribe el resumen.
+fn command_extract(args: &[String]) -> ExitCode {
+    let Some(file) = args.first().cloned() else {
+        eprintln!("error: falta el archivo");
+        return ExitCode::from(2);
+    };
+    let path = PathBuf::from(&file);
+    match ingest::extract(&path) {
+        Ok(content) => {
+            use std::io::Write;
+            let _ = write!(std::io::stdout().lock(), "{content}");
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Trae un documento.
+fn command_get(args: &[String]) -> ExitCode {
+    let Some(id) = args.first().cloned() else {
+        eprintln!("error: falta el id del documento");
+        return ExitCode::from(2);
+    };
+    let field = option(args, "--field").unwrap_or_else(|| "summary".into());
+    let store = match open() {
+        Ok(store) => store,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let sql = match option(args, "--version") {
+        Some(_) => format!(
+            "SELECT {field} FROM documents WHERE id = ? AND version = ? ORDER BY version DESC LIMIT 1"
+        ),
+        None => format!("SELECT {field} FROM documents WHERE id = ? AND vigente = 1 LIMIT 1"),
+    };
+    let params = match option(args, "--version") {
+        Some(version) => vec![
+            Value::from(id.clone()),
+            Value::from(version.parse::<i64>().unwrap_or_default()),
+        ],
+        None => vec![Value::from(id.clone())],
+    };
+    match store.query(&sql, &params) {
+        Ok(rows) => match rows.first() {
+            Some(row) => {
+                println!("{}", row[0].as_str().unwrap_or_default());
+                ExitCode::SUCCESS
+            }
+            None => {
+                eprintln!("error: no está el documento {id}");
+                ExitCode::FAILURE
+            }
+        },
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Busca documentos.
+fn command_search(args: &[String]) -> ExitCode {
+    let Some(query) = args.first().cloned() else {
+        eprintln!("error: falta la consulta");
+        return ExitCode::from(2);
+    };
+    let filters = Filters {
+        scope: option(args, "--scope"),
+        project: option(args, "--project"),
+        source: option(args, "--source"),
+        since: option(args, "--since"),
+        until: option(args, "--until"),
+    };
+    let limit = option(args, "--limit")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(10);
+    let store = match open() {
+        Ok(store) => store,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let embedding = embed::embed(&query);
+    match search::search(&store, &query, &filters, limit, embedding.as_deref()) {
+        Ok(hits) => {
+            for hit in hits {
+                print_line(&format!(
+                    "{:.3}\t{}\tv{}\t{}\t{}",
+                    hit.score, hit.id, hit.version, hit.title, hit.summary
+                ));
+            }
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Lista los documentos vigentes.
+fn command_list(args: &[String]) -> ExitCode {
+    let limit = option(args, "--limit")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(20);
+    let mut clauses = vec!["vigente = 1".to_string()];
+    let mut params: Vec<Value> = Vec::new();
+    if let Some(project) = option(args, "--project") {
+        clauses.push("project = ?".to_string());
+        params.push(Value::from(project));
+    }
+    if let Some(scope) = option(args, "--scope") {
+        clauses.push("scope = ?".to_string());
+        params.push(Value::from(scope));
+    }
+    let sql = format!(
+        "SELECT id, version, title, received_at FROM documents WHERE {} ORDER BY received_at DESC LIMIT {limit}",
+        clauses.join(" AND ")
+    );
+    let store = match open() {
+        Ok(store) => store,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match store.query(&sql, &params) {
+        Ok(rows) => {
+            for row in rows {
+                print_line(&format!(
+                    "{}\tv{}\t{}\t{}",
+                    row[0].as_str().unwrap_or_default(),
+                    row[1].as_i64().unwrap_or_default(),
+                    row[3].as_str().unwrap_or_default(),
+                    row[2].as_str().unwrap_or_default()
+                ));
+            }
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Devuelve el documento como HTML con el theme.
+fn command_render(args: &[String]) -> ExitCode {
+    let Some(id) = args.first().cloned() else {
+        eprintln!("error: falta el id del documento");
+        return ExitCode::from(2);
+    };
+    let store = match open() {
+        Ok(store) => store,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let rows = match store.query(
+        "SELECT title, content FROM documents WHERE id = ? AND vigente = 1 LIMIT 1",
+        &[Value::from(id.clone())],
+    ) {
+        Ok(rows) => rows,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(row) = rows.first() else {
+        eprintln!("error: no está el documento {id}");
+        return ExitCode::FAILURE;
+    };
+    let title = row[0].as_str().unwrap_or_default().to_string();
+    let content = row[1].as_str().unwrap_or_default().to_string();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let (theme, _) = visual::theme::Theme::resolve(&cwd);
+    print!(
+        "{}",
+        visual::doc::markdown_to_html(&content, &theme, &title)
+    );
+    ExitCode::SUCCESS
+}
+
+/// Muestra dónde está la base.
+fn command_dsn() -> ExitCode {
+    println!("{}", dsn());
+    ExitCode::SUCCESS
+}
+
+/// Imprime cómo se usa el binario.
+fn print_usage() {
+    eprintln!(
+        "docs — los documentos: se ingieren, se versionan y se sirven.
+
+Uso:
+  docs ingest <archivo> --summary \"...\" [--id] [--scope] [--project]
+                 [--title] [--sender] [--received-at] [--source]
+                 [--source-ref] [--language]
+  docs extract <archivo>
+  docs get <id> [--version n] [--field summary|content|title]
+  docs search <consulta> [--scope] [--project] [--source] [--since]
+                   [--until] [--limit n]
+  docs list [--project] [--scope] [--limit n]
+  docs render <id>
+  docs dsn
+
+La base: SQLite local por defecto, Turso con PRIM_DOCS_DSN. El destino
+por defecto es ~/.local/share/prim/harness/docs.db."
+    );
+}
