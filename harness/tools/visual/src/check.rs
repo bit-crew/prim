@@ -19,13 +19,18 @@ pub struct Findings {
     pub warnings: Vec<String>,
 }
 
-/// Revisa un SVG contra el theme y el estándar.
-pub fn check(svg: &str, theme: &Theme) -> Findings {
+/// Revisa un SVG o un HTML contra el theme y el estándar.
+///
+/// El SVG tiene reglas propias (la fuente embebida y las etiquetas cortas);
+/// el HTML se revisa por los colores y las formas.
+pub fn check(content: &str, theme: &Theme) -> Findings {
     let mut findings = Findings::default();
-    check_colors(svg, theme, &mut findings);
-    check_shape(svg, theme, &mut findings);
-    check_font(svg, &mut findings);
-    check_labels(svg, &mut findings);
+    check_colors(content, theme, &mut findings);
+    check_shape(content, theme, &mut findings);
+    if content.contains("<svg") {
+        check_font(content, &mut findings);
+        check_labels(content, &mut findings);
+    }
     findings
 }
 
@@ -198,5 +203,20 @@ mod tests {
         let svg = "<svg><style>.md{--color-fg-default:#123456;}</style><text>hola</text></svg>";
         let findings = check(svg, &theme());
         assert!(findings.errors.is_empty(), "{:?}", findings.errors);
+    }
+
+    #[test]
+    fn an_html_is_checked_for_colors_and_shape() {
+        let html =
+            "<html><style>:root{--text:#2B2D29;}</style><div style=\"color:#123456\"></div></html>";
+        let findings = check(html, &theme());
+        assert!(findings.errors.iter().any(|e| e.contains("#123456")));
+    }
+
+    #[test]
+    fn an_html_does_not_need_an_embedded_font() {
+        let html = "<html><body>hola</body></html>";
+        let findings = check(html, &theme());
+        assert!(findings.warnings.is_empty(), "{:?}", findings.warnings);
     }
 }

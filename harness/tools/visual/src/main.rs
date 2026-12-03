@@ -13,6 +13,7 @@
 //! Todo bien, código 0 y sin salida. Errores, código 1 y una línea `error: `
 //! por problema en `stderr`. Avisos, código 0 y una línea `aviso: `.
 
+mod chart;
 mod check;
 mod render;
 mod theme;
@@ -26,6 +27,7 @@ fn main() -> ExitCode {
         Some("theme") => command_theme(),
         Some("render") => command_render(&args[1..]),
         Some("check") => command_check(&args[1..]),
+        Some("chart") => command_chart(&args[1..]),
         Some("-h") | Some("--help") | None => {
             print_usage();
             ExitCode::SUCCESS
@@ -140,6 +142,56 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
+/// Dibuja un gráfico HTML nativo desde un CSV de dos columnas.
+fn command_chart(args: &[String]) -> ExitCode {
+    let Some(input) = args.first().map(PathBuf::from) else {
+        eprintln!("error: falta el archivo .csv");
+        return ExitCode::from(2);
+    };
+    let title = args
+        .iter()
+        .position(|a| a == "--title")
+        .and_then(|i| args.get(i + 1))
+        .cloned()
+        .unwrap_or_else(|| "Gráfico".to_string());
+    let output = match args.iter().position(|a| a == "-o") {
+        Some(index) => match args.get(index + 1) {
+            Some(path) => PathBuf::from(path),
+            None => {
+                eprintln!("error: falta el archivo de salida");
+                return ExitCode::from(2);
+            }
+        },
+        None => input.with_extension("html"),
+    };
+
+    let data = match std::fs::read_to_string(&input) {
+        Ok(data) => data,
+        Err(e) => {
+            eprintln!("error: no se pudo leer {}: {e}", input.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let rows = chart::parse_csv(&data);
+    if rows.is_empty() {
+        eprintln!("error: el CSV no tiene datos (etiqueta,valor por línea)");
+        return ExitCode::FAILURE;
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let (theme, _) = theme::Theme::resolve(&cwd);
+    let html = chart::render_html(&rows, &theme, &title);
+    match std::fs::write(&output, html) {
+        Ok(()) => {
+            println!("{}", output.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: no se pudo escribir {}: {e}", output.display());
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Imprime cómo se usa el binario.
 fn print_usage() {
     eprintln!(
@@ -149,6 +201,7 @@ Uso:
   visual theme                      el theme que aplica en este directorio
   visual render <archivo.d2> [-o salida.svg]
   visual check <archivo.svg>
+  visual chart <archivo.csv> [-o salida.html] [--title \"Titulo\"]
 
 Contrato:
   todo bien    salida 0, sin salida
