@@ -1,52 +1,20 @@
 ---
-inclusion: fileMatch
-fileMatchPattern: ["*.html", "*.md"]
+name: style
+inclusion: always
 ---
 
-# Visual Style Guide
+# Estilo visual
 
-Technical Brutalist-Minimalist aesthetic for artifacts.
+El material visual sale con el theme del proyecto. `visual theme` muestra los
+colores y las fuentes que aplican.
 
-## Colors
+- Diagramas (arquitectura, flujos, estados): skill `diagrams`. Un SVG, claro y
+  oscuro.
+- Gráficos de datos: skill `charts`. HTML nativo, sin librerías.
+- Páginas para explorar o compartir: skill `archify`. HTML.
 
-- Background: #FBFBFB (off-white)
-- Text: #111111 (near-black)
-- Secondary: #666666 (muted gray)
-- Accent: #F0F0F0 (light gray)
-- Borders: 1px solid #111111 or #EEEEEE
+No escribas colores ni tipografías a mano: `visual render` dibuja con el theme
+y `visual check` revisa el resultado.
 
-## Typography
-
-- Font: System monospace only (ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas)
-- NO border-radius
-- NO box-shadow
-- NO gradients
-
-## Layout
-
-- Flat, sharp, asymmetrical
-- Whitespace-heavy
-- Left-aligned
-
-## Charts (HTML5 Native)
-
-Use native elements only - NO Chart.js:
-
-```html
-<progress value="50" max="100"></progress>
-<meter value="75" min="0" max="100"></meter>
-<div style="width: 50%;"></div>
-```
-
-## Slides (Reveal.js)
-
-Inject markdown between `<!-- {{SLIDES_CONTENT}} -->` markers.
-
-## Diagrams (Mermaid)
-
-- Max 3 words per node
-- No decorative transitions
-
-## Skill Reference
-
-For execution, use [knowledge-base](../skills/knowledge-base/SKILL.md)
+Sin sombras, sin degradados, sin radios. Monospace. Etiquetas de hasta tres
+palabras.
