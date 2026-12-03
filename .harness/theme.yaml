@@ -1,0 +1,36 @@
+# theme.yaml — los colores y las fuentes del proyecto.
+#
+# Dónde vive:
+#   - `<proyecto>/.harness/theme.yaml` — el theme del proyecto. Gana.
+#   - `harness/theme.yaml` — el default que instala el harness.
+#
+# Los roles (background, text, border, muted, accent) son los que usan el
+# binario `visual` y las plantillas. La paleta de marca del core es carbon
+# #2B2D29 + raw #F3F0E7, con Courier Prime.
+#
+# La fuente se busca en el directorio del theme y en `harness/fonts/`. Si no
+# aparece, se usa el fallback: el SVG sale con el monospace del sistema.
+
+font:
+  family: "Courier Prime"
+  fallback: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas"
+  regular: "CourierPrime-Regular.ttf"
+
+palettes:
+  light:
+    background: "#F3F0E7"
+    surface: "#FBFBFB"
+    text: "#2B2D29"
+    muted: "#6E716C"
+    accent: "#A0A29E"
+  dark:
+    background: "#2B2D29"
+    surface: "#33352F"
+    text: "#F3F0E7"
+    muted: "#A0A29E"
+    accent: "#6E716C"
+
+shape:
+  radius: 0
+  shadow: false
+  gradient: false

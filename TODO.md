@@ -126,10 +126,11 @@ identity:  { idp: "", machine_ca: "", groups: [admins, developers, data-readers,
 front:     { type: discord }     # chat/adapter (decided); disposable, swappable
 agent:     { type: oas, steering: <org>/agent.git }
 llm:       { provider: "", api_key: "" }   # optional; core runs without it
-theme:
-  font:   { family: "Courier Prime", regular: "assets/fonts/CourierPrime-Regular.ttf" }
-  colors: { ink: "#2B2D29", raw: "#F3F0E7", accent: "#A0A29E" }   # each project overrides
 ```
+
+La marca (colores y tipografía) no va acá: vive en `.harness/theme.yaml`, junto
+a lo que la dibuja. Este archivo es la instancia (datos, identidad, servicios);
+el theme es por proyecto y se cambia sin tocar la instancia.
 
 No `profile` or `environment` field. Prim defines the instance (data + identity + services), not the developer's environment. Per-project VPS is optional and not part of this config.
 
