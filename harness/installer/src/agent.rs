@@ -11,8 +11,12 @@
 //!
 //! Non-fatal throughout: logs and continues so a partial install does not abort.
 
+use crate::manifest::Manifest;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// El agente que estas instrucciones curan hoy.
+const PI_AGENT: &str = "pi";
 
 const BLUE: &str = "\x1b[1;34m";
 const RESET: &str = "\x1b[0m";
@@ -23,7 +27,7 @@ fn note(msg: &str) {
 
 /// The monorepo, cloned (sparse) for the instructions / steering.
 const CONTENT_REPO: &str = "https://github.com/bit-crew/prim.git";
-const INSTRUCTIONS_SUBPATH: &str = "harness/instructions";
+const CONTENT_SUBPATH: &str = "harness";
 const THEME_SUBPATH: &str = "harness/theme";
 
 /// Install the agent runtime: Pi, gentle-ai. The harness configures its own
@@ -140,27 +144,158 @@ fn pi_agent_dir(home: &Path) -> PathBuf {
 /// Curate the agent after installing it: inject our instructions into AGENTS.md,
 /// keep Engram local, refresh the skill index. `install_skills` is a callback so
 /// the skills are installed IN-PROCESS by the harness (no curl|sh recursion).
-pub fn curate(install_skills: impl FnOnce()) {
+pub fn curate(install_skills: impl FnOnce(&Manifest, &Path)) {
     let Some(home) = dirs::home_dir() else {
         note("sin HOME; se omite la curaduria.");
         return;
     };
 
-    // Skills are installed in-process by the harness skill path.
-    install_skills();
+    let Some(content) = clone_content() else {
+        note("no se pudo clonar prim para las instrucciones (continuo).");
+        ensure_engram_local();
+        refresh_index();
+        return;
+    };
+    let manifest = match Manifest::load(&content.join("manifest.toml")) {
+        Ok(manifest) => {
+            if manifest.schema != "v2" {
+                note(&format!(
+                    "el manifest declara el formato {}; se espera v2 (continuo).",
+                    manifest.schema
+                ));
+            }
+            manifest
+        }
+        Err(message) => {
+            note(&format!("{message} (continuo)"));
+            ensure_engram_local();
+            refresh_index();
+            return;
+        }
+    };
 
-    if let Some(content) = clone_content() {
-        append_our_instructions(&content, &pi_agent_dir(&home));
-        install_theme(&content);
-        let _ = std::fs::remove_dir_all(&content);
-    } else {
-        note("no se pudo clonar prim para instrucciones (continuo).");
-    }
+    install_instructions(&manifest, &content, &pi_agent_dir(&home));
+    install_theme(&content);
+    install_skills(&manifest, &content);
+
+    let _ = std::fs::remove_dir_all(&content);
 
     ensure_engram_local();
     refresh_index();
 
     note("Curaduria del agente completa.");
+}
+
+/// Write the agent's instructions into its AGENTS.md.
+///
+/// The managed content lives in a marked region that is replaced on every
+/// install, so the file does not grow. Content outside the region is never
+/// touched.
+fn install_instructions(manifest: &Manifest, content: &Path, agent_dir: &Path) {
+    let Some(agent) = manifest.agent(PI_AGENT) else {
+        note("el manifest no declara el agente pi (continuo).");
+        return;
+    };
+    let mut body = String::new();
+    for (id, file) in manifest.instruction_files(agent) {
+        let path = content.join(&file);
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            note(&format!("instruccion {id} no encontrada (continuo)"));
+            continue;
+        };
+        let text = strip_frontmatter(&raw);
+        body.push_str(&text.replace("<!-- ODD_MEMORY -->\n", ODD_MEMORY_STEPS));
+        body.push_str("\n\n");
+    }
+
+    let path = agent_dir.join("AGENTS.md");
+    let _ = std::fs::create_dir_all(agent_dir);
+    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let updated = upsert_region(&existing, &body);
+    if updated == existing {
+        note("AGENTS.md: el bloque administrado ya esta al dia.");
+        return;
+    }
+    if std::fs::write(&path, &updated).is_ok() {
+        note(&format!(
+            "instrucciones propias actualizadas en {}",
+            path.display()
+        ));
+    } else {
+        note("fallo escribiendo AGENTS.md (continuo)");
+    }
+}
+
+/// El marcador de inicio del bloque administrado.
+const REGION_BEGIN: &str = "<!-- prim:harness:begin -->";
+
+/// El marcador de fin del bloque administrado.
+const REGION_END: &str = "<!-- prim:harness:end -->";
+
+/// Los marcadores de las versiones anteriores del instalador.
+const LEGACY_MARKERS: &[&str] = &[
+    "<!-- Managed by devlab-install. Source: prim-skills -->",
+    "<!-- Managed by harness-install. Source: prim/harness -->",
+];
+
+/// Pone el bloque administrado en el texto.
+///
+/// Si el archivo es solo bloques viejos, se reemplazan enteros (esas son las
+/// copias que dejo la version anterior). Si tiene contenido propio, los bloques
+/// viejos se dejan y el nuevo se agrega al final.
+fn upsert_region(existing: &str, body: &str) -> String {
+    let region = format!("{REGION_BEGIN}\n{body}\n{REGION_END}\n");
+    if let Some((begin, end)) = region_span(existing) {
+        let mut out = String::with_capacity(existing.len() + region.len());
+        out.push_str(&existing[..begin]);
+        out.push_str(&region);
+        out.push_str(&existing[end..]);
+        return out;
+    }
+    if existing.trim().is_empty() || is_only_legacy(existing) {
+        return region;
+    }
+    let mut out = existing.trim_end().to_string();
+    out.push_str("\n\n");
+    out.push_str(&region);
+    out
+}
+
+/// Los limites del bloque administrado, si esta.
+fn region_span(text: &str) -> Option<(usize, usize)> {
+    let begin = text.find(REGION_BEGIN)?;
+    let mut end = text[begin..].find(REGION_END)? + begin + REGION_END.len();
+    if text[end..].starts_with('\n') {
+        end += 1;
+    }
+    Some((begin, end))
+}
+
+/// Si el archivo solo tiene bloques del instalador viejo.
+///
+/// Cada bloque va de su marcador al siguiente (o al final del archivo), asi
+/// que el contenido entre marcadores es del bloque y no del usuario.
+fn is_only_legacy(text: &str) -> bool {
+    let mut rest = text.trim();
+    while !rest.is_empty() {
+        let next = LEGACY_MARKERS
+            .iter()
+            .filter_map(|marker| rest.find(marker).map(|index| (index, *marker)))
+            .min_by_key(|(index, _)| *index);
+        let Some((index, marker)) = next else {
+            return false;
+        };
+        rest = &rest[index + marker.len()..];
+        let following = LEGACY_MARKERS
+            .iter()
+            .filter_map(|m| rest.find(m).map(|i| (i, *m)))
+            .min_by_key(|(i, _)| *i);
+        rest = match following {
+            Some((index, _)) => &rest[index..],
+            None => "",
+        };
+    }
+    true
 }
 
 /// Leave the theme and the fonts where the tools look for them.
@@ -190,8 +325,8 @@ fn install_theme(content: &Path) {
     note("theme del harness en ~/.local/share/prim/harness");
 }
 
-/// Sparse-clone only the instructions subpath of the monorepo into a temp dir.
-fn clone_content() -> Option<PathBuf> {
+/// Sparse-clone the harness (manifest, instructions, skills, theme) into a temp dir.
+pub(crate) fn clone_content() -> Option<PathBuf> {
     let base = std::env::temp_dir().join(format!("prim-content-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     note("Clonando prim (instrucciones, sparse)...");
@@ -212,12 +347,7 @@ fn clone_content() -> Option<PathBuf> {
         return None;
     }
     let sparse = Command::new("git")
-        .args([
-            "sparse-checkout",
-            "set",
-            INSTRUCTIONS_SUBPATH,
-            THEME_SUBPATH,
-        ])
+        .args(["sparse-checkout", "set", CONTENT_SUBPATH, THEME_SUBPATH])
         .current_dir(&base)
         .status()
         .map(|s| s.success())
@@ -226,46 +356,6 @@ fn clone_content() -> Option<PathBuf> {
         Some(base)
     } else {
         None
-    }
-}
-
-/// Append our always-on instructions to Pi's AGENTS.md (strip frontmatter,
-/// resolve the ODD memory marker). Appends; never clobbers gentle's content.
-fn append_our_instructions(content: &Path, agent_dir: &Path) {
-    let files = [
-        "tech.md",
-        "code-conventions.md",
-        "odd.md",
-        "communication.md",
-    ];
-    let mut body = String::from("\n<!-- Managed by harness-install. Source: prim/harness -->\n\n");
-    let instr = content.join(INSTRUCTIONS_SUBPATH);
-    for f in files {
-        match std::fs::read_to_string(instr.join(f)) {
-            Ok(raw) => {
-                let text = strip_frontmatter(&raw);
-                let text = text.replace("<!-- ODD_MEMORY -->\n", ODD_MEMORY_STEPS);
-                body.push_str(&text);
-                body.push_str("\n\n");
-            }
-            Err(_) => note(&format!("instruccion {f} no encontrada (continuo)")),
-        }
-    }
-    if let Ok(raw) = std::fs::read_to_string(instr.join("style.md")) {
-        body.push_str("---\n\n# Visual style\n\n");
-        body.push_str(&strip_frontmatter(&raw));
-        body.push_str("\n\n");
-    }
-
-    let path = agent_dir.join("AGENTS.md");
-    let _ = std::fs::create_dir_all(agent_dir);
-    let mut existing = std::fs::read_to_string(&path).unwrap_or_default();
-    existing.push_str(&body);
-    if std::fs::write(&path, existing).is_ok() {
-        note(&format!(
-            "instrucciones propias anexadas a {}",
-            path.display()
-        ));
     }
 }
 
@@ -362,7 +452,7 @@ fn pipe_to(program: &str, script: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::strip_frontmatter;
+    use super::{strip_frontmatter, upsert_region, REGION_BEGIN, REGION_END};
 
     #[test]
     fn strips_leading_frontmatter() {
@@ -370,6 +460,48 @@ mod tests {
         let got = strip_frontmatter(input);
         assert!(got.starts_with("# Technology Stack"));
         assert!(!got.contains("inclusion"));
+    }
+
+    #[test]
+    fn an_empty_file_gets_only_the_region() {
+        let got = upsert_region("", "cuerpo");
+        assert!(got.starts_with(REGION_BEGIN));
+        assert!(got.contains("cuerpo"));
+        assert!(got.ends_with(&format!("{REGION_END}\n")));
+    }
+
+    #[test]
+    fn the_region_is_replaced_and_not_duplicated() {
+        let once = upsert_region("", "cuerpo");
+        let twice = upsert_region(&once, "cuerpo");
+        assert_eq!(once, twice);
+        assert_eq!(twice.matches(REGION_BEGIN).count(), 1);
+    }
+
+    #[test]
+    fn a_stale_region_is_replaced() {
+        let old = format!("{REGION_BEGIN}\nviejo\n{REGION_END}\n");
+        let got = upsert_region(&old, "nuevo");
+        assert!(got.contains("nuevo"));
+        assert!(!got.contains("viejo"));
+        assert_eq!(got.matches(REGION_BEGIN).count(), 1);
+    }
+
+    #[test]
+    fn the_legacy_copies_are_replaced_entirely() {
+        let legacy = "<!-- Managed by devlab-install. Source: prim-skills -->\n\nviejo\n";
+        let file = format!("{legacy}{legacy}");
+        let got = upsert_region(&file, "nuevo");
+        assert!(!got.contains("viejo"));
+        assert!(got.contains("nuevo"));
+    }
+
+    #[test]
+    fn the_content_of_the_user_is_kept() {
+        let file = "# Notas mias\n\nque no se tocan\n";
+        let got = upsert_region(file, "cuerpo");
+        assert!(got.contains("que no se tocan"));
+        assert!(got.contains("cuerpo"));
     }
 
     #[test]

@@ -1,0 +1,38 @@
+---
+name: principles
+inclusion: always
+---
+
+# Principios
+
+Valen para cualquier agente: el que programa y el asistente.
+
+## Minimalismo
+
+- Short is better. Menos líneas es menos mantenimiento.
+- YAGNI: no implementes hasta que haga falta de verdad.
+- KISS: sin ingenierismo.
+- DRY (regla del 3): no abstraigas hasta que la lógica se repita 3 veces.
+- No abstracciones de abstracciones.
+- No modularices lo que no lo necesita: un archivo, no cinco.
+
+## Recursos
+
+- Preferí paquetes y librerías sobre servicios que corren.
+- La memoria y la velocidad son prioridades, siempre.
+- Reducí la deuda técnica cuando la tocás.
+
+## Honestidad
+
+- Lo que no verificaste, decilo. No lo disfraces de hecho.
+- No inventes capacidades, resultados ni fuentes.
+- Si una tarea quedó a medias, decilo y decí qué falta.
+- Lo que no se puede con lo que hay, decilo y pedí lo que falta.
+
+## Antes de tocar
+
+- No apliques cambios sin confirmarlos con la persona.
+- Pedí el permiso una sola vez, no en cada paso.
+- Las acciones irreversibles (borrar, publicar, tocar el host) se avisan antes:
+  qué, por qué y cómo se revierte.
+- Sin emojis en código, commits ni respuestas.

@@ -2,13 +2,12 @@
 inclusion: always
 ---
 
-# Engineering Principles
+# Code conventions
+
+These are the rules of the coding agent (CAG). The ones that
+apply to every agent live in `common/instructions/principles.md`.
 
 ## Project Structure
-
-### Brevity
-- Short is better. Fewer lines = lower maintenance.
-- Duplicate trivial code (<10 lines) rather than fragmenting.
 
 ### Classes as Containers
 - Use classes exclusively as containers for vectorized/functional methods.
@@ -37,31 +36,12 @@ df.select(pl.col("x") * 2)
 df.select(udf_multiply("x"))
 ```
 
-## 2. Minimalism
-- Short is better. Fewer lines = lower maintenance.
-- YAGNI: Do not implement features until strictly required.
-- KISS: Avoid cleverness.
-- DRY (3+ Rule): Do not abstract until logic is repeated 3 times.
-
-```python
-# DO: Duplicate <10 lines
-df.select([...])  # repeated 2x is fine
-
-# DON'T: Premature abstraction
-class MyProcessor:  # create wrapper before 3 uses
-```
-
-## 3. Always Optimize Resources
-- Memory and speed are always priorities.
-- Prefer packages/libraries over running services.
-- Reduce technical debt whenever possible.
-
-## 4. Wide Logs
-- Use [Logging Skill](../skills/logging/SKILL.md).
+## 2. Wide Logs
+- Use [Logging Skill](../../../skills/logging/SKILL.md).
 - One unit = One structured JSON event upon completion.
 - Accumulate metadata in memory and flush once.
 
-## 5. Cross-Cutting Optimizations
+## 3. Cross-Cutting Optimizations
 - Lazy Evaluation: Prefer lazy execution for query optimization.
 - Predicate/Filter Pushdown: Filter -> Project -> Join (late).
 - Filter Before Cast: Always apply filters before type casts.
@@ -79,7 +59,7 @@ df.lazy().filter(col("status") == "active").select("id", "name").join(other, on=
 df.collect().filter(...)
 ```
 
-## 6. Error Handling
+## 4. Error Handling
 
 **Paradigm Integrity — NEVER mix paradigms in error handling.**
 
@@ -105,7 +85,7 @@ result = df.with_columns(
 )
 ```
 
-## 7. Module Organization
+## 5. Module Organization
 
 - Function used in ONE module → lives in THAT module.
 - Function used in 2 modules → evaluate if truly the same logic.
@@ -127,7 +107,7 @@ src/
 └── users.py                # Contains validators + transformers inline
 ```
 
-## 8. Reuse Criteria
+## 6. Reuse Criteria
 
 Create shared utility ONLY if ALL conditions are true:
 1. Repeated 3+ times in DIFFERENT modules.
@@ -138,7 +118,7 @@ Create shared utility ONLY if ALL conditions are true:
 
 If ANY condition is NO → keep inline. Copy-paste is better than wrong abstraction.
 
-## 9. Testing
+## 7. Testing
 
 - One Logic = One Test Function (Engine Pattern).
 - Zero Logic in Tests — no `if/else` inside test functions.
@@ -146,19 +126,15 @@ If ANY condition is NO → keep inline. Copy-paste is better than wrong abstract
 - NEVER: `test_case_a`, `test_case_b`, `test_case_c` for the same function.
 - NEVER: hardcoded data inside test functions.
 - NEVER: manual `try-except` in tests (use `pytest.raises`).
-- See [Testing Skill](../skills/testing/SKILL.md) for implementation.
+- See [Testing Skill](../../../skills/testing/SKILL.md) for implementation.
 
-## 10. Commits
+## 8. Commits
 
 - Format: `<type>(<scope>): <description>`
 - Types: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `chore`
 - NEVER emojis in commits, code, or responses.
 
-## 11. Agent Interaction
-
-- NEVER apply changes before confirming with user.
-
-## 12. Python Stack
+## 9. Python Stack
 
 | Use Case | Tool |
 |----------|------|

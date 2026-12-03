@@ -1,44 +1,80 @@
 # Canonical agent definition — AGENT-AGNOSTIC.
 # This is the single source of truth. Adapters translate it to each agent's
-# native format (Pi today; Kiro/Claude/etc. later without touching this).
+# native format (Pi today; ZeroClaw, Kiro, Claude/etc. later without touching
+# this).
 #
 # Three canonical axes (mirrors gentle-ai's design):
 #   - CONTENT: instructions + skills + roles live here, neutral.
 #   - STRATEGY/PATHS: owned by each adapter (WHERE + HOW).
 #   - CAPABILITIES: each adapter declares what it supports (to degrade).
+#
+# The content is split by applicability:
+#   - common: every agent, whatever it is.
+#   - cag:    the coding agent.
+#   - oas:    the operational assistant.
+#
+# schema = "v2"
 
-schema = "v1"
+# --- Instructions (what an agent reads) ---
 
-# Always-on instructions (what Kiro calls "steering"). Order matters: adapters
-# that use a single instructions file concatenate these in order.
 [[instructions]]
-id = "tech"
-file = "instructions/tech.md"
-always = true
-
-[[instructions]]
-id = "code-conventions"
-file = "instructions/code-conventions.md"
+id = "principles"
+file = "common/instructions/principles.md"
+scope = "common"
 always = true
 
 [[instructions]]
 id = "odd"
-file = "instructions/odd.md"
+file = "common/instructions/odd.md"
+scope = "common"
 always = true
 
 [[instructions]]
 id = "style"
-file = "instructions/style.md"
+file = "common/instructions/style.md"
 # Visual format: colors, typography and the skills that produce it. The
 # procedures live in the skills; this only points at them.
+scope = "common"
 always = true
 
-# Roles / subagents. tools are canonical verbs; each adapter maps them to its
-# own permission/tools model.
 [[instructions]]
 id = "communication"
-file = "instructions/communication.md"
+file = "common/instructions/communication.md"
+scope = "common"
 always = true
+
+[[instructions]]
+id = "tech"
+file = "agents/cag/instructions/tech.md"
+scope = "cag"
+always = true
+
+[[instructions]]
+id = "code-conventions"
+file = "agents/cag/instructions/code-conventions.md"
+scope = "cag"
+always = true
+
+[[instructions]]
+id = "oas"
+file = "agents/oas/instructions/oas.md"
+scope = "oas"
+always = true
+
+# --- Agents (the technology adapters) ---
+
+[[agents]]
+id = "pi"
+role = "cag"
+instructions = ["principles", "odd", "style", "communication", "tech", "code-conventions"]
+
+[[agents]]
+id = "zeroclaw"
+role = "oas"
+instructions = ["principles", "odd", "style", "communication", "oas"]
+
+# --- Roles / subagents. tools are canonical verbs; each adapter maps them to its
+# own permission/tools model. ---
 
 [[roles]]
 id = "architect"
@@ -46,7 +82,7 @@ name = "Architect"
 description = "Understands complete need, generates specs, designs system (technologies, standards)"
 tools = ["read", "write", "glob", "grep"]
 skills = ["architect-decisions"]
-instructions = ["tech", "code-conventions", "visual-style"]
+instructions = ["principles", "odd", "tech", "code-conventions"]
 
 [[roles]]
 id = "developer"
@@ -54,7 +90,7 @@ name = "Developer"
 description = "Implements code following architect specs (TDD/SDD implicit)"
 tools = ["read", "write", "edit", "glob", "grep", "bash"]
 skills = ["project-setup", "migration", "logging", "testing"]
-instructions = ["tech", "code-conventions"]
+instructions = ["principles", "odd", "tech", "code-conventions"]
 
 [[roles]]
 id = "devops"
@@ -62,33 +98,57 @@ name = "DevOps"
 description = "Handles CI/CD, hooks, boilerplates and best practices"
 tools = ["read", "write", "glob", "bash"]
 skills = ["project-setup"]
-instructions = ["tech", "code-conventions"]
+instructions = ["principles", "odd", "tech", "code-conventions"]
 
-# Skills are copied as-is (SKILL.md format is near-universal across agents).
+# --- Skills are copied as-is (SKILL.md format is near-universal across agents).
+# The scope says who gets them: the common ones and the ones of its role. ---
+
 [[skills]]
 id = "architect-decisions"
 dir = "skills/architect-decisions"
+scope = "cag"
 
 [[skills]]
 id = "project-setup"
 dir = "skills/project-setup"
+scope = "cag"
 
 [[skills]]
 id = "migration"
 dir = "skills/migration"
+scope = "cag"
 
 [[skills]]
 id = "logging"
 dir = "skills/logging"
+scope = "cag"
 
 [[skills]]
 id = "testing"
 dir = "skills/testing"
+scope = "cag"
 
 [[skills]]
 id = "knowledge-base"
 dir = "skills/knowledge-base"
+scope = "oas"
+
+[[skills]]
+id = "ingest"
+dir = "skills/ingest"
+scope = "oas"
+
+[[skills]]
+id = "diagrams"
+dir = "skills/diagrams"
+scope = "common"
+
+[[skills]]
+id = "charts"
+dir = "skills/charts"
+scope = "common"
 
 [[skills]]
 id = "skill-design"
 dir = "skills/skill-design"
+scope = "common"

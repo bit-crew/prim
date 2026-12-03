@@ -18,18 +18,20 @@
 //! Dependencies: uv (agent runtime; ensured here if missing), Node/npx (external
 //! skills), git (sparse clone), curl/bash (official agent installers).
 
+use manifest::Manifest;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod agent;
+mod manifest;
 
 const BLUE: &str = "\x1b[1;34m";
 const GREEN: &str = "\x1b[1;32m";
 const RED: &str = "\x1b[1;31m";
 const RESET: &str = "\x1b[0m";
 
-/// The monorepo, cloned (sparse) at install time to get the OWN skills.
+/// The monorepo, cloned (sparse) to learn the names of the own skills.
 const SKILLS_REPO: &str = "https://github.com/bit-crew/prim.git";
 /// Subpath inside the monorepo holding this component's skills.
 const SKILLS_SUBPATH: &str = "harness/skills";
@@ -72,7 +74,18 @@ fn run_skills_only() -> io::Result<()> {
     let dest = agents_skills_dir(&home);
     std::fs::create_dir_all(&dest)?;
     ensure_node();
-    install_skills(&dest)?;
+    match agent::clone_content() {
+        Some(content) => {
+            match Manifest::load(&content.join("manifest.toml")) {
+                Ok(manifest) => {
+                    let _ = install_skills(&dest, &manifest, &content);
+                }
+                Err(message) => err(&format!("{message} (continuo).")),
+            }
+            let _ = std::fs::remove_dir_all(&content);
+        }
+        None => err("no se pudo clonar prim (continuo)."),
+    }
     ok("Skills instaladas/actualizadas en ~/.agents/skills (solo skills).");
     Ok(())
 }
@@ -88,8 +101,8 @@ fn run_install() -> io::Result<()> {
     agent::install_runtime();
 
     // Curation installs the skills in-process (no curl|sh recursion).
-    agent::curate(|| {
-        let _ = install_skills(&dest);
+    agent::curate(|manifest, source| {
+        let _ = install_skills(&dest, manifest, source);
     });
 
     ok("Agente instalado y configurado (runtime + skills + curaduria).");
@@ -98,8 +111,8 @@ fn run_install() -> io::Result<()> {
 
 /// Install own + external skills into `dest`. Shared by full install and
 /// --skills-only and the curation callback.
-fn install_skills(dest: &Path) -> io::Result<()> {
-    install_own_skills(dest)?;
+fn install_skills(dest: &Path, manifest: &Manifest, source: &Path) -> io::Result<()> {
+    install_own_skills(dest, manifest, source)?;
     install_external_skills();
     Ok(())
 }
@@ -311,31 +324,25 @@ fn agents_skills_dir(home: &Path) -> PathBuf {
     home.join(".agents").join("skills")
 }
 
-/// Clone this repo to a temp dir and copy its `skills/*` into the destination.
-/// The clone is removed afterward so nothing lingers.
-fn install_own_skills(dest: &Path) -> io::Result<()> {
-    let tmp = std::env::temp_dir().join(format!("prim-skills-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    log("Clonando prim (skills propias, sparse)...");
-    if !sparse_clone(SKILLS_REPO, SKILLS_SUBPATH, &tmp) {
-        err("no se pudo clonar prim; se omiten las skills propias.");
+/// Copy the agent's own skills (the common ones and the ones of its role) from
+/// the cloned harness into the destination.
+fn install_own_skills(dest: &Path, manifest: &Manifest, source: &Path) -> io::Result<()> {
+    let Some(agent) = manifest.agent("pi") else {
+        err("el manifest no declara el agente pi (continuo).");
         return Ok(());
-    }
-    let from_root = tmp.join(SKILLS_SUBPATH);
+    };
     let mut n = 0;
-    if let Ok(entries) = std::fs::read_dir(&from_root) {
-        for entry in entries.filter_map(|e| e.ok()) {
-            let p = entry.path();
-            if p.is_dir() {
-                let to = dest.join(entry.file_name());
-                let _ = std::fs::remove_dir_all(&to); // refresh, don't merge stale
-                if copy_dir(&p, &to).is_ok() {
-                    n += 1;
-                }
-            }
+    for (name, dir) in manifest.skill_names(agent) {
+        let from = source.join(&dir);
+        if !from.is_dir() {
+            continue;
+        }
+        let to = dest.join(name);
+        let _ = std::fs::remove_dir_all(&to); // refresh, don't merge stale
+        if copy_dir(&from, &to).is_ok() {
+            n += 1;
         }
     }
-    let _ = std::fs::remove_dir_all(&tmp);
     log(&format!(
         "{n} skills propias instaladas en {}",
         dest.display()
