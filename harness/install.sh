@@ -1,8 +1,9 @@
 #!/bin/sh
 # install.sh - bootstrap for the Harness component (agent: runtime + config).
 #
-# Downloads the prebuilt `harness-install` binary and the `visual` tool
-# (published by GitHub Actions in the "latest" release of bit-crew/prim),
+# Downloads the prebuilt `harness-install` binary and the tools the agent
+# uses (`visual` for the visual material, `docs` for the documents), all
+# published by GitHub Actions in the "latest" release of bit-crew/prim,
 # verifies their sha256, and runs the installer.
 #
 # The installer installs the agent runtime (Pi, gentle-ai), the tools the
@@ -83,11 +84,13 @@ trap 'rm -rf "$tmp"' EXIT
 download "harness-install-${suffix}" "${tmp}/harness-install" || exit 1
 chmod +x "${tmp}/harness-install"
 
-# visual: la herramienta que dibuja y revisa el material visual.
+# Las herramientas del agente: el material visual y los documentos.
 bin_dir="${HOME}/.local/bin"
 mkdir -p "$bin_dir"
-download "visual-${suffix}" "${bin_dir}/visual" || exit 1
-chmod +x "${bin_dir}/visual"
+for tool in visual docs; do
+    download "${tool}-${suffix}" "${bin_dir}/${tool}" || exit 1
+    chmod +x "${bin_dir}/${tool}"
+done
 
 log "Ejecutando harness-install ${*}..."
 "${tmp}/harness-install" "$@"
