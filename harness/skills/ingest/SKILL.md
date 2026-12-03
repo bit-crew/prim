@@ -1,6 +1,6 @@
 ---
 name: ingest
-description: "Ingiere un documento al RAG: lo extrae con AnyDoc, lo versiona y guarda el resumen. Usar cuando llega un documento (pdf, word, excel, csv, epub) y hay que entenderlo, buscarlo despues o servirlo."
+description: "Ingiere un documento al RAG: lo extrae con AnyDoc, lo versiona y guarda el resumen. Usar cuando llega un documento por cualquier canal (discord, email, slack, un archivo) y hay que entenderlo, buscarlo despues o servirlo."
 tags: [documents, rag, anydoc]
 allowed-tools: [Read, Write, Edit, Bash, Glob]
 ---
@@ -13,8 +13,10 @@ cual, sin volver a razonarlo.
 ## Procedimiento
 
 1. Extraé el texto: `docs extract <archivo>`. Sale el Markdown.
+   El archivo puede venir de cualquier canal: no importa de dónde llegó.
 2. Leé el Markdown y escribí el resumen: qué dice, en dos o tres frases.
-3. Ingeri: `docs ingest <archivo> --summary "..." --source <discord|email|archivo> --source-ref <id del mensaje> --title "..."`.
+3. Ingeri: `docs ingest <archivo> --summary "..." --source <canal> --source-ref <id del mensaje> --title "..."`.
+   `--source` es el canal por el que llegó (discord, email, slack, archivo).
    Si el archivo viene de un repo, sumá `--scope project --project <repo>`.
 4. Verificá: `docs search "<palabras>"`.
 

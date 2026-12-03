@@ -32,6 +32,8 @@ archivo, así que el mismo archivo subido cien veces se guarda una vez.
 
 ## El embedding
 
-Si hay API de embeddings configurada (`PRIM_EMBED_URL` + `PRIM_EMBED_KEY`, o
-`OPENAI_API_KEY`), el vector se guarda y la búsqueda usa la similitud. Sin
-configuración, el documento se guarda igual y la búsqueda es por palabras.
+Opcional, y sin proveedor asumido: si hay `PRIM_EMBED_URL`, `PRIM_EMBED_KEY` y
+`PRIM_EMBED_MODEL` (el mismo proveedor que el modelo del agente, con una API
+compatible con `/embeddings`), el vector se guarda y la búsqueda usa la
+similitud. Sin configuración, el documento se guarda igual y la búsqueda es por
+palabras.

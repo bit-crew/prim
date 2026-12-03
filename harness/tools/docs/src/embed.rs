@@ -85,6 +85,13 @@ mod tests {
     }
 
     #[test]
+    fn the_provider_is_not_assumed() {
+        // Sin PRIM_EMBED_URL y PRIM_EMBED_KEY no hay embeddings: el
+        // proveedor lo define quien los usa, no la herramienta.
+        assert!(config().is_none() || std::env::var("PRIM_EMBED_URL").is_ok());
+    }
+
+    #[test]
     fn the_empty_vector_is_an_empty_array() {
         assert_eq!(empty_vector(), Value::Array(Vec::new()));
     }
