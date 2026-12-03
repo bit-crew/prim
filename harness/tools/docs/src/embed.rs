@@ -1,53 +1,90 @@
-//! El embedding: la API externa, el mismo proveedor que el modelo.
+//! El embedding: un modelo local o una API, y el sello de con que se hizo.
 //!
-//! Sin configuración no hay embedding: la búsqueda cae a palabras y el
-//! documento se guarda con el vector vacío.
+//! El vector de un documento se guarda con el modelo que lo produjo. Asi el
+//! corpus sabe si sus vectores siguen siendo comparables: si el modelo cambia,
+//! la busqueda deja de usar los vectores viejos (cae a palabras) y `docs
+//! reembed` los rehace.
 
 use serde_json::Value;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 
-/// La configuración de la API de embeddings.
-pub struct Embedding {
-    /// La base de la API (con el `/v1` incluido).
-    pub url: String,
-    /// La clave.
-    pub key: String,
-    /// El modelo.
-    pub model: String,
+/// De donde sale el embedding.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    /// Una API compatible con `/embeddings`.
+    Api {
+        /// La base de la API.
+        url: String,
+        /// La clave.
+        key: String,
+        /// El modelo.
+        model: String,
+    },
+    /// Un modelo local: un binario que lee el texto y devuelve el vector.
+    Local {
+        /// El binario.
+        path: PathBuf,
+        /// El nombre del modelo (el sello que queda en el corpus).
+        model: String,
+    },
 }
 
-/// La configuración, si está.
-pub fn config() -> Option<Embedding> {
+impl Source {
+    /// El sello del modelo: lo que se guarda con cada vector.
+    pub fn model(&self) -> String {
+        match self {
+            Source::Api { model, .. } => model.clone(),
+            Source::Local { model, .. } => model.clone(),
+        }
+    }
+}
+
+/// La fuente de embeddings, si hay alguna.
+///
+/// La API tiene prioridad (si esta configurada). Si no, se busca el modelo
+/// local: el binario `embed` en el PATH o en el directorio del harness.
+pub fn source() -> Option<Source> {
     if let (Ok(url), Ok(key)) = (
         std::env::var("PRIM_EMBED_URL"),
         std::env::var("PRIM_EMBED_KEY"),
     ) {
-        return Some(Embedding {
-            url,
-            key,
-            model: std::env::var("PRIM_EMBED_MODEL")
-                .unwrap_or_else(|_| "text-embedding-3-small".into()),
-        });
+        let model = std::env::var("PRIM_EMBED_MODEL").ok()?;
+        return Some(Source::Api { url, key, model });
     }
-    let key = std::env::var("OPENAI_API_KEY").ok()?;
-    let url =
-        std::env::var("OPENAI_BASE_URL").unwrap_or_else(|_| "https://api.openai.com/v1".into());
-    Some(Embedding {
-        url,
-        key,
-        model: std::env::var("OPENAI_EMBED_MODEL")
-            .unwrap_or_else(|_| "text-embedding-3-small".into()),
-    })
+    let model = std::env::var("PRIM_EMBED_MODEL").ok()?;
+    let path = find_local_embedder()?;
+    Some(Source::Local { path, model })
 }
 
-/// El vector de un texto, si hay API configurada.
-pub fn embed(text: &str) -> Option<Vec<f32>> {
-    let config = config()?;
-    let request = serde_json::json!({
-        "model": config.model,
-        "input": text,
-    });
-    let response = ureq::post(&format!("{}/embeddings", config.url.trim_end_matches('/')))
-        .header("Authorization", &format!("Bearer {}", config.key))
+/// Donde puede estar el binario del modelo local.
+fn find_local_embedder() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(path) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path) {
+            candidates.push(dir.join("embed"));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let harness = PathBuf::from(home).join(".local/share/prim/harness");
+        candidates.push(harness.join("bin/embed"));
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+/// El vector de un texto con una fuente concreta.
+pub fn embed_with(source: &Source, text: &str) -> Option<Vec<f32>> {
+    match source {
+        Source::Api { url, key, model } => embed_api(url, key, model, text),
+        Source::Local { path, .. } => embed_local(path, text),
+    }
+}
+
+/// El vector contra una API compatible con `/embeddings`.
+fn embed_api(url: &str, key: &str, model: &str, text: &str) -> Option<Vec<f32>> {
+    let request = serde_json::json!({ "model": model, "input": text });
+    let response = ureq::post(&format!("{}/embeddings", url.trim_end_matches('/')))
+        .header("Authorization", &format!("Bearer {key}"))
         .send_json(request)
         .ok()?;
     let body: Value = response.into_body().read_json().ok()?;
@@ -66,7 +103,36 @@ pub fn embed(text: &str) -> Option<Vec<f32>> {
     )
 }
 
-/// El vector vacío: el documento se guarda igual, pero no se busca por sentido.
+/// El vector contra el modelo local: el binario lee el texto y devuelve el
+/// vector como un array JSON.
+fn embed_local(binary: &std::path::Path, text: &str) -> Option<Vec<f32>> {
+    let mut child = Command::new(binary)
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .ok()?;
+    {
+        let mut stdin = child.stdin.take()?;
+        use std::io::Write;
+        let _ = stdin.write_all(text.as_bytes());
+    }
+    let output = child.wait_with_output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(&output.stdout).ok()?;
+    let vector = value.as_array()?;
+    Some(
+        vector
+            .iter()
+            .filter_map(Value::as_f64)
+            .map(|v| v as f32)
+            .collect(),
+    )
+}
+
+/// El vector vacio: el documento se guarda igual, pero no se busca por sentido.
 pub fn empty_vector() -> Value {
     Value::Array(Vec::new())
 }
@@ -77,22 +143,29 @@ mod tests {
 
     #[test]
     fn without_configuration_there_is_no_embedding() {
-        // El entorno del test no tiene claves: si las tuviera, la aserción
-        // valdría igual, porque la función devuelve None solo sin config.
-        if config().is_none() {
-            assert!(embed("hola").is_none());
+        if source().is_none() {
+            assert!(embed_with(
+                &Source::Local {
+                    path: PathBuf::from("/nope"),
+                    model: "x".into()
+                },
+                "hola"
+            )
+            .is_none());
         }
-    }
-
-    #[test]
-    fn the_provider_is_not_assumed() {
-        // Sin PRIM_EMBED_URL y PRIM_EMBED_KEY no hay embeddings: el
-        // proveedor lo define quien los usa, no la herramienta.
-        assert!(config().is_none() || std::env::var("PRIM_EMBED_URL").is_ok());
     }
 
     #[test]
     fn the_empty_vector_is_an_empty_array() {
         assert_eq!(empty_vector(), Value::Array(Vec::new()));
+    }
+
+    #[test]
+    fn the_model_is_the_seal_of_the_vectors() {
+        let source = Source::Local {
+            path: PathBuf::from("/bin/embed"),
+            model: "bge-small".to_string(),
+        };
+        assert_eq!(source.model(), "bge-small");
     }
 }

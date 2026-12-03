@@ -27,6 +27,7 @@ fn main() -> ExitCode {
         Some("search") => command_search(&args[1..]),
         Some("list") => command_list(&args[1..]),
         Some("render") => command_render(&args[1..]),
+        Some("reembed") => command_reembed(&args[1..]),
         Some("dsn") => command_dsn(),
         Some("-h") | Some("--help") | None => {
             print_usage();
@@ -117,10 +118,12 @@ fn command_ingest(args: &[String]) -> ExitCode {
         ingested_by: option(args, "--ingested-by").unwrap_or_else(|| "agent".into()),
     };
 
-    let embedding = match embed::embed(&content) {
+    let source = embed::source();
+    let model = source.as_ref().map(|s| s.model()).unwrap_or_default();
+    let embedding = match source.as_ref().and_then(|s| embed::embed_with(s, &content)) {
         Some(vector) => Value::Array(vector.into_iter().map(Value::from).collect()),
         None => {
-            eprintln!("aviso: sin API de embeddings; el documento se guarda sin vector");
+            eprintln!("aviso: sin embeddings; el documento se guarda sin vector");
             embed::empty_vector()
         }
     };
@@ -132,7 +135,7 @@ fn command_ingest(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match ingest::store_document(&store, &ingest, &content, &embedding) {
+    match ingest::store_document(&store, &ingest, &content, &embedding, &model) {
         Ok(ingest::Outcome::Stored { id, version }) => {
             println!("{id} v{version}");
             ExitCode::SUCCESS
@@ -238,8 +241,17 @@ fn command_search(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let embedding = embed::embed(&query);
-    match search::search(&store, &query, &filters, limit, embedding.as_deref()) {
+    let source = embed::source();
+    let model = source.as_ref().map(|s| s.model()).unwrap_or_default();
+    let embedding = source.as_ref().and_then(|s| embed::embed_with(s, &query));
+    match search::search(
+        &store,
+        &query,
+        &filters,
+        limit,
+        embedding.as_deref(),
+        &model,
+    ) {
         Ok(hits) => {
             for hit in hits {
                 print_line(&format!(
@@ -340,6 +352,65 @@ fn command_render(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Rehace los vectores que no son del modelo actual.
+///
+/// Solo toca las filas cuyo vector es de otro modelo (o no hay): una llamada
+/// por documento y se puede correr de nuevo.
+fn command_reembed(_args: &[String]) -> ExitCode {
+    let Some(source) = embed::source() else {
+        eprintln!("error: no hay embeddings configurados (PRIM_EMBED_* o el modelo local)");
+        return ExitCode::FAILURE;
+    };
+    let model = source.model();
+    let store = match open() {
+        Ok(store) => store,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let rows = match store.query(
+        "SELECT id, version, content FROM documents WHERE embedding_model <> ? OR embedding_model = ''",
+        &[Value::from(model.clone())],
+    ) {
+        Ok(rows) => rows,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if rows.is_empty() {
+        println!("todos los vectores son del modelo {model}");
+        return ExitCode::SUCCESS;
+    }
+    let mut done = 0;
+    for row in rows {
+        let id = row[0].as_str().unwrap_or_default().to_string();
+        let version = row[1].as_i64().unwrap_or_default();
+        let content = row[2].as_str().unwrap_or_default().to_string();
+        let Some(vector) = embed::embed_with(&source, &content) else {
+            eprintln!("error: no se pudo vectorizar {id} v{version} (continuo)");
+            continue;
+        };
+        let value = Value::Array(vector.into_iter().map(Value::from).collect());
+        if let Err(message) = store.execute(
+            "UPDATE documents SET embedding = ?, embedding_model = ? WHERE id = ? AND version = ?",
+            &[
+                value,
+                Value::from(model.clone()),
+                Value::from(id.clone()),
+                Value::from(version),
+            ],
+        ) {
+            eprintln!("error: {message}");
+            continue;
+        }
+        done += 1;
+    }
+    println!("{done} vectores rehechos con {model}");
+    ExitCode::SUCCESS
+}
+
 /// Muestra dónde está la base.
 fn command_dsn() -> ExitCode {
     println!("{}", dsn());
@@ -361,6 +432,7 @@ Uso:
                    [--until] [--limit n]
   docs list [--project] [--scope] [--limit n]
   docs render <id>
+  docs reembed
   docs dsn
 
 La base: SQLite local por defecto, Turso con PRIM_DOCS_DSN. El destino

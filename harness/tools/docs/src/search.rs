@@ -43,6 +43,7 @@ pub fn search(
     filters: &Filters,
     limit: usize,
     embedding: Option<&[f32]>,
+    model: &str,
 ) -> Result<Vec<Hit>, String> {
     let mut clauses = vec!["vigente = 1".to_string()];
     let mut params: Vec<Value> = Vec::new();
@@ -67,7 +68,7 @@ pub fn search(
         params.push(Value::from(until.clone()));
     }
     let sql = format!(
-        "SELECT id, version, title, summary, content, embedding FROM documents WHERE {}",
+        "SELECT id, version, title, summary, content, embedding, embedding_model FROM documents WHERE {}",
         clauses.join(" AND ")
     );
     let rows = store.query(&sql, &params)?;
@@ -78,7 +79,10 @@ pub fn search(
         let title = row[2].as_str().unwrap_or_default().to_string();
         let summary = row[3].as_str().unwrap_or_default().to_string();
         let content = row[4].as_str().unwrap_or_default().to_string();
-        let document_vector = vector_of(&row[5]);
+        // El vector solo cuenta si lo hizo el modelo actual: si el modelo
+        // cambio, el documento se busca por palabras hasta que se rehagan.
+        let same_model = row[6].as_str().unwrap_or_default() == model;
+        let document_vector = if same_model { vector_of(&row[5]) } else { None };
         let semantic = match (embedding, document_vector.as_ref()) {
             (Some(query_vector), Some(document_vector)) => cosine(query_vector, document_vector),
             _ => 0.0,

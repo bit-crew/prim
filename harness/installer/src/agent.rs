@@ -26,9 +26,18 @@ fn note(msg: &str) {
 }
 
 /// The monorepo, cloned (sparse) for the instructions / steering.
+///
+/// `PRIM_CONTENT_REPO` lo apunta a otro repo (uno local, un fork): asi el
+/// instalador se puede probar sin publicar.
 const CONTENT_REPO: &str = "https://github.com/bit-crew/prim.git";
+
+/// De donde se saca el contenido, si se puede cambiar.
+fn content_repo() -> String {
+    std::env::var("PRIM_CONTENT_REPO").unwrap_or_else(|_| CONTENT_REPO.to_string())
+}
 const CONTENT_SUBPATH: &str = "harness";
-const THEME_SUBPATH: &str = "harness/theme";
+/// La carpeta del theme, relativa a la raiz del harness.
+const THEME_SUBPATH: &str = "theme";
 
 /// Install the agent runtime: Pi, gentle-ai. The harness configures its own
 /// agent; every other toolchain (uv, ZeroClaw, ...) belongs to the rig.
@@ -337,7 +346,7 @@ pub(crate) fn clone_content() -> Option<PathBuf> {
             "1",
             "--filter=blob:none",
             "--sparse",
-            CONTENT_REPO,
+            &content_repo(),
         ])
         .arg(&base)
         .status()
@@ -347,13 +356,13 @@ pub(crate) fn clone_content() -> Option<PathBuf> {
         return None;
     }
     let sparse = Command::new("git")
-        .args(["sparse-checkout", "set", CONTENT_SUBPATH, THEME_SUBPATH])
+        .args(["sparse-checkout", "set", CONTENT_SUBPATH])
         .current_dir(&base)
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
     if sparse {
-        Some(base)
+        Some(base.join(CONTENT_SUBPATH))
     } else {
         None
     }

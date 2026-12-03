@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS documents (
   summary       TEXT    NOT NULL,
   content_hash  TEXT    NOT NULL,
   embedding     TEXT    NOT NULL,
+  embedding_model TEXT  NOT NULL,
   superseded_by TEXT    NOT NULL,
   ingested_at   TEXT    NOT NULL,
   ingested_by   TEXT    NOT NULL,
@@ -74,10 +75,22 @@ impl Store {
         Ok(Store::Sqlite(connection))
     }
 
-    /// Crea la tabla si no está.
+    /// Crea la tabla si no esta y agrega las columnas nuevas.
     pub fn migrate(&self) -> Result<(), String> {
         self.execute(SCHEMA, &[])
-            .map_err(|e| format!("no se pudo crear el esquema: {e}"))
+            .map_err(|e| format!("no se pudo crear el esquema: {e}"))?;
+        // Una base vieja puede no tener la columna del modelo: se agrega.
+        if self
+            .query("SELECT embedding_model FROM documents LIMIT 1", &[])
+            .is_err()
+        {
+            self.execute(
+                "ALTER TABLE documents ADD COLUMN embedding_model TEXT NOT NULL DEFAULT ''",
+                &[],
+            )
+            .map_err(|e| format!("no se pudo agregar la columna embedding_model: {e}"))?;
+        }
+        Ok(())
     }
 
     /// Corre una consulta y devuelve las filas.
@@ -222,6 +235,32 @@ mod tests {
     }
 
     #[test]
+    fn a_base_without_the_model_column_is_migrated() {
+        let dir = std::env::temp_dir().join(format!("docs_db_m_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("docs.db");
+        {
+            let store = Store::open(path.to_str().unwrap_or("docs.db")).expect("base");
+            store.migrate().expect("esquema");
+            // Se simula una base vieja: sin la columna del modelo.
+            store.execute("DROP TABLE documents", &[]).expect("drop");
+            store
+                .execute(
+                    "CREATE TABLE documents (id TEXT NOT NULL, version INTEGER NOT NULL, embedding TEXT NOT NULL)",
+                    &[],
+                )
+                .expect("tabla vieja");
+        }
+        let store = Store::open(path.to_str().unwrap_or("docs.db")).expect("base");
+        store.migrate().expect("migracion");
+        let rows = store
+            .query("SELECT embedding_model FROM documents LIMIT 1", &[])
+            .expect("consulta");
+        assert!(rows.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn values_survive_the_round_trip() {
         let dir = std::env::temp_dir().join(format!("docs_db_v_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
@@ -230,7 +269,7 @@ mod tests {
         store.migrate().expect("esquema");
         store
             .execute(
-                "INSERT INTO documents (id, version, vigente, scope, project, title, sender, received_at, source, source_ref, url_original, mime, pages, language, content, summary, content_hash, embedding, superseded_by, ingested_at, ingested_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO documents (id, version, vigente, scope, project, title, sender, received_at, source, source_ref, url_original, mime, pages, language, content, summary, content_hash, embedding, embedding_model, superseded_by, ingested_at, ingested_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 &[
                     Value::from("a"),
                     Value::from(1),
@@ -250,6 +289,7 @@ mod tests {
                     Value::from("resumen"),
                     Value::from("hash"),
                     Value::from("[]"),
+                    Value::from(""),
                     Value::from(""),
                     Value::from("2026-11-29"),
                     Value::from("agent"),

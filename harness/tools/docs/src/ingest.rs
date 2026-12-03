@@ -113,6 +113,7 @@ pub fn store_document(
     ingest: &Ingest,
     content: &str,
     embedding: &Value,
+    model: &str,
 ) -> Result<Outcome, String> {
     let id = document_id(&ingest.source_ref);
     let content_hash = hash(content);
@@ -135,7 +136,7 @@ pub fn store_document(
     )?;
 
     store.execute(
-        "INSERT INTO documents (id, version, vigente, scope, project, title, sender, received_at, source, source_ref, url_original, mime, pages, language, content, summary, content_hash, embedding, superseded_by, ingested_at, ingested_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO documents (id, version, vigente, scope, project, title, sender, received_at, source, source_ref, url_original, mime, pages, language, content, summary, content_hash, embedding, embedding_model, superseded_by, ingested_at, ingested_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         &[
             Value::from(id.clone()),
             Value::from(version),
@@ -155,6 +156,7 @@ pub fn store_document(
             Value::from(ingest.summary.clone()),
             Value::from(content_hash),
             embedding.clone(),
+            Value::from(model),
             Value::from(""),
             Value::from(now),
             Value::from(ingest.ingested_by.clone()),
