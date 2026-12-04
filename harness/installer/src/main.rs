@@ -35,6 +35,8 @@ const RESET: &str = "\x1b[0m";
 const SKILLS_REPO: &str = "https://github.com/bit-crew/prim.git";
 /// Subpath inside the monorepo holding this component's skills.
 const SKILLS_SUBPATH: &str = "harness/skills";
+/// Where the release publishes the tools (the binaries the agents need).
+const RELEASE_BASE: &str = "https://github.com/bit-crew/prim/releases/download/latest";
 
 /// External skills installed from source via the `skills` CLI.
 /// (repo, skill-name-or-"*")
@@ -55,17 +57,49 @@ fn err(msg: &str) {
 }
 
 fn main() {
-    let arg = std::env::args().nth(1).unwrap_or_default();
-    let result = match arg.as_str() {
-        "update" => run_update(),
-        "uninstall" => run_uninstall(),
-        "--skills-only" | "skills-only" => run_skills_only(),
-        _ => run_install(),
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (agents, rest) = split_agents_arg(&args);
+    let result = match rest.first().map(String::as_str) {
+        Some("update") => run_update(),
+        Some("uninstall") => run_uninstall(),
+        Some("--skills-only") | Some("skills-only") => run_skills_only(),
+        _ => run_install(agents.as_deref()),
     };
     if let Err(e) = result {
         err(&format!("fallo: {e}"));
         std::process::exit(1);
     }
+}
+
+/// Separa `--agents <lista>` (o `--agents=<lista>`) del resto de los argumentos.
+///
+/// Sin el flag, se instalan los agentes que declara el manifest.
+fn split_agents_arg(args: &[String]) -> (Option<String>, Vec<String>) {
+    let mut agents = None;
+    let mut rest = Vec::new();
+    let mut skip_next = false;
+    for arg in args {
+        if skip_next {
+            agents = Some(arg.clone());
+            skip_next = false;
+        } else if arg == "--agents" {
+            skip_next = true;
+        } else if let Some(value) = arg.strip_prefix("--agents=") {
+            agents = Some(value.to_string());
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    (agents, rest)
+}
+
+/// La lista de agentes del flag: separada por coma, sin vacios.
+fn parse_agents(list: &str) -> Vec<String> {
+    list.split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Install only the skills (own + external) into ~/.agents/skills. No runtime.
@@ -78,7 +112,12 @@ fn run_skills_only() -> io::Result<()> {
         Some(content) => {
             match Manifest::load(&content.join("manifest.toml")) {
                 Ok(manifest) => {
-                    let _ = install_skills(&dest, &manifest, &content);
+                    let agents: Vec<String> = manifest
+                        .agents
+                        .iter()
+                        .map(|agent| agent.id.clone())
+                        .collect();
+                    let _ = install_skills(&dest, &manifest, &content, &agents);
                 }
                 Err(message) => err(&format!("{message} (continuo).")),
             }
@@ -90,31 +129,143 @@ fn run_skills_only() -> io::Result<()> {
     Ok(())
 }
 
-/// Full install: ensure uv, install the agent runtime, install skills, curate.
-fn run_install() -> io::Result<()> {
+/// Full install: install the runtime, the tools and the content of every agent.
+///
+/// The agents come from `--agents`; without it, from the manifest. Each one
+/// gets the tools of its role: the common ones and its own. The RAG is the
+/// assistant's (S33), so the coding agent does not get `docs`.
+fn run_install(agents: Option<&str>) -> io::Result<()> {
     let home = dirs::home_dir().ok_or_else(|| io::Error::other("sin HOME"))?;
     let dest = agents_skills_dir(&home);
     std::fs::create_dir_all(&dest)?;
 
-    ensure_node();
+    let wanted = match agents {
+        Some(list) => parse_agents(list),
+        None => Vec::new(),
+    };
+
     ensure_d2();
-    ensure_embed_model();
-    agent::install_runtime();
 
     // Curation installs the skills in-process (no curl|sh recursion).
-    agent::curate(|manifest, source| {
-        let _ = install_skills(&dest, manifest, source);
+    agent::curate(&wanted, |manifest, source, installed| {
+        let _ = install_skills(&dest, manifest, source, installed);
+        install_tools(manifest, installed);
     });
 
     ok("Agente instalado y configurado (runtime + skills + curaduria).");
     Ok(())
 }
 
+/// Instala las herramientas de cada agente.
+///
+/// Las comunes van a todos; las del rol, solo a ese agente. El modelo de
+/// embeddings se baja solo si alguna tool instalada lo necesita: el agente de
+/// codigo no lo usa, y son 100 MB que no tiene por que estar en su maquina.
+fn install_tools(manifest: &Manifest, wanted: &[String]) {
+    let mut needs_model = false;
+    for id in wanted {
+        let Some(agent) = manifest.agent(id) else {
+            err(&format!(
+                "el manifest no declara el agente {id} (continuo)."
+            ));
+            continue;
+        };
+        for (tool_id, asset) in manifest.tool_names(agent) {
+            install_tool(&tool_id, &asset);
+            if tool_id == "embed" {
+                needs_model = true;
+            }
+        }
+    }
+    if needs_model {
+        ensure_embed_model();
+    }
+}
+
+/// Baja una herramienta del release y la verifica con su sha256.
+///
+/// El binario va a `~/.local/bin`, que ya esta en el PATH de la sesion. Un
+/// checksum que no coincide no se instala: el archivo se borra.
+fn install_tool(id: &str, asset: &str) {
+    let Some(suffix) = asset_suffix() else {
+        err(&format!("arquitectura sin soporte para {id} (continuo)."));
+        return;
+    };
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    let dir = home.join(".local/bin");
+    let _ = std::fs::create_dir_all(&dir);
+    let dest = dir.join(id);
+    let name = format!("{asset}-{suffix}");
+    let url = format!("{RELEASE_BASE}/{name}");
+
+    let Some(expected) = curl_text(&format!("{url}.sha256"))
+        .as_deref()
+        .and_then(|text| text.split_whitespace().next())
+        .map(str::to_string)
+    else {
+        err(&format!(
+            "no se pudo descargar el checksum de {name} (continuo)."
+        ));
+        return;
+    };
+
+    let tmp = std::env::temp_dir().join(format!("harness-tool-{id}-{}", std::process::id()));
+    if !run_ok(
+        "curl",
+        &["-4", "-fsSL", "-o", tmp.to_str().unwrap_or(""), &url],
+    ) {
+        err(&format!("no se pudo descargar {name} (continuo)."));
+        let _ = std::fs::remove_file(&tmp);
+        return;
+    }
+    match sha256_of(&tmp) {
+        Ok(actual) if actual == expected => {
+            if std::fs::copy(&tmp, &dest).is_ok() {
+                set_executable(&dest);
+                log(&format!("{id} instalado en {}", dest.display()));
+            } else {
+                err(&format!("no se pudo instalar {id} (continuo)."));
+            }
+        }
+        Ok(_) => {
+            err(&format!("el sha256 de {name} no coincide (continuo)."));
+        }
+        Err(message) => {
+            err(&format!(
+                "no se pudo verificar {name}: {message} (continuo)."
+            ));
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+}
+
+/// El sufijo del asset en el release de prim.
+fn asset_suffix() -> Option<&'static str> {
+    match std::env::consts::ARCH {
+        "x86_64" => Some("x86_64-linux"),
+        "aarch64" => Some("aarch64-linux"),
+        _ => None,
+    }
+}
+
 /// Install own + external skills into `dest`. Shared by full install and
 /// --skills-only and the curation callback.
-fn install_skills(dest: &Path, manifest: &Manifest, source: &Path) -> io::Result<()> {
-    install_own_skills(dest, manifest, source)?;
-    install_external_skills();
+///
+/// The own skills are the ones of every agent that was installed; the external
+/// ones (from their sources) belong to the coding agent.
+fn install_skills(
+    dest: &Path,
+    manifest: &Manifest,
+    source: &Path,
+    installed: &[String],
+) -> io::Result<()> {
+    install_own_skills(dest, manifest, source, installed)?;
+    if installed.iter().any(|id| id == agent::PI_AGENT) {
+        ensure_node();
+        install_external_skills();
+    }
     Ok(())
 }
 
@@ -424,21 +575,30 @@ fn agents_skills_dir(home: &Path) -> PathBuf {
 
 /// Copy the agent's own skills (the common ones and the ones of its role) from
 /// the cloned harness into the destination.
-fn install_own_skills(dest: &Path, manifest: &Manifest, source: &Path) -> io::Result<()> {
-    let Some(agent) = manifest.agent("pi") else {
-        err("el manifest no declara el agente pi (continuo).");
-        return Ok(());
-    };
+fn install_own_skills(
+    dest: &Path,
+    manifest: &Manifest,
+    source: &Path,
+    installed: &[String],
+) -> io::Result<()> {
     let mut n = 0;
-    for (name, dir) in manifest.skill_names(agent) {
-        let from = source.join(&dir);
-        if !from.is_dir() {
+    for id in installed {
+        let Some(agent) = manifest.agent(id) else {
+            err(&format!(
+                "el manifest no declara el agente {id} (continuo)."
+            ));
             continue;
-        }
-        let to = dest.join(name);
-        let _ = std::fs::remove_dir_all(&to); // refresh, don't merge stale
-        if copy_dir(&from, &to).is_ok() {
-            n += 1;
+        };
+        for (name, dir) in manifest.skill_names(agent) {
+            let from = source.join(&dir);
+            if !from.is_dir() {
+                continue;
+            }
+            let to = dest.join(name);
+            let _ = std::fs::remove_dir_all(&to); // refresh, don't merge stale
+            if copy_dir(&from, &to).is_ok() {
+                n += 1;
+            }
         }
     }
     log(&format!(
@@ -572,4 +732,157 @@ pub(crate) fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{asset_suffix, parse_agents, split_agents_arg};
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    /// --agents se separa del resto, en las dos formas, y el resto sigue
+    /// intacto: el subcomando (update, uninstall, --skills-only) se conserva.
+    #[test]
+    fn split_agents_arg_matrix() {
+        let cases: Vec<(&str, Vec<&str>, Vec<&str>, Option<&str>)> = vec![
+            (
+                "split form after key",
+                vec!["--agents", "pi", "update"],
+                vec!["update"],
+                Some("pi"),
+            ),
+            (
+                "split form before keys",
+                vec!["--agents", "pi,zeroclaw"],
+                vec![],
+                Some("pi,zeroclaw"),
+            ),
+            ("equals form", vec!["--agents=pi"], vec![], Some("pi")),
+            (
+                "no agents at all",
+                vec!["--skills-only"],
+                vec!["--skills-only"],
+                None,
+            ),
+            ("dangling flag keeps rest", vec!["--agents"], vec![], None),
+        ];
+        for (name, input, rest, agents) in cases {
+            let (got_agents, got_rest) = split_agents_arg(&s(&input));
+            assert_eq!(got_rest, s(&rest), "{name}");
+            assert_eq!(got_agents.as_deref(), agents, "{name}");
+        }
+    }
+
+    /// La lista de agentes se parte por coma, sin espacios ni vacios.
+    #[test]
+    fn parse_agents_matrix() {
+        let cases: Vec<(&str, Vec<&str>)> = vec![
+            ("one", vec!["pi"]),
+            ("two", vec!["pi", "zeroclaw"]),
+            ("spaces", vec!["pi", "zeroclaw"]),
+            ("empty", vec![]),
+            ("trailing comma", vec!["pi"]),
+        ];
+        for (name, expected) in cases {
+            let list = match name {
+                "one" => "pi",
+                "two" => "pi,zeroclaw",
+                "spaces" => " pi , zeroclaw ",
+                "empty" => "",
+                _ => "pi,",
+            };
+            let got = parse_agents(list);
+            let expected: Vec<String> = expected.iter().map(|x| x.to_string()).collect();
+            assert_eq!(got, expected, "{name}");
+        }
+    }
+
+    /// El sufijo del asset tiene que ser el de la plataforma: el release no
+    /// publica el otro.
+    #[test]
+    fn the_asset_suffix_matches_the_platform() {
+        let got = asset_suffix();
+        assert_eq!(
+            got.is_some(),
+            cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
+        );
+        if let Some(suffix) = got {
+            assert!(suffix.ends_with("-linux"), "{suffix}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod e2e {
+    //! El camino real de la descarga: red y release.
+    //!
+    //! Necesitan HOME temporal (el instalador muta el host) y el release
+    //! publicado. Se corren a mano (`cargo test -p harness-install -- --ignored`),
+    //! no en CI: atar la suite al release la volveria fragil.
+
+    use super::{install_tool, install_tools, Manifest};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    /// Un HOME temporal, limpio.
+    fn temp_home(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("harness_e2e_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("directorio");
+        dir
+    }
+
+    /// La descarga: baja el asset, verifica el sha256 y deja el binario
+    /// ejecutable en ~/.local/bin.
+    ///
+    /// Usa el asset del instalador, que es el que el release publica hoy.
+    #[test]
+    #[ignore]
+    fn la_descarga_se_verifica_y_deja_el_binario_ejecutable() {
+        let home = temp_home("descarga");
+        std::env::set_var("HOME", &home);
+        install_tool("harness-install", "harness-install");
+
+        let dest = home.join(".local/bin/harness-install");
+        assert!(dest.is_file(), "no se instalo el binario");
+        let mode = std::fs::metadata(&dest)
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o111, 0o111, "no es ejecutable");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// El reparto: el agente de codigo recibe el material visual y no el RAG
+    /// (el RAG se consulta por el OAS, S33).
+    ///
+    /// Necesita que el release publique las tools: hoy todavia no las publica
+    /// (se publican al mergear la rama). Si no estan, la verificacion no
+    /// aplica y se avisa.
+    #[test]
+    #[ignore]
+    fn el_agente_de_codigo_recibe_visual_y_no_el_rag() {
+        let home = temp_home("reparto");
+        std::env::set_var("HOME", &home);
+        let manifest = Manifest::load(Path::new("../manifest.toml")).expect("manifest");
+        install_tools(&manifest, &["pi".to_string()]);
+
+        let bin = home.join(".local/bin");
+        if !bin.join("visual").is_file() {
+            eprintln!("el release todavia no publica las tools: verificacion sin aplicar");
+            let _ = std::fs::remove_dir_all(&home);
+            return;
+        }
+        assert!(
+            !bin.join("docs").exists(),
+            "docs no le toca al agente de codigo"
+        );
+        assert!(
+            !bin.join("embed").exists(),
+            "embed no le toca al agente de codigo"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

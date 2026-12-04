@@ -16,7 +16,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// El agente que estas instrucciones curan hoy.
-const PI_AGENT: &str = "pi";
+pub(crate) const PI_AGENT: &str = "pi";
+
+/// Los agentes que este instalador sabe configurar.
+///
+/// El adapter de ZeroClaw todavia no existe (W7): cuando se pide, se avisa y
+/// se sigue, no se aborta la instalacion.
+const SUPPORTED_AGENTS: &[&str] = &[PI_AGENT];
 
 const BLUE: &str = "\x1b[1;34m";
 const RESET: &str = "\x1b[0m";
@@ -153,7 +159,11 @@ fn pi_agent_dir(home: &Path) -> PathBuf {
 /// Curate the agent after installing it: inject our instructions into AGENTS.md,
 /// keep Engram local, refresh the skill index. `install_skills` is a callback so
 /// the skills are installed IN-PROCESS by the harness (no curl|sh recursion).
-pub fn curate(install_skills: impl FnOnce(&Manifest, &Path)) {
+///
+/// `agents` says who to install. Empty means every agent the manifest declares.
+/// The callback gets the agents that were actually installed: their tools are
+/// theirs alone.
+pub fn curate(agents: &[String], install_skills: impl Fn(&Manifest, &Path, &[String])) {
     let Some(home) = dirs::home_dir() else {
         note("sin HOME; se omite la curaduria.");
         return;
@@ -185,7 +195,21 @@ pub fn curate(install_skills: impl FnOnce(&Manifest, &Path)) {
 
     install_instructions(&manifest, &content, &pi_agent_dir(&home));
     install_theme(&content);
-    install_skills(&manifest, &content);
+
+    // Quien se instala: los pedidos, o los que declara el manifest.
+    let wanted = resolve_agents(&manifest, agents);
+
+    let mut installed: Vec<String> = Vec::new();
+    for id in &wanted {
+        if !SUPPORTED_AGENTS.contains(&id.as_str()) {
+            note(&format!("el adapter de {id} todavia no existe (continuo)."));
+            continue;
+        }
+        install_runtime();
+        installed.push(id.clone());
+    }
+
+    install_skills(&manifest, &content, &installed);
 
     let _ = std::fs::remove_dir_all(&content);
 
@@ -193,6 +217,21 @@ pub fn curate(install_skills: impl FnOnce(&Manifest, &Path)) {
     refresh_index();
 
     note("Curaduria del agente completa.");
+}
+
+/// Los agentes a instalar: los pedidos, o los que declara el manifest.
+///
+/// Sin lista, instala todos: el manifest es la fuente canonica.
+fn resolve_agents(manifest: &Manifest, wanted: &[String]) -> Vec<String> {
+    if wanted.is_empty() {
+        manifest
+            .agents
+            .iter()
+            .map(|agent| agent.id.clone())
+            .collect()
+    } else {
+        wanted.to_vec()
+    }
 }
 
 /// Write the agent's instructions into its AGENTS.md.
@@ -461,7 +500,35 @@ fn pipe_to(program: &str, script: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{strip_frontmatter, upsert_region, REGION_BEGIN, REGION_END};
+    use super::{resolve_agents, strip_frontmatter, upsert_region, REGION_BEGIN, REGION_END};
+    use crate::manifest::Manifest;
+
+    /// El manifest con dos agentes, para probar el reparto.
+    const SAMPLE: &str = r#"
+schema = "v2"
+
+[[agents]]
+id = "pi"
+role = "cag"
+
+[[agents]]
+id = "zeroclaw"
+role = "oas"
+"#;
+
+    #[test]
+    fn sin_lista_se_instalan_los_agentes_del_manifest() {
+        let manifest = Manifest::parse(SAMPLE).expect("manifest");
+        let got = resolve_agents(&manifest, &[]);
+        assert_eq!(got, vec!["pi".to_string(), "zeroclaw".to_string()]);
+    }
+
+    #[test]
+    fn con_lista_se_instala_solo_lo_pedido() {
+        let manifest = Manifest::parse(SAMPLE).expect("manifest");
+        let got = resolve_agents(&manifest, &["pi".to_string()]);
+        assert_eq!(got, vec!["pi".to_string()]);
+    }
 
     #[test]
     fn strips_leading_frontmatter() {

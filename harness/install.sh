@@ -1,22 +1,25 @@
 #!/bin/sh
 # install.sh - bootstrap for the Harness component (agent: runtime + config).
 #
-# Downloads the prebuilt `harness-install` binary and the tools the agent
-# uses (`visual` for the visual material, `docs` for the documents, `embed`
-# for the local embeddings), all
-# published by GitHub Actions in the "latest" release of bit-crew/prim,
-# verifies their sha256, and runs the installer.
+# Downloads the prebuilt `harness-install` binary from the "latest" release of
+# bit-crew/prim, verifies its sha256, and runs the installer.
 #
 # The installer installs the agent runtime (Pi, gentle-ai), the tools the
-# skills need (D2), the skills into ~/.agents/skills, the instructions into
-# AGENTS.md, the theme with its fonts, Engram local and the skill-registry
-# refresh.
+# skills need (D2 and the binaries of the agents' roles), the skills into
+# ~/.agents/skills, the instructions into AGENTS.md, the theme with its fonts,
+# Engram local and the skill-registry refresh.
+#
+# The tools are not downloaded here: the installer reads the manifest and
+# fetches the ones each agent needs, verified.
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/bit-crew/prim/main/harness/install.sh | sh
 #
 # Install only the skills (no agent runtime):
 #   curl -fsSL .../harness/install.sh | sh -s -- --skills-only
+#
+# Install for a given agent (the default is every agent in the manifest):
+#   curl -fsSL .../harness/install.sh | sh -s -- --agents pi
 #
 # Update external skills:
 #   curl -fsSL .../harness/install.sh | sh -s -- update
@@ -84,14 +87,6 @@ trap 'rm -rf "$tmp"' EXIT
 
 download "harness-install-${suffix}" "${tmp}/harness-install" || exit 1
 chmod +x "${tmp}/harness-install"
-
-# Las herramientas del agente: el material visual y los documentos.
-bin_dir="${HOME}/.local/bin"
-mkdir -p "$bin_dir"
-for tool in visual docs embed; do
-    download "${tool}-${suffix}" "${bin_dir}/${tool}" || exit 1
-    chmod +x "${bin_dir}/${tool}"
-done
 
 log "Ejecutando harness-install ${*}..."
 "${tmp}/harness-install" "$@"

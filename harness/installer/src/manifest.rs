@@ -20,6 +20,9 @@ pub struct Manifest {
     /// Las skills, por id.
     #[serde(default)]
     pub skills: Vec<Skill>,
+    /// Las herramientas, por id.
+    #[serde(default)]
+    pub tools: Vec<Tool>,
     /// Los agentes (los adaptadores de tecnologia).
     #[serde(default)]
     pub agents: Vec<Agent>,
@@ -47,6 +50,30 @@ pub struct Skill {
     /// A quien aplica: `common`, `cag` u `oas`.
     #[serde(default)]
     pub scope: String,
+}
+
+/// Una herramienta: el binario que un agente necesita.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Tool {
+    /// El identificador: el nombre del binario.
+    pub id: String,
+    /// A quien aplica: `common`, `cag` u `oas`.
+    #[serde(default)]
+    pub scope: String,
+    /// El nombre del asset en el release.
+    #[serde(default)]
+    pub asset: String,
+}
+
+impl Tool {
+    /// El asset del release: el del manifest, o el id si no lo declara.
+    pub fn asset(&self) -> &str {
+        if self.asset.is_empty() {
+            &self.id
+        } else {
+            &self.asset
+        }
+    }
 }
 
 /// Un agente: una tecnologia con su contenido.
@@ -103,14 +130,32 @@ impl Manifest {
 
     /// Las skills de un agente: su nombre (como se instala) y su carpeta.
     pub fn skill_names(&self, agent: &Agent) -> Vec<(String, String)> {
-        let scopes: BTreeSet<&str> = ["common", agent.role.as_str()]
-            .into_iter()
-            .filter(|scope| !scope.is_empty())
-            .collect();
+        let scopes = self.scopes_of(agent);
         self.skills
             .iter()
             .filter(|skill| scopes.contains(skill.scope.as_str()))
             .map(|skill| (skill.id.clone(), skill.dir.clone()))
+            .collect()
+    }
+
+    /// Las herramientas de un agente: su nombre (el binario) y su asset.
+    ///
+    /// Las comunes van a todos; las del rol, solo a ese agente. El RAG se
+    /// consulta por el OAS (S33): por eso `docs` no llega al agente de codigo.
+    pub fn tool_names(&self, agent: &Agent) -> Vec<(String, String)> {
+        let scopes = self.scopes_of(agent);
+        self.tools
+            .iter()
+            .filter(|tool| scopes.contains(tool.scope.as_str()))
+            .map(|tool| (tool.id.clone(), tool.asset().to_string()))
+            .collect()
+    }
+
+    /// Los scopes que le tocan a un agente: el comun y el de su rol.
+    fn scopes_of<'a>(&self, agent: &'a Agent) -> BTreeSet<&'a str> {
+        ["common", agent.role.as_str()]
+            .into_iter()
+            .filter(|scope| !scope.is_empty())
             .collect()
     }
 }
@@ -164,6 +209,16 @@ scope = "cag"
 id = "ingest"
 dir = "skills/ingest"
 scope = "oas"
+
+[[tools]]
+id = "visual"
+scope = "common"
+asset = "visual"
+
+[[tools]]
+id = "docs"
+scope = "oas"
+asset = "docs"
 "#;
 
     #[test]
@@ -202,5 +257,46 @@ scope = "oas"
     fn an_unknown_agent_is_none() {
         let manifest = Manifest::parse(SAMPLE).expect("manifest");
         assert!(manifest.agent("kiro").is_none());
+    }
+
+    #[test]
+    fn el_agente_de_codigo_no_recibe_las_herramientas_del_asistente() {
+        let manifest = Manifest::parse(SAMPLE).expect("manifest");
+        let agent = manifest.agent("pi").expect("pi");
+        let tools = manifest.tool_names(agent);
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].0, "visual");
+        assert_eq!(tools[0].1, "visual");
+    }
+
+    #[test]
+    fn el_asistente_recibe_las_comunes_y_las_suyas() {
+        let manifest = Manifest::parse(SAMPLE).expect("manifest");
+        let agent = manifest.agent("zeroclaw").expect("zeroclaw");
+        let tools = manifest.tool_names(agent);
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0].0, "visual");
+        assert_eq!(tools[1].0, "docs");
+    }
+
+    #[test]
+    fn el_asset_cae_en_el_id_cuando_no_se_declara() {
+        let manifest = Manifest::parse(
+            r#"
+schema = "v2"
+
+[[agents]]
+id = "pi"
+role = "cag"
+
+[[tools]]
+id = "visual"
+scope = "common"
+"#,
+        )
+        .expect("manifest");
+        let agent = manifest.agent("pi").expect("pi");
+        let tools = manifest.tool_names(agent);
+        assert_eq!(tools[0].1, "visual");
     }
 }

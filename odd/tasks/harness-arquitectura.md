@@ -75,6 +75,7 @@ lo reemplaza).
 | W11: el embedder local — binario Rust (ort + tokenizers) con el modelo int8 multilingue (Apache-2.0, 768 dims), la descarga verificada por sha256 en el instalador, y el prefijo de consulta para el modelo | S32,S34 | writer | `b1f96c5`, `9ebded4` |
 | W12: la pieza de investigacion — la skill `research` con el procedimiento, la plantilla (respuesta primero, hallazgos, limites, fuentes, metodo) y la regla de donde aterriza cada resultado (repo / RAG / sesion) | S37 | writer | `0fe2f5c`, `d6d173e`, `402d520` |
 | W13: el ciclo de vida del trabajo — `docs jobs` (los pendientes, con filtro por estado), `docs job <id> --take` (el OAS lo toma), `--close --summary --documents` (lo cierra con su resumen) y `--fail --reason` (no se pudo hacer); el modulo `jobs` con el estado y sus reglas | S40 | parent | `677b094` |
+| W14: las herramientas por agente — el manifest declara `[[tools]]` (id, scope, asset) como declara las skills; el instalador baja las del agente (comunes + las de su rol) del release con sha256, con `--agents` para elegir a quien; el shell deja de bajarlas para todos | S36,S42 | parent | (el commit de esta fila) |
 
 ## Corte de entrega
 
@@ -110,3 +111,52 @@ solo con los commits, que ya son topicos).
 - S40 (user, 2026-11-29): el lado del OAS es como hacer la investigacion y como guardarla. **El resultado de la investigacion va directo al RAG** (ingerido, consultable por los dos, con el original como evidencia). **Al repo va solo lo que aplica al codigo** (una convencion, un comando, una decision) y un **resumen breve** de la investigacion —que se concluyo y que cambia—, no el informe entero.
 - S41 (parent, 2026-12-04): el ciclo de vida del trabajo es explicito y con comandos: `pendiente` -> `corriendo` -> `hecho` (o `fallo` con el motivo). El OAS **toma** el trabajo (`docs job <id> --take`), lo **cierra con su resumen** (`--close --summary --documents`) o lo **falla con el motivo** (`--fail --reason`); los pendientes se ven con `docs jobs [--status]`. Un trabajo no se toma dos veces ni se cierra dos veces. Cerrar sin resumen es un error: un trabajo sin resumen no dice nada.
 - L21 (2026-12-04, parent): W13 implementado. El commit `402d520` dejo la tabla `jobs` a medio camino: la instruccion del OAS prometia "tomar" y "cerrar el trabajo con el resumen", pero el binario solo hacia `INSERT` y `SELECT` — no habia ningun `UPDATE`. El OAS no podia cerrar un trabajo porque el comando no existia. Ahora: el modulo `jobs` (estado, transiciones y sus reglas) + los cuatro comandos, con test de integracion por el binario (RED primero: 6 de 7 fallos por los comandos ausentes). La hora de los trabajos va en ISO-8601 UTC con milisegundos (formato de longitud fija: el orden lexicografico es el del tiempo, sin depender de `rowid`). La instruccion del OAS y la skill `investigacion` nombran los comandos exactos: un agente no puede inventar flags. E2E verificado con el binario: pedir -> listar pendientes -> tomar -> cerrar -> el que pidio lo encuentra. La pieza que sigue: el verbo `investigar` del MCP del OAS (para que el CAG delegue) y el loop que toma los pendientes — eso es del core, no del harness.
+
+## W14 — el diseno (cerrado antes de implementar)
+
+**Que**: el manifest declara las herramientas con su `scope`, como ya declara
+las instrucciones y las skills, y el instalador instala las que le tocan a
+cada agente. Hoy `harness/install.sh` baja `visual`, `docs` y `embed` para
+todos, sin mirar el manifest: el reparto no existe.
+
+**El reparto** (de S33, S32 y S36):
+
+| Herramienta | Scope | Por que |
+|---|---|---|
+| `visual` | `common` | las skills `diagrams` y `charts` son common: los dos dibujan |
+| `docs` | `oas` | el RAG se consulta por el OAS (S33): una fuente de verdad, el token nunca llega a la maquina de desarrollo |
+| `embed` | `oas` | el embedder y su modelo viven en la maquina del OAS (S32) |
+
+**Las piezas**:
+
+1. `harness/manifest.toml`: seccion `[[tools]]` con `id`, `scope` y `asset`
+   (el nombre del binario en el release).
+2. `harness/installer/src/manifest.rs`: `Tool { id, scope, asset }` y
+   `tool_names(agent)`, con el mismo filtro por scope que `skill_names`.
+3. `harness/installer/src/main.rs`:
+   - `--agents <lista>`: a quien se le instala (default: los del manifest).
+   - por agente, su adapter. Hoy solo existe el de Pi; el de ZeroClaw todavia
+     no (W7): avisar y seguir, no abortar.
+   - las tools del agente se bajan del release
+     (`https://github.com/bit-crew/prim/releases/download/latest/<asset>-<sufijo>`),
+     se verifican con su `.sha256` y van a `~/.local/bin`.
+   - el modelo de embeddings se baja **solo** si algun agente instalado tiene
+     `embed`: el CAG no necesita un modelo de 100 MB que no va a usar.
+4. `harness/install.sh`: deja de bajar las tools (baja solo `harness-install`)
+   y reenvia sus flags al instalador.
+5. `src/main.rs` (el binario `prim`): reenvia `--agents` al componente
+   harness, con el mismo mecanismo que ya usa para `--profile`.
+
+**Lo que NO entra**: el adapter de ZeroClaw (W7, otro work unit), el verbo
+`investigar` del MCP (es del core) y el cambio de donde se baja el
+`install.sh` (hoy `main`; el harness de la rama llega al host al mergear).
+
+**Los checks**: `cargo fmt --all --check`, `cargo clippy --workspace -- -D warnings`,
+`cargo test --workspace`, `shellcheck harness/install.sh` y un E2E del
+instalador con `PRIM_CONTENT_REPO` apuntando al repo local (el flag ya existe
+para las pruebas).
+
+- S42 (parent, 2026-12-04): el reparto de las herramientas es el de S33 y S36, y queda escrito en el manifest: `visual` es `common` (las skills `diagrams` y `charts` son comunes), `docs` y `embed` son del `oas`. El agente de codigo no recibe el RAG: lo consulta por el OAS. `prim install harness --agents <lista>` elige a quien; sin el flag, se instalan los agentes que declara el manifest.
+- L22 (2026-12-04, parent): W14 implementado (el subagente que lo tomo fallo por `rate_limit` del provider y se resolvio inline). El manifest declara `[[tools]]` y el instalador reparte: `tool_names(agent)` filtra por scope como `skill_names`. El instalador Rust baja los binarios del release (`releases/download/latest/<asset>-<sufijo>`), verifica el `.sha256` y los deja ejecutables en `~/.local/bin`; si el checksum no coincide, el archivo se borra y no se instala. El modelo de embeddings se baja **solo** si alguna tool instalada lo necesita (100 MB que el agente de codigo no usa). El adapter de ZeroClaw todavia no existe: cuando se pide, se avisa y se sigue, no se aborta. `harness/install.sh` deja de bajar las tools y solo lanza el instalador; `prim` reenvia `--agents` con el mismo mecanismo que usa para `--profile`.
+  - **Hallazgo**: el `install.sh` de `main` esta roto hoy: baja `visual`, `docs` y `embed` del release y el release **no los tiene** (solo publica `harness-install` y `prim`; las tools se publican al mergear la rama). Con `|| exit 1` el harness no se instalaba. W14 lo arregla: el instalador Rust avisa y sigue cuando un asset no esta.
+  - El E2E de la descarga se corre a mano (`cargo test -p harness-install -- --ignored`): necesita red y el release. El del reparto avisa y salta mientras el release no publique las tools.

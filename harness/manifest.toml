@@ -162,3 +162,22 @@ scope = "common"
 id = "investigacion"
 dir = "skills/investigacion"
 scope = "oas"
+
+# --- Tools (the binaries an agent needs). The scope says who gets them: the
+# common ones go to everybody, the rest to the role that needs them. The
+# asset is the name of the binary in the release. ---
+
+[[tools]]
+id = "visual"
+scope = "common"
+asset = "visual"
+
+[[tools]]
+id = "docs"
+scope = "oas"
+asset = "docs"
+
+[[tools]]
+id = "embed"
+scope = "oas"
+asset = "embed"
