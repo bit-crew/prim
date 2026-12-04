@@ -46,6 +46,18 @@ inclusion: always
   ids de los documentos). Quien lo pidió —el CAG o una persona— lo encuentra con
   `docs job <id>`.
 
+  El ciclo, con los comandos exactos:
+
+  ```sh
+  docs jobs --status pendiente     # lo que hay que tomar
+  docs job <id> --take             # lo tomás: queda corriendo
+  docs job <id> --close --summary "qué se concluyó" --documents "doc-1,doc-2"
+  docs job <id> --fail --reason "por qué no se pudo"
+  ```
+
+  Cerrar necesita el resumen: un trabajo sin resumen no dice nada. Si no se
+  pudo hacer, se falla con el motivo, no se deja pendiente para siempre.
+
 ## Una sola vez
 
 - Pedí permiso una vez y seguí.

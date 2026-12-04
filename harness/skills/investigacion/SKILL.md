@@ -43,6 +43,23 @@ investigación: son tres o cuatro líneas.
 
 Una investigación que vive solo en la conversación está perdida.
 
+## Si el trabajo llegó como pedido
+
+Cuando el pedido llegó por el MCP o por un canal, hay un trabajo registrado.
+El ciclo es: tomar, investigar, ingerir, cerrar.
+
+```sh
+docs jobs --status pendiente          # lo que hay que tomar
+docs job <id> --take                  # lo tomás
+docs ingest <archivo> --summary "..." --source <canal> --source-ref <id>
+docs job <id> --close --summary "qué se concluyó" --documents "doc-1,doc-2"
+```
+
+El resumen del cierre es el resumen breve de arriba: qué se concluyó y qué
+cambia. Los ids de los documentos son los que salieron del trabajo. Si la
+investigación no se pudo hacer, `docs job <id> --fail --reason "..."`: un
+trabajo sin cerrar no dice nada.
+
 ## La plantilla
 
 Copiá `assets/template.md` y llenalo. La primera línea es la respuesta.

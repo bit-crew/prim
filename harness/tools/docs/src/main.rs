@@ -9,6 +9,7 @@
 mod db;
 mod embed;
 mod ingest;
+mod jobs;
 mod search;
 
 use db::Store;
@@ -29,6 +30,7 @@ fn main() -> ExitCode {
         Some("render") => command_render(&args[1..]),
         Some("reembed") => command_reembed(&args[1..]),
         Some("investigar") => command_investigar(&args[1..]),
+        Some("jobs") => command_jobs(&args[1..]),
         Some("job") => command_job(&args[1..]),
         Some("dsn") => command_dsn(),
         Some("-h") | Some("--help") | None => {
@@ -436,28 +438,52 @@ fn command_investigar(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let now = ingest::current_timestamp();
-    let id = format!("job-{}", &ingest::hash(&format!("{question}{now}"))[..12]);
-    if let Err(message) = store.execute(
-        "INSERT INTO jobs (id, kind, question, status, requested_by, channel, summary, document_ids, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, '', '', ?, '')",
-        &[
-            Value::from(id.clone()),
-            Value::from("investigar"),
-            Value::from(question),
-            Value::from("pendiente"),
-            Value::from(requested_by),
-            Value::from(channel),
-            Value::from(now.clone()),
-        ],
-    ) {
-        eprintln!("error: {message}");
-        return ExitCode::FAILURE;
+    match jobs::create(&store, "investigar", &question, &requested_by, &channel) {
+        Ok(id) => {
+            println!("{id}");
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
     }
-    println!("{id}");
-    ExitCode::SUCCESS
 }
 
-/// El estado de un trabajo.
+/// Los trabajos: los pendientes primero, y el filtro por estado si se pide.
+fn command_jobs(args: &[String]) -> ExitCode {
+    let limit = option(args, "--limit")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(20);
+    let store = match open() {
+        Ok(store) => store,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let status = option(args, "--status");
+    match jobs::list(&store, status.as_deref(), limit) {
+        Ok(list) => {
+            for job in list {
+                print_line(&format!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    job.id, job.kind, job.status, job.created_at, job.question
+                ));
+            }
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// El estado de un trabajo: y las tres acciones del ciclo de vida.
+///
+/// Tomar (`--take`), cerrar (`--close`) y fallar (`--fail`) son excluyentes:
+/// un trabajo se toma una vez y se cierra una vez.
 fn command_job(args: &[String]) -> ExitCode {
     let Some(id) = args.first().cloned() else {
         eprintln!("error: falta el id del trabajo");
@@ -470,30 +496,75 @@ fn command_job(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match store.query(
-        "SELECT status, requested_by, channel, question, summary, document_ids FROM jobs WHERE id = ?",
-        &[Value::from(id.clone())],
-    ) {
-        Ok(rows) => match rows.first() {
-            Some(row) => {
-                println!("estado: {}", row[0].as_str().unwrap_or_default());
-                println!("pedido por: {} ({})", row[1].as_str().unwrap_or_default(), row[2].as_str().unwrap_or_default());
-                println!("pregunta: {}", row[3].as_str().unwrap_or_default());
-                let summary = row[4].as_str().unwrap_or_default();
-                if !summary.is_empty() {
-                    println!("resumen: {summary}");
-                }
-                let documents = row[5].as_str().unwrap_or_default();
-                if !documents.is_empty() {
-                    println!("documentos: {documents}");
-                }
-                ExitCode::SUCCESS
-            }
+
+    let take = args.iter().any(|a| a == "--take");
+    let close = args.iter().any(|a| a == "--close");
+    let fail = args.iter().any(|a| a == "--fail");
+    if [take, close, fail].iter().filter(|on| **on).count() > 1 {
+        eprintln!("error: solo una acción por trabajo (--take, --close o --fail)");
+        return ExitCode::from(2);
+    }
+
+    let outcome = if take {
+        jobs::take(&store, &id).map(|()| "tomado".to_string())
+    } else if close {
+        match option(args, "--summary") {
+            Some(summary) => jobs::close(
+                &store,
+                &id,
+                &summary,
+                &option(args, "--documents").unwrap_or_default(),
+            )
+            .map(|()| "cerrado".to_string()),
             None => {
-                eprintln!("error: no está el trabajo {id}");
-                ExitCode::FAILURE
+                eprintln!(
+                    "error: cerrar un trabajo necesita --summary (el resumen es el resultado)"
+                );
+                return ExitCode::from(2);
             }
-        },
+        }
+    } else if fail {
+        match option(args, "--reason") {
+            Some(reason) => jobs::fail(&store, &id, &reason).map(|()| "fallo".to_string()),
+            None => {
+                eprintln!("error: fallar un trabajo necesita --reason (el motivo)");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        match jobs::get(&store, &id) {
+            Ok(Some(job)) => {
+                println!("estado: {}", job.status);
+                println!("tipo: {}", job.kind);
+                println!("pedido por: {} ({})", job.requested_by, job.channel);
+                println!("pregunta: {}", job.question);
+                if !job.summary.is_empty() {
+                    println!("resumen: {}", job.summary);
+                }
+                if !job.document_ids.is_empty() {
+                    println!("documentos: {}", job.document_ids);
+                }
+                if !job.finished_at.is_empty() {
+                    println!("cerrado: {}", job.finished_at);
+                }
+                return ExitCode::SUCCESS;
+            }
+            Ok(None) => {
+                eprintln!("error: no está el trabajo {id}");
+                return ExitCode::FAILURE;
+            }
+            Err(message) => {
+                eprintln!("error: {message}");
+                return ExitCode::FAILURE;
+            }
+        }
+    };
+
+    match outcome {
+        Ok(verb) => {
+            println!("{id}: {verb}");
+            ExitCode::SUCCESS
+        }
         Err(message) => {
             eprintln!("error: {message}");
             ExitCode::FAILURE
@@ -524,7 +595,11 @@ Uso:
   docs render <id>
   docs reembed
   docs investigar <pregunta> [--por <quien>] [--canal <canal>]
+  docs jobs [--status <estado>] [--limit n]
   docs job <id>
+  docs job <id> --take
+  docs job <id> --close --summary \"...\" [--documents \"id1,id2\"]
+  docs job <id> --fail --reason \"...\"
   docs dsn
 
 La base: SQLite local por defecto, Turso con PRIM_DOCS_DSN. El destino

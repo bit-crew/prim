@@ -72,14 +72,15 @@ lo reemplaza).
 - S28 (user, 2026-11-29): el acceso al RAG compartido es **por el servicio** (el MCP de ZeroClaw en el core) cuando hay core; el SQLite local es el caso "sin core". Así el token de Turso nunca llega a la máquina de desarrollo.
 - L20 (2026-11-29, user): correcciones antes de publicar. (a) Los embeddings **no asumen proveedor**: el core dice "el mismo proveedor que el LLM", asi que la herramienta usa `PRIM_EMBED_URL` + `PRIM_EMBED_KEY` + `PRIM_EMBED_MODEL` y nada mas (se fue el default de OpenAI). (b) El disparo de la ingesta **es el canal, no una regla**: cuando llega un documento por donde llegue (discord, email, slack, archivo), se ingiere; no hay hook por canal. (c) Las piezas que faltan del harness son cuatro y estan nombradas: evaluacion, ciclo de trabajo, herramientas/verificacion y memoria.
 
-| W11: el embedder local — binario Rust (ort + tokenizers) con el modelo int8 multilingue (Apache-2.0, 768 dims), la descarga verificada por sha256 en el instalador, y el prefijo de consulta para el modelo | S32,S34 | writer | |
-| W12: la pieza de investigacion — la skill `research` con el procedimiento, la plantilla (respuesta primero, hallazgos, limites, fuentes, metodo) y la regla de donde aterriza cada resultado (repo / RAG / sesion) | S37 | writer | |
+| W11: el embedder local — binario Rust (ort + tokenizers) con el modelo int8 multilingue (Apache-2.0, 768 dims), la descarga verificada por sha256 en el instalador, y el prefijo de consulta para el modelo | S32,S34 | writer | `b1f96c5`, `9ebded4` |
+| W12: la pieza de investigacion — la skill `research` con el procedimiento, la plantilla (respuesta primero, hallazgos, limites, fuentes, metodo) y la regla de donde aterriza cada resultado (repo / RAG / sesion) | S37 | writer | `0fe2f5c`, `d6d173e`, `402d520` |
+| W13: el ciclo de vida del trabajo — `docs jobs` (los pendientes, con filtro por estado), `docs job <id> --take` (el OAS lo toma), `--close --summary --documents` (lo cierra con su resumen) y `--fail --reason` (no se pudo hacer); el modulo `jobs` con el estado y sus reglas | S40 | parent | (el commit de esta fila) |
 
 ## Corte de entrega
 
-La rama `feat/harness` son 17 commits y ~7800 lineas (2494 de ellas son el
+La rama `feat/harness` son 26 commits y ~10900 lineas (2494 de ellas son el
 `Cargo.lock` de AnyDoc). Para que la revision sea manejable, el corte es en
-cuatro PRs encadenados (cada uno sobre el anterior):
+cinco PRs encadenados (cada uno sobre el anterior):
 
 | PR | Título | Commits | Código | Qué mirar |
 |---|---|---|---|---|
@@ -87,13 +88,14 @@ cuatro PRs encadenados (cada uno sobre el anterior):
 | B | `harness: el estilo, el formato de las skills y los verificadores` | `f2fa274`, `8db6445`, `343cddc`, `9d1fb65`, `45a54e3` | ~1960 | el contrato de `check_style`, el estándar de skills, **el hook de git (ejecutable)** |
 | C | `harness: el material visual (theme, visual, skills)` | `6c8c9b2`, `b376210`, `689c79e`, `edc6cd8`, `e72273d`, `c293094` | ~1800 | el mapeo de slots de D2 al theme, la inyeccion de CSS, **el workflow con shell** |
 | D | `harness: los documentos en el RAG` | `b59ff97`, `f4042dd`, `b7ad7c0`, `80b2364` | ~1250 (+2494 de `Cargo.lock`) | el versionado, el dedupe, el SQL, la frontera con Turso |
+| E | `harness: el embedder local y la delegacion de investigaciones` | `b1f96c5`, `09baa7e`, `666a43b`, `dc2f80a`, `0fe2f5c`, `9ebded4`, `d6d173e`, `402d520` + W13 | ~1700 | el modelo pineado y su sha256, el reparto consulta/investigacion, **la tabla `jobs` y su ciclo de vida** |
 
 El assess nativo marco riesgo **alto** por dos cosas concretas: el hook de git
 ejecutable (PR B) y el shell del workflow de CI (PR C). Son las dos unicas
 piezas que ejecutan codigo: las dos son revisables con los ojos.
 
 Publicar: `git push -u origin feat/harness` y abrir los PRs en orden (o uno
-solo con los 17 commits, que ya son topicos).
+solo con los commits, que ya son topicos).
 - S29 (user, 2026-11-29): los principios de prim se reparten por aplicabilidad: `common` (los dos agentes), `cag` (solo el de codigo) y `oas` (solo el asistente). Transversales: minimalismo, recursos, honestidad, "no tocar sin confirmar", el metodo ODD, el estilo visual y el de comunicacion. Solo CAG: el stack de datos, el paradigma vectorial, el manejo de errores, los wide logs, anti-SOLID (con el matiz de no modularizar los textos de mas), organizacion de modulos, reuso, tests y commits. Solo OAS: en el canal, la fuente, los documentos, sin razonar de mas, pedir una sola vez, limites y el estandar visual.
 - S30 (user, 2026-11-29): el manifest es v2 y declara el reparto: cada `[[instructions]]` y `[[skills]]` lleva su `scope`, y cada `[[agents]]` dice que recibe y en que orden.
 - S31 (user, 2026-11-29, parent): el instalador lee el manifest (ya no tiene la lista de instrucciones hardcodeada) y toma de ahi lo que le corresponde a cada agente. El bloque de instrucciones va en una region con marcadores: se REEMPLAZA en cada instalacion (no se anexa), y los bloques viejos del instalador anterior se reemplazan enteros si el archivo no tiene contenido propio. Eso tapa el bug de las 7 copias del `AGENTS.md`.
@@ -106,3 +108,5 @@ solo con los 17 commits, que ya son topicos).
 - S38 (user, 2026-11-29): el modelo de embeddings es local, en la maquina del OAS (que es dedicada, no este VPS). Arctic-Embed 2.0 no esta publico; el modelo es `intfloat/multilingual-e5-small` (MIT, 384 dims, multilingue, con prefijo `query: `/`passage: `). Los sha256 se verificaron bajando el modelo: `model.onnx` ca456c06...c8665 y `tokenizer.json` 0b44a9d7...df4c39.
 - S39 (user, 2026-11-29): el reparto entre consulta e investigacion es una **instruccion** (siempre-on, comun), no una skill: los dos agentes tienen que poder distinguir en el momento. Consulta = la responde quien pregunta. Investigacion = la hace el OAS. El agente de codigo no investiga: le pide la investigacion al OAS y sigue con lo suyo.
 - S40 (user, 2026-11-29): el lado del OAS es como hacer la investigacion y como guardarla. **El resultado de la investigacion va directo al RAG** (ingerido, consultable por los dos, con el original como evidencia). **Al repo va solo lo que aplica al codigo** (una convencion, un comando, una decision) y un **resumen breve** de la investigacion —que se concluyo y que cambia—, no el informe entero.
+- S41 (parent, 2026-12-04): el ciclo de vida del trabajo es explicito y con comandos: `pendiente` -> `corriendo` -> `hecho` (o `fallo` con el motivo). El OAS **toma** el trabajo (`docs job <id> --take`), lo **cierra con su resumen** (`--close --summary --documents`) o lo **falla con el motivo** (`--fail --reason`); los pendientes se ven con `docs jobs [--status]`. Un trabajo no se toma dos veces ni se cierra dos veces. Cerrar sin resumen es un error: un trabajo sin resumen no dice nada.
+- L21 (2026-12-04, parent): W13 implementado. El commit `402d520` dejo la tabla `jobs` a medio camino: la instruccion del OAS prometia "tomar" y "cerrar el trabajo con el resumen", pero el binario solo hacia `INSERT` y `SELECT` — no habia ningun `UPDATE`. El OAS no podia cerrar un trabajo porque el comando no existia. Ahora: el modulo `jobs` (estado, transiciones y sus reglas) + los cuatro comandos, con test de integracion por el binario (RED primero: 6 de 7 fallos por los comandos ausentes). La hora de los trabajos va en ISO-8601 UTC con milisegundos (formato de longitud fija: el orden lexicografico es el del tiempo, sin depender de `rowid`). La instruccion del OAS y la skill `investigacion` nombran los comandos exactos: un agente no puede inventar flags. E2E verificado con el binario: pedir -> listar pendientes -> tomar -> cerrar -> el que pidio lo encuentra. La pieza que sigue: el verbo `investigar` del MCP del OAS (para que el CAG delegue) y el loop que toma los pendientes — eso es del core, no del harness.
