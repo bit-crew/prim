@@ -159,6 +159,11 @@ dir = "skills/consultas"
 scope = "common"
 
 [[skills]]
+id = "cierre"
+dir = "skills/cierre"
+scope = "common"
+
+[[skills]]
 id = "investigacion"
 dir = "skills/investigacion"
 scope = "oas"
