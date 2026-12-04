@@ -20,6 +20,13 @@ responde. Sin informe, sin secciones, sin plantilla.
    lugar exacto donde sale (el archivo y la linea, la url, el log).
 4. **Lo que no se pudo verificar**, si hubo algo.
 
+## Cuando la consulta es grande
+
+Si la consulta termina siendo una investigación —un proyecto con una hipótesis
+nueva, un plan entero, elegir entre sistemas completos—, **no la sigas de punta
+a punta**: pedile la investigación al OAS (skill `investigacion`) y seguí con lo
+que estabas haciendo.
+
 ## Reglas
 
 - Una respuesta simple: lo que se pregunto, con su fuente. Nada de informe.

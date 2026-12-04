@@ -28,15 +28,20 @@ afirmación.
 
 ## Dónde aterriza el resultado
 
-Preguntate: **¿lo va a necesitar otro agente, en otra máquina?**
+**La investigación completa va al RAG.** La ingiere el OAS:
 
-| Pregunta | Dónde va | Cómo |
-|---|---|---|
-| ¿Es de este repo? | **el repo** | un commit; el otro agente lo lee por git |
-| ¿Es un documento externo o de la empresa? | **el RAG** | el OAS lo ingiere: `docs ingest <archivo> --summary "..." --source <canal> --source-ref <id> --title "..."` |
-| ¿Es solo de esta tarea? | **la sesión** | no se guarda |
+```sh
+docs ingest <archivo> --summary "..." --source <canal> --source-ref <id> --title "..."
+```
 
-Un hallazgo que vive solo en la conversación está perdido.
+Queda consultable por los dos agentes y con el original como evidencia.
+
+**Al repo va solo lo que aplica al código**: una convención, un comando, una
+decisión, algo que haya que codificar. Y con un **resumen breve** —qué se
+concluyó y qué cambia—, no el informe entero. El resumen tampoco es la
+investigación: son tres o cuatro líneas.
+
+Una investigación que vive solo en la conversación está perdida.
 
 ## La plantilla
 

@@ -29,6 +29,15 @@ Valen para cualquier agente: el que programa y el asistente.
 - Una consulta se responde corto y con su fuente. Una investigación de fondo la
   hace el OAS.
 
+## Consultas e investigaciones
+
+- Una **consulta** tiene respuesta: se lee la fuente y se responde corto, con su
+  fuente. La responde el que pregunta.
+- Una **investigación** es una pregunta grande: un proyecto con una hipótesis
+  nueva, un plan entero, elegir entre sistemas completos. La hace el OAS.
+- El agente de código no hace investigaciones: le pide la investigación al OAS
+  y sigue con lo suyo.
+
 ## Honestidad
 
 - Lo que no verificaste, decilo. No lo disfraces de hecho.

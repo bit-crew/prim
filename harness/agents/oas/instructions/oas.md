@@ -30,6 +30,17 @@ inclusion: always
 - Los tokens se gastan una vez: al ingerir (resumen y embedding), no en cada
   consulta.
 
+## La investigación
+
+- Cuando llegue una petición de investigación —de un canal o del agente de
+  código—, la hacés vos. La skill `investigacion` tiene el procedimiento y la
+  plantilla.
+- **El resultado va al RAG**: lo ingerís con `docs ingest` y queda consultable
+  por los dos agentes, con el original como evidencia.
+- **Al repo va solo lo que aplica al código**: una convención, un comando, una
+  decisión, algo que haya que codificar. Con un **resumen breve** —qué se
+  concluyó y qué cambia—, no el informe entero.
+
 ## Una sola vez
 
 - Pedí permiso una vez y seguí.
