@@ -28,6 +28,8 @@ fn main() -> ExitCode {
         Some("list") => command_list(&args[1..]),
         Some("render") => command_render(&args[1..]),
         Some("reembed") => command_reembed(&args[1..]),
+        Some("investigar") => command_investigar(&args[1..]),
+        Some("job") => command_job(&args[1..]),
         Some("dsn") => command_dsn(),
         Some("-h") | Some("--help") | None => {
             print_usage();
@@ -416,6 +418,89 @@ fn command_reembed(_args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Delega una investigación al OAS y devuelve el id del trabajo.
+///
+/// El turno sigue: el pedido queda registrado y el OAS lo toma, lo resuelve y
+/// lo cierra con el resumen. Quien lo pidió lo encuentra con `docs job <id>`.
+fn command_investigar(args: &[String]) -> ExitCode {
+    let Some(question) = args.first().cloned() else {
+        eprintln!("error: falta la pregunta");
+        return ExitCode::from(2);
+    };
+    let requested_by = option(args, "--por").unwrap_or_else(|| "desconocido".into());
+    let channel = option(args, "--canal").unwrap_or_else(|| "mcp".into());
+    let store = match open() {
+        Ok(store) => store,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let now = ingest::current_timestamp();
+    let id = format!("job-{}", &ingest::hash(&format!("{question}{now}"))[..12]);
+    if let Err(message) = store.execute(
+        "INSERT INTO jobs (id, kind, question, status, requested_by, channel, summary, document_ids, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, '', '', ?, '')",
+        &[
+            Value::from(id.clone()),
+            Value::from("investigar"),
+            Value::from(question),
+            Value::from("pendiente"),
+            Value::from(requested_by),
+            Value::from(channel),
+            Value::from(now.clone()),
+        ],
+    ) {
+        eprintln!("error: {message}");
+        return ExitCode::FAILURE;
+    }
+    println!("{id}");
+    ExitCode::SUCCESS
+}
+
+/// El estado de un trabajo.
+fn command_job(args: &[String]) -> ExitCode {
+    let Some(id) = args.first().cloned() else {
+        eprintln!("error: falta el id del trabajo");
+        return ExitCode::from(2);
+    };
+    let store = match open() {
+        Ok(store) => store,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match store.query(
+        "SELECT status, requested_by, channel, question, summary, document_ids FROM jobs WHERE id = ?",
+        &[Value::from(id.clone())],
+    ) {
+        Ok(rows) => match rows.first() {
+            Some(row) => {
+                println!("estado: {}", row[0].as_str().unwrap_or_default());
+                println!("pedido por: {} ({})", row[1].as_str().unwrap_or_default(), row[2].as_str().unwrap_or_default());
+                println!("pregunta: {}", row[3].as_str().unwrap_or_default());
+                let summary = row[4].as_str().unwrap_or_default();
+                if !summary.is_empty() {
+                    println!("resumen: {summary}");
+                }
+                let documents = row[5].as_str().unwrap_or_default();
+                if !documents.is_empty() {
+                    println!("documentos: {documents}");
+                }
+                ExitCode::SUCCESS
+            }
+            None => {
+                eprintln!("error: no está el trabajo {id}");
+                ExitCode::FAILURE
+            }
+        },
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Muestra dónde está la base.
 fn command_dsn() -> ExitCode {
     println!("{}", dsn());
@@ -438,6 +523,8 @@ Uso:
   docs list [--project] [--scope] [--limit n]
   docs render <id>
   docs reembed
+  docs investigar <pregunta> [--por <quien>] [--canal <canal>]
+  docs job <id>
   docs dsn
 
 La base: SQLite local por defecto, Turso con PRIM_DOCS_DSN. El destino

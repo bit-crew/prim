@@ -10,7 +10,8 @@ use serde_json::Value;
 ///
 /// `id` es la identidad del documento entre versiones; la clave primaria es
 /// `(id, version)`. `vigente` marca la versión que aplica.
-pub const SCHEMA: &str = "
+pub const SCHEMA: &[&str] = &[
+    r#"
 CREATE TABLE IF NOT EXISTS documents (
   id            TEXT    NOT NULL,
   version       INTEGER NOT NULL,
@@ -36,7 +37,25 @@ CREATE TABLE IF NOT EXISTS documents (
   ingested_by   TEXT    NOT NULL,
   PRIMARY KEY (id, version)
 );
-";
+"#,
+    r#"
+-- Pedidos de trabajo: una delegacion (del CAG o de una persona) que el OAS
+-- toma, resuelve y cierra con su resumen.
+CREATE TABLE IF NOT EXISTS jobs (
+  id            TEXT    NOT NULL,
+  kind          TEXT    NOT NULL,
+  question      TEXT    NOT NULL,
+  status        TEXT    NOT NULL,
+  requested_by  TEXT    NOT NULL,
+  channel       TEXT    NOT NULL,
+  summary       TEXT    NOT NULL DEFAULT '',
+  document_ids  TEXT    NOT NULL DEFAULT '',
+  created_at    TEXT    NOT NULL,
+  finished_at   TEXT    NOT NULL DEFAULT '',
+  PRIMARY KEY (id)
+);
+"#,
+];
 
 /// La base de los documentos.
 pub enum Store {
@@ -77,8 +96,10 @@ impl Store {
 
     /// Crea la tabla si no esta y agrega las columnas nuevas.
     pub fn migrate(&self) -> Result<(), String> {
-        self.execute(SCHEMA, &[])
-            .map_err(|e| format!("no se pudo crear el esquema: {e}"))?;
+        for statement in SCHEMA {
+            self.execute(statement, &[])
+                .map_err(|e| format!("no se pudo crear el esquema: {e}"))?;
+        }
         // Una base vieja puede no tener la columna del modelo: se agrega.
         if self
             .query("SELECT embedding_model FROM documents LIMIT 1", &[])
@@ -216,7 +237,10 @@ mod tests {
             "summary",
             "embedding",
         ] {
-            assert!(SCHEMA.contains(column), "falta la columna {column}");
+            assert!(
+                SCHEMA.iter().any(|statement| statement.contains(column)),
+                "falta la columna {column}"
+            );
         }
     }
 

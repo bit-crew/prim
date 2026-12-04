@@ -40,6 +40,11 @@ inclusion: always
 - **Al repo va solo lo que aplica al código**: una convención, un comando, una
   decisión, algo que haya que codificar. Con un **resumen breve** —qué se
   concluyó y qué cambia—, no el informe entero.
+- Los pedidos pueden venir de un canal o del agente de código. Los que llegan
+  por el MCP quedan en la tabla `jobs`, pendientes: tomalos, hacé la
+  investigación, ingerí el resultado y **cerrá el trabajo con el resumen** (y los
+  ids de los documentos). Quien lo pidió —el CAG o una persona— lo encuentra con
+  `docs job <id>`.
 
 ## Una sola vez
 
