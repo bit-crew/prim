@@ -74,7 +74,7 @@ lo reemplaza).
 
 | W11: el embedder local — binario Rust (ort + tokenizers) con el modelo int8 multilingue (Apache-2.0, 768 dims), la descarga verificada por sha256 en el instalador, y el prefijo de consulta para el modelo | S32,S34 | writer | `b1f96c5`, `9ebded4` |
 | W12: la pieza de investigacion — la skill `research` con el procedimiento, la plantilla (respuesta primero, hallazgos, limites, fuentes, metodo) y la regla de donde aterriza cada resultado (repo / RAG / sesion) | S37 | writer | `0fe2f5c`, `d6d173e`, `402d520` |
-| W13: el ciclo de vida del trabajo — `docs jobs` (los pendientes, con filtro por estado), `docs job <id> --take` (el OAS lo toma), `--close --summary --documents` (lo cierra con su resumen) y `--fail --reason` (no se pudo hacer); el modulo `jobs` con el estado y sus reglas | S40 | parent | (el commit de esta fila) |
+| W13: el ciclo de vida del trabajo — `docs jobs` (los pendientes, con filtro por estado), `docs job <id> --take` (el OAS lo toma), `--close --summary --documents` (lo cierra con su resumen) y `--fail --reason` (no se pudo hacer); el modulo `jobs` con el estado y sus reglas | S40 | parent | `677b094` |
 
 ## Corte de entrega
 
