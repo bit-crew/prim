@@ -24,6 +24,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # One complete unit per release target: the installer and every
+          # tool the harness ships. A release never carries half a set, and
+          # the installer is not there to paper over a missing one.
+          #
+          # The aarch64-musl target is out until the RAG tools can build
+          # there: `docs` compiles SQLite from C and `embed` downloads a
+          # prebuilt ONNX Runtime binary, and musl-aarch64 has neither a C
+          # toolchain for the target nor an ORT binary. When both exist for
+          # that target, the entry comes back with its own assets.
           - runner: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             asset: harness-install-x86_64-linux
@@ -31,13 +40,6 @@ jobs:
             asset_docs: docs-x86_64-linux
             asset_embed: embed-x86_64-linux
             apt_musl: ""
-          - runner: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
-            asset: harness-install-aarch64-linux
-            asset_visual: visual-aarch64-linux
-            asset_docs: docs-aarch64-linux
-            asset_embed: embed-aarch64-linux
-            apt_musl: "musl-tools"
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -81,7 +83,7 @@ jobs:
           OUT="target/${{ matrix.target }}/release/docs"
           cp "$OUT" "${{ matrix.asset_docs }}"
           sha256sum "${{ matrix.asset_docs }}" > "${{ matrix.asset_docs }}.sha256"
-          cat "${{ matrix.asset_docs }}.sha256
+          cat "${{ matrix.asset_docs }}.sha256"
           OUT="target/${{ matrix.target }}/release/embed"
           cp "$OUT" "${{ matrix.asset_embed }}"
           sha256sum "${{ matrix.asset_embed }}" > "${{ matrix.asset_embed }}.sha256"

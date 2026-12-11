@@ -4,10 +4,10 @@
 # Downloads the prebuilt `harness-install` binary from the "latest" release of
 # bit-crew/prim, verifies its sha256, and runs the installer.
 #
-# The installer installs the agent runtime (Pi, gentle-ai), the tools the
+# The installer installs the agent runtime (Pi, Engram), the tools the
 # skills need (D2 and the binaries of the agents' roles), the skills into
 # ~/.agents/skills, the instructions into AGENTS.md, the theme with its fonts,
-# Engram local and the skill-registry refresh.
+# and Engram local.
 #
 # The tools are not downloaded here: the installer reads the manifest and
 # fetches the ones each agent needs, verified.
@@ -17,10 +17,6 @@
 #
 # Install only the skills (no agent runtime):
 #   curl -fsSL .../harness/install.sh | sh -s -- --skills-only
-#
-# Install only Engram (memory), with Pi as the runtime (no gentle-ai, no
-# gentle-pi, no skills, no theme):
-#   curl -fsSL .../harness/install.sh | sh -s -- --memory-only
 #
 # Install for a given agent (the default is every agent in the manifest):
 #   curl -fsSL .../harness/install.sh | sh -s -- --agents pi

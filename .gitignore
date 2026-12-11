@@ -4,3 +4,5 @@ __*/*
 # Rust build artifacts
 /target/
 **/target/
+# Local AI runtime state
+.atl/
