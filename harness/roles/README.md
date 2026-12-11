@@ -18,7 +18,7 @@ frontmatter change: the prompt stays untouched.
 
 | Role | Model | Thinking |
 |---|---|---|
-| architect | `zai/glm-5.3` | high |
+| architect | `qwen-token-plan/deepseek-v4-pro` | high |
 | developer | `minimax/MiniMax-M3.1-Flash` | medium |
 | devops | `qwen-token-plan/deepseek-v4-pro` | medium |
 | reviewer | `google/gemini-3.8-flash` | medium |

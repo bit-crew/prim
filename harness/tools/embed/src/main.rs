@@ -54,7 +54,7 @@ fn run() -> Result<Vec<f32>, String> {
 }
 
 /// Vectoriza un texto con el modelo local.
-pub fn embed(text: &str, query: bool) -> Result<Vec<f32>, String> {
+fn embed(text: &str, query: bool) -> Result<Vec<f32>, String> {
     let dir = model_dir()?;
     let model = dir.join("model.onnx");
     let tokenizer_path = dir.join("tokenizer.json");
@@ -172,7 +172,7 @@ fn first_token(shape: &[i64], data: &[f32]) -> Option<Vec<f32>> {
             if tokens == 0 {
                 return None;
             }
-            Some(data[..hidden].to_vec())
+            Some(data[..hidden.min(data.len())].to_vec())
         }
         2 => Some(data[..hidden.min(data.len())].to_vec()),
         _ => None,
@@ -180,14 +180,12 @@ fn first_token(shape: &[i64], data: &[f32]) -> Option<Vec<f32>> {
 }
 
 /// Normaliza el vector (longitud 1).
-fn normalize(mut vector: Vec<f32>) -> Vec<f32> {
+fn normalize(vector: Vec<f32>) -> Vec<f32> {
     let norm: f32 = vector.iter().map(|v| v * v).sum::<f32>().sqrt();
-    if norm > 0.0 {
-        for value in &mut vector {
-            *value /= norm;
-        }
+    if norm == 0.0 {
+        return vector;
     }
-    vector
+    vector.into_iter().map(|v| v / norm).collect()
 }
 
 #[cfg(test)]
@@ -217,6 +215,12 @@ mod tests {
     #[test]
     fn an_unexpected_shape_is_none() {
         assert!(first_token(&[1], &[1.0]).is_none());
+    }
+
+    #[test]
+    fn a_short_output_does_not_panic() {
+        let vector = first_token(&[1, 2, 4], &[1.0, 2.0]).expect("vector");
+        assert_eq!(vector, vec![1.0, 2.0]);
     }
 
     #[test]

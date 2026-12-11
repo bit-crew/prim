@@ -13,12 +13,7 @@
 //! Todo bien, código 0 y sin salida. Errores, código 1 y una línea `error: `
 //! por problema en `stderr`. Avisos, código 0 y una línea `aviso: `.
 
-use visual::chart::parse_csv;
-
-use visual::check::check as check_material;
-use visual::doc::markdown_to_html;
-use visual::render::render;
-use visual::theme::Theme;
+use visual::{chart_html, check as check_material, markdown_to_html, parse_csv, render, Theme};
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -182,7 +177,7 @@ fn command_chart(args: &[String]) -> ExitCode {
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let (theme, _) = Theme::resolve(&cwd);
-    let html = visual::chart::render_html(&rows, &theme, &title);
+    let html = chart_html(&rows, &theme, &title);
     match std::fs::write(&output, html) {
         Ok(()) => {
             println!("{}", output.display());
