@@ -20,6 +20,7 @@
 //! skills), git (sparse clone), curl/bash (official agent installers).
 
 use manifest::Manifest;
+use std::cell::RefCell;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -181,10 +182,25 @@ fn run_install(agents: Option<&str>) -> io::Result<()> {
     ensure_d2();
 
     // Curation installs the skills in-process (no curl|sh recursion).
+    //
+    // Las tools van antes que las skills: si una tool requerida no se puede
+    // bajar o verificar, la instalacion aborta en ese punto (no se siguen
+    // instalando skills) y el motivo sube para que el proceso salga con
+    // codigo distinto de 0.
+    let failure: RefCell<Option<String>> = RefCell::new(None);
     agent::curate(&wanted, |manifest, source, installed| {
+        if let Err(reason) = install_tools(manifest, installed) {
+            err(&reason);
+            failure.replace(Some(reason));
+            return;
+        }
         let _ = install_skills(&dest, manifest, source, installed);
-        install_tools(manifest, installed);
     });
+    if failure.into_inner().is_some() {
+        return Err(io::Error::other(
+            "instalacion abortada: una tool requerida no se pudo bajar o verificar",
+        ));
+    }
 
     ok("Agente instalado y configurado (runtime + skills + curaduria).");
     Ok(())
@@ -195,7 +211,7 @@ fn run_install(agents: Option<&str>) -> io::Result<()> {
 /// Las comunes van a todos; las del rol, solo a ese agente. El modelo de
 /// embeddings se baja solo si alguna tool instalada lo necesita: el agente de
 /// codigo no lo usa, y son 100 MB que no tiene por que estar en su maquina.
-fn install_tools(manifest: &Manifest, wanted: &[String]) {
+fn install_tools(manifest: &Manifest, wanted: &[String]) -> Result<(), String> {
     let mut needs_model = false;
     for id in wanted {
         let Some(agent) = manifest.agent(id) else {
@@ -205,7 +221,7 @@ fn install_tools(manifest: &Manifest, wanted: &[String]) {
             continue;
         };
         for (tool_id, asset) in manifest.tool_names(agent) {
-            install_tool(&tool_id, &asset);
+            install_tool(&tool_id, &asset)?;
             if tool_id == "embed" {
                 needs_model = true;
             }
@@ -214,19 +230,75 @@ fn install_tools(manifest: &Manifest, wanted: &[String]) {
     if needs_model {
         ensure_embed_model();
     }
+    Ok(())
+}
+
+/// El resultado de bajar y verificar el asset de una tool.
+///
+/// La parte pura del veredicto: sin red, sin disco.
+#[derive(Debug, PartialEq, Eq)]
+enum Download {
+    /// La plataforma no publica assets (la tool no existe para ella).
+    NoPlatformSuffix,
+    /// El checksum no se pudo bajar.
+    ChecksumMissing,
+    /// El binario no se pudo bajar.
+    BinaryMissing,
+    /// El binario se bajo, pero su sha256 no coincide.
+    HashMismatch,
+    /// El sha256 no se pudo calcular.
+    VerifyFailed(String),
+    /// Bajado y verificado.
+    Verified,
+}
+
+/// El veredicto de una tool: instalada, tolerada o fallida.
+#[derive(Debug, PartialEq, Eq)]
+enum ToolVerdict {
+    /// El binario esta verificado: se puede instalar.
+    Installed,
+    /// La tool no existe para esta plataforma: aviso, no falla.
+    Unsupported,
+    /// La tool pedida no se pudo bajar o verificar: falla la instalacion.
+    /// El mensaje dice que falto, por que y que el release tiene que venir
+    /// completo: un release no lleva medio set.
+    Failed(String),
+}
+
+/// Como se clasifica el resultado de la descarga de una tool.
+///
+/// Un release publica el set completo por target: si un asset declarado y
+/// pedido falta o no verifica, el release esta incompleto y la instalacion
+/// falla. Solo la arquitectura sin soporte se tolera (la tool no existe para
+/// esa plataforma).
+fn classify_download(download: &Download, id: &str, name: &str) -> ToolVerdict {
+    let reason = match download {
+        Download::Verified => return ToolVerdict::Installed,
+        Download::NoPlatformSuffix => return ToolVerdict::Unsupported,
+        Download::ChecksumMissing => format!("el release no trae el checksum de {name}"),
+        Download::BinaryMissing => format!("el release no trae {name}"),
+        Download::HashMismatch => format!("el sha256 de {name} no coincide"),
+        Download::VerifyFailed(detail) => format!("no se pudo verificar {name}: {detail}"),
+    };
+    ToolVerdict::Failed(format!(
+        "{reason} (tool {id}); el release tiene que publicar el set completo para esta plataforma"
+    ))
 }
 
 /// Baja una herramienta del release y la verifica con su sha256.
 ///
 /// El binario va a `~/.local/bin`, que ya esta en el PATH de la sesion. Un
 /// checksum que no coincide no se instala: el archivo se borra.
-fn install_tool(id: &str, asset: &str) {
+///
+/// Si el asset declarado y pedido no se puede bajar o verificar, la tool se
+/// considera fallida y la instalacion entera falla: un release publica el set
+/// completo por target, asi que un asset que falta es un release roto.
+fn install_tool(id: &str, asset: &str) -> Result<(), String> {
     let Some(suffix) = asset_suffix() else {
-        err(&format!("arquitectura sin soporte para {id} (continuo)."));
-        return;
+        return verdict_result(id, classify_download(&Download::NoPlatformSuffix, id, ""));
     };
     let Some(home) = dirs::home_dir() else {
-        return;
+        return Err(format!("no se pudo instalar {id}: sin HOME"));
     };
     let dir = home.join(".local/bin");
     let _ = std::fs::create_dir_all(&dir);
@@ -239,10 +311,7 @@ fn install_tool(id: &str, asset: &str) {
         .and_then(|text| text.split_whitespace().next())
         .map(str::to_string)
     else {
-        err(&format!(
-            "no se pudo descargar el checksum de {name} (continuo)."
-        ));
-        return;
+        return verdict_result(id, classify_download(&Download::ChecksumMissing, id, &name));
     };
 
     let tmp = std::env::temp_dir().join(format!("harness-tool-{id}-{}", std::process::id()));
@@ -250,29 +319,46 @@ fn install_tool(id: &str, asset: &str) {
         "curl",
         &["-4", "-fsSL", "-o", tmp.to_str().unwrap_or(""), &url],
     ) {
-        err(&format!("no se pudo descargar {name} (continuo)."));
         let _ = std::fs::remove_file(&tmp);
-        return;
+        return verdict_result(id, classify_download(&Download::BinaryMissing, id, &name));
     }
-    match sha256_of(&tmp) {
-        Ok(actual) if actual == expected => {
-            if std::fs::copy(&tmp, &dest).is_ok() {
-                set_executable(&dest);
-                log(&format!("{id} instalado en {}", dest.display()));
-            } else {
-                err(&format!("no se pudo instalar {id} (continuo)."));
-            }
-        }
-        Ok(_) => {
-            err(&format!("el sha256 de {name} no coincide (continuo)."));
-        }
-        Err(message) => {
-            err(&format!(
-                "no se pudo verificar {name}: {message} (continuo)."
-            ));
-        }
+    let download = match sha256_of(&tmp) {
+        Ok(actual) if actual == expected => Download::Verified,
+        Ok(_) => Download::HashMismatch,
+        Err(message) => Download::VerifyFailed(message),
+    };
+    let verdict = classify_download(&download, id, &name);
+    if !matches!(verdict, ToolVerdict::Installed) {
+        let _ = std::fs::remove_file(&tmp);
+        return verdict_result(id, verdict);
+    }
+    if std::fs::copy(&tmp, &dest).is_ok() {
+        set_executable(&dest);
+        log(&format!("{id} instalado en {}", dest.display()));
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!(
+            "no se pudo instalar {id} en {}: la copia fallo",
+            dest.display()
+        ));
     }
     let _ = std::fs::remove_file(&tmp);
+    Ok(())
+}
+
+/// Traduce el veredicto de una tool al resultado de la instalacion.
+///
+/// Lo no soportado es un aviso (la tool no existe para esa plataforma); lo
+/// fallido corta la instalacion.
+fn verdict_result(id: &str, verdict: ToolVerdict) -> Result<(), String> {
+    match verdict {
+        ToolVerdict::Installed => Ok(()),
+        ToolVerdict::Unsupported => {
+            err(&format!("arquitectura sin soporte para {id} (continuo)."));
+            Ok(())
+        }
+        ToolVerdict::Failed(message) => Err(message),
+    }
 }
 
 /// El sufijo del asset en el release de prim.
@@ -770,7 +856,10 @@ pub(crate) fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{asset_suffix, classify, parse_agents, split_agents_arg, Subcommand};
+    use super::{
+        asset_suffix, classify, classify_download, parse_agents, split_agents_arg, Download,
+        Subcommand, ToolVerdict,
+    };
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
@@ -866,6 +955,56 @@ mod tests {
             assert!(suffix.ends_with("-linux"), "{suffix}");
         }
     }
+
+    /// Un asset declarado y pedido que no se puede bajar o verificar es fatal:
+    /// el release tiene que publicar el set completo para esta plataforma.
+    ///
+    /// La unica excepcion es la arquitectura sin soporte: la tool no existe
+    /// para esa plataforma, no es un release incompleto.
+    #[test]
+    fn a_missing_or_unverified_asset_is_fatal() {
+        // (download, el motivo que tiene que estar en el mensaje)
+        let cases: Vec<(Download, &str)> = vec![
+            (Download::ChecksumMissing, "el release no trae el checksum"),
+            (Download::BinaryMissing, "el release no trae"),
+            (Download::HashMismatch, "el sha256"),
+            (
+                Download::VerifyFailed("sha256sum fallo".to_string()),
+                "no se pudo verificar",
+            ),
+        ];
+        for (download, needle) in cases {
+            let verdict = classify_download(&download, "visual", "visual-x86_64-linux");
+            let ToolVerdict::Failed(message) = verdict else {
+                panic!("{download:?} deberia fallar");
+            };
+            assert!(message.contains("visual"), "{message}");
+            assert!(message.contains(needle), "{message}");
+            assert!(
+                message.contains("tool visual"),
+                "el mensaje tiene que decir que tool fallo: {message}"
+            );
+            assert!(
+                message.contains("set completo para esta plataforma"),
+                "{message}"
+            );
+        }
+    }
+
+    /// La arquitectura sin sufijo se tolera: la tool no existe para esa
+    /// plataforma, no es un release incompleto.
+    #[test]
+    fn an_unsupported_platform_is_tolerated() {
+        let verdict = classify_download(&Download::NoPlatformSuffix, "visual", "");
+        assert_eq!(verdict, ToolVerdict::Unsupported);
+    }
+
+    /// Un asset verificado se instala: no es un fallo.
+    #[test]
+    fn a_verified_asset_is_installed() {
+        let verdict = classify_download(&Download::Verified, "visual", "visual-x86_64-linux");
+        assert_eq!(verdict, ToolVerdict::Installed);
+    }
 }
 
 #[cfg(test)]
@@ -897,7 +1036,7 @@ mod e2e {
     fn la_descarga_se_verifica_y_deja_el_binario_ejecutable() {
         let home = temp_home("descarga");
         std::env::set_var("HOME", &home);
-        install_tool("harness-install", "harness-install");
+        install_tool("harness-install", "harness-install").expect("tool instalada");
 
         let dest = home.join(".local/bin/harness-install");
         assert!(dest.is_file(), "no se instalo el binario");
@@ -913,18 +1052,18 @@ mod e2e {
     /// (el RAG se consulta por el OAS, S33).
     ///
     /// Necesita que el release publique las tools: hoy todavia no las publica
-    /// (se publican al mergear la rama). Si no estan, la verificacion no
-    /// aplica y se avisa.
+    /// (se publican al mergear la rama). Si no estan, `install_tools` falla
+    /// (el release incompleto es fatal) y la verificacion no aplica.
     #[test]
     #[ignore]
     fn el_agente_de_codigo_recibe_visual_y_no_el_rag() {
         let home = temp_home("reparto");
         std::env::set_var("HOME", &home);
         let manifest = Manifest::load(Path::new("../manifest.toml")).expect("manifest");
-        install_tools(&manifest, &["pi".to_string()]);
+        let result = install_tools(&manifest, &["pi".to_string()]);
 
         let bin = home.join(".local/bin");
-        if !bin.join("visual").is_file() {
+        if result.is_err() || !bin.join("visual").is_file() {
             eprintln!("el release todavia no publica las tools: verificacion sin aplicar");
             let _ = std::fs::remove_dir_all(&home);
             return;
