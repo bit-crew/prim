@@ -73,7 +73,26 @@ id = "zeroclaw"
 role = "oas"
 instructions = ["principles", "odd", "style", "communication", "oas"]
 
-# --- Roles / subagents. tools are canonical verbs; each adapter maps them to its
+# --- Classes of difficulty. The parent routes a task by class, not by role:
+# the class says how hard the task is and which model and thinking level take
+# it. delegate.sh reads this to pick the model of the child. ---
+
+[[classes]]
+id = "low"
+model = "google/gemini-3.8-flash"
+thinking_level = "medium"
+
+[[classes]]
+id = "code"
+model = "minimax/MiniMax-M3.1-Flash"
+thinking_level = "medium"
+
+[[classes]]
+id = "high"
+model = "qwen-token-plan/deepseek-v4-pro"
+thinking_level = "high"
+
+# --- Skills. tools are canonical verbs; each adapter maps them to its
 # own permission/tools model. ---
 
 [[skills]]

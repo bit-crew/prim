@@ -1,24 +1,25 @@
 #!/bin/sh
-# delegate.sh - run a role contract as a child Pi process.
+# delegate.sh - run a child Pi process for a class of difficulty.
 #
 # Usage:
-#   delegate.sh <role> <prompt-file> [--dry-run] [--worktree <path>]
+#   delegate.sh --class <class> --tools <verb,verb...> -p <prompt.md>
+#               [--dry-run] [--worktree <path>]
 #
-# The role contract (harness/roles/<role>.md) holds the model, the thinking
-# level and the tools. The tools are canonical verbs, mapped here to the tools
-# of Pi: read, write, edit, glob to find, grep, bash.
+# There are no roles anymore: the parent picks the class of the task and the
+# manifest says which model and thinking level that class routes to. The class
+# is the difficulty: `low` goes to a cheap model, `high` to a strong one.
 #
-# The body of the contract IS the role: what it reads, what it does not do
-# and what it returns. The child only receives a prompt file, so the body is
-# composed in front of the prompt of the parent: the role first, the request
-# after, separated by a blank line.
+# The tools are canonical verbs, given by argument and mapped here to the
+# tools of Pi: read, write, edit, glob to find, grep, bash.
+#
+# The prompt of the child is the prompt of the parent, as it is: nothing is
+# composed in front of it.
 #
 # The child runs in its own worktree, so its changes never touch the tree of
 # the parent. The parent reviews the diff and integrates.
 #
 # With --dry-run the exact command is printed and nothing runs: no worktree is
-# created and no model is called. The composed prompt is printed too, and the
-# temporary file that holds it is removed when the script exits.
+# created and no model is called.
 #
 # Exit codes:
 #   0  ok
@@ -39,105 +40,108 @@ err() {
 
 usage() {
     cat <<'EOF'
-Usage: delegate.sh <role> <prompt-file> [--dry-run] [--worktree <path>]
+Usage: delegate.sh --class <class> --tools <verb,verb...> -p <prompt.md> [--dry-run] [--worktree <path>]
 
-  <role>            role contract in harness/roles/<role>.md
-  <prompt-file>     prompt handed to the child (must exist and be readable)
+  --class CLASS     class of difficulty declared in harness/manifest.toml
+                    (low, code, high)
+  --tools VERBS     canonical verbs, comma separated: read, write, edit,
+                    glob, find, grep, bash
+  -p PROMPT         prompt handed to the child (must exist and be readable)
   --dry-run         print the exact command and run nothing
   --worktree PATH   worktree path (default: a temporary directory)
 EOF
 }
 
-# The value of a key of the frontmatter.
-fm_get() {
-    awk -v key="$2" '
-        NR == 1 && $0 ~ /^---[ \t]*$/ { fm = 1; next }
-        fm && $0 ~ /^---[ \t]*$/ { exit }
-        fm {
-            line = $0
-            sub(/^[ \t]+/, "", line)
-            if (index(line, key ":") == 1) {
-                value = substr(line, length(key) + 2)
-                gsub(/^[ \t]+|[ \t]+$/, "", value)
-                gsub(/^"|"$/, "", value)
-                print value
-                exit
-            }
-        }
-    ' "$1"
-}
-
-# The body of the contract: the file without its frontmatter.
+# The model and the thinking level of a class, as read from the manifest.
 #
-# The frontmatter is the first `---` line and everything up to the second one:
-# it carries the routing of the role (name, model, thinking, tools), not the
-# role itself. The body IS the role, so it is what the child reads.
-contract_body() {
-    awk '
-        NR == 1 && $0 ~ /^---[ \t]*$/ { fm = 1; next }
-        fm && $0 ~ /^---[ \t]*$/ { fm = 0; next }
-        fm { next }
-        { print }
-    ' "$1"
-}
-
-# The tools of the contract, as the comma-separated list of Pi tools.
-#
-# The contract carries Pi tool names (read, write, edit, find, grep, bash):
-# the canonical verbs of the manifest map to them, and `harness/roles/tools.toml`
-# holds that mapping. An unknown name is an error.
-pi_tools() {
-    awk '
-        function trim(value) {
-            gsub(/^[ \t]+|[ \t]+$/, "", value)
+# The manifest declares one [[classes]] block per class, with id, model and
+# thinking_level. The block is read whole and matched by id, so the order of
+# the keys inside the block does not matter.
+class_route() {
+    awk -v want="$1" '
+        function clean(value) {
+            sub(/^[ \t]*/, "", value)
+            sub(/[ \t]*$/, "", value)
+            sub(/^"/, "", value)
+            sub(/"$/, "", value)
             return value
         }
-        NR == 1 && $0 ~ /^---[ \t]*$/ { fm = 1; next }
-        fm && $0 ~ /^---[ \t]*$/ { exit }
-        fm {
-            line = $0
-            sub(/^[ \t]+/, "", line)
-            if (!started && index(line, "tools:") == 1) {
-                started = 1
-                rest = trim(substr(line, length("tools:") + 1))
-                gsub(/^\[|\]$/, "", rest)
-                n = split(rest, parts, ",")
-                for (i = 1; i <= n; i++) {
-                    verb = trim(parts[i])
-                    gsub(/^"|"$/, "", verb)
-                    if (verb != "") verbs[++count] = verb
-                }
-                next
-            }
-            if (started) {
-                if (line ~ /^-[ \t]*/) {
-                    verb = trim(line)
-                    sub(/^-[ \t]*/, "", verb)
-                    gsub(/^"|"$/, "", verb)
-                    verbs[++count] = verb
-                    next
-                }
+        function value_of(line, key, rest) {
+            if (index(line, key) != 1) return ""
+            rest = substr(line, length(key) + 1)
+            if (rest !~ /^[ \t]*=/) return ""
+            rest = substr(rest, index(rest, "=") + 1)
+            return clean(rest)
+        }
+        function flush_block() {
+            if (id == want && model != "") {
+                printf "%s\t%s\n", model, thinking
+                found = 1
                 exit
             }
+            id = ""
+            model = ""
+            thinking = ""
+        }
+        /^\[\[classes\]\]/ {
+            flush_block()
+            inblock = 1
+            next
+        }
+        /^\[/ {
+            flush_block()
+            inblock = 0
+            next
+        }
+        inblock {
+            line = $0
+            sub(/^[ \t]*/, "", line)
+            if (line ~ /^#/) next
+            if (value_of(line, "id") != "") id = value_of(line, "id")
+            else if (value_of(line, "model") != "") model = value_of(line, "model")
+            else if (value_of(line, "thinking_level") != "") thinking = value_of(line, "thinking_level")
+            else if (value_of(line, "thinking") != "") thinking = value_of(line, "thinking")
         }
         END {
-            list = ""
-            for (i = 1; i <= count; i++) {
-                if (verbs[i] == "read") tool = "read"
-                else if (verbs[i] == "write") tool = "write"
-                else if (verbs[i] == "edit") tool = "edit"
-                else if (verbs[i] == "find") tool = "find"
-                else if (verbs[i] == "grep") tool = "grep"
-                else if (verbs[i] == "bash") tool = "bash"
+            if (!found) flush_block()
+        }
+    ' "$2"
+}
+
+# The canonical verbs, mapped to the tools of Pi.
+#
+# The mapping is here: it is six entries and it keeps the tree flat. An
+# unknown verb is an error.
+map_tools() {
+    printf '%s' "$1" | awk '
+        function trim(value) {
+            sub(/^[ \t]*/, "", value)
+            sub(/[ \t]*$/, "", value)
+            return value
+        }
+        {
+            for (i = 1; i <= NF; i++) {
+                verb = trim($i)
+                if (verb == "") continue
+                if (verb == "read") tool = "read"
+                else if (verb == "write") tool = "write"
+                else if (verb == "edit") tool = "edit"
+                else if (verb == "glob" || verb == "find") tool = "find"
+                else if (verb == "grep") tool = "grep"
+                else if (verb == "bash") tool = "bash"
                 else {
-                    printf "unsupported Pi tool: %s\n", verbs[i]
+                    printf "unsupported canonical tool: %s\n", verb
+                    bad = 1
                     exit 1
                 }
                 list = (list == "") ? tool : list "," tool
             }
-            print list
         }
-    ' "$1"
+        END {
+            if (bad) exit 1
+            if (list != "") print list
+        }
+    ' FS=,
 }
 
 # The command, printed with every argument that needs it quoted.
@@ -154,13 +158,50 @@ print_cmd() {
     printf '\n'
 }
 
-role=""
+class=""
+tools_arg=""
 prompt=""
 dry_run=0
 worktree=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --class)
+            if [ "$#" -lt 2 ]; then
+                err "--class needs a class"
+                usage
+                exit "$EXIT_USAGE"
+            fi
+            class="$2"
+            shift
+            ;;
+        --class=*)
+            class="${1#--class=}"
+            ;;
+        --tools)
+            if [ "$#" -lt 2 ]; then
+                err "--tools needs the canonical verbs"
+                usage
+                exit "$EXIT_USAGE"
+            fi
+            tools_arg="$2"
+            shift
+            ;;
+        --tools=*)
+            tools_arg="${1#--tools=}"
+            ;;
+        -p|--prompt)
+            if [ "$#" -lt 2 ]; then
+                err "-p needs a prompt file"
+                usage
+                exit "$EXIT_USAGE"
+            fi
+            prompt="$2"
+            shift
+            ;;
+        -p*|--prompt=*)
+            prompt="${1#*=}"
+            ;;
         --dry-run)
             dry_run=1
             ;;
@@ -180,39 +221,40 @@ while [ $# -gt 0 ]; do
             usage
             exit "$EXIT_OK"
             ;;
-        -*)
-            err "unknown option: $1"
+        *)
+            err "unexpected argument: $1"
             usage
             exit "$EXIT_USAGE"
-            ;;
-        *)
-            if [ -z "$role" ]; then
-                role="$1"
-            elif [ -z "$prompt" ]; then
-                prompt="$1"
-            else
-                err "too many arguments"
-                usage
-                exit "$EXIT_USAGE"
-            fi
             ;;
     esac
     shift
 done
 
-if [ -z "$role" ] || [ -z "$prompt" ]; then
-    err "missing role or prompt file"
+if [ -z "$class" ]; then
+    err "missing --class"
+    usage
+    exit "$EXIT_USAGE"
+fi
+
+if [ -z "$tools_arg" ]; then
+    err "missing --tools"
+    usage
+    exit "$EXIT_USAGE"
+fi
+
+if [ -z "$prompt" ]; then
+    err "missing prompt file"
     usage
     exit "$EXIT_USAGE"
 fi
 
 script_dir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 repo_root="$(CDPATH='' cd -- "${script_dir}/../.." && pwd)"
-contract="${repo_root}/harness/roles/${role}.md"
+manifest="${repo_root}/harness/manifest.toml"
 
-if [ ! -f "$contract" ]; then
-    err "role not found: ${role} (expected ${contract})"
-    exit "$EXIT_USAGE"
+if [ ! -f "$manifest" ]; then
+    err "manifest not found: ${manifest}"
+    exit "$EXIT_PRECONDITION"
 fi
 
 if [ ! -e "$prompt" ] || [ ! -r "$prompt" ]; then
@@ -220,70 +262,60 @@ if [ ! -e "$prompt" ] || [ ! -r "$prompt" ]; then
     exit "$EXIT_USAGE"
 fi
 
-if ! command -v pi >/dev/null 2>&1; then
-    err "pi is not in PATH"
-    exit "$EXIT_PRECONDITION"
-fi
-
-model="$(fm_get "$contract" model)"
-thinking="$(fm_get "$contract" thinking)"
-
-if [ -z "$model" ]; then
-    err "the role contract declares no model: ${contract}"
-    exit "$EXIT_PRECONDITION"
-fi
-
-if ! tools="$(pi_tools "$contract")"; then
-    err "${tools}"
-    exit "$EXIT_PRECONDITION"
+if ! tools="$(map_tools "$tools_arg")"; then
+    err "the canonical tools are not valid"
+    exit "$EXIT_USAGE"
 fi
 
 if [ -z "$tools" ]; then
-    err "the role contract declares no tools: ${contract}"
+    err "the canonical tools are empty"
+    exit "$EXIT_USAGE"
+fi
+
+route="$(class_route "$class" "$manifest")"
+
+if [ -z "$route" ]; then
+    err "class not found in the manifest: ${class} (expected ${manifest})"
+    exit "$EXIT_USAGE"
+fi
+
+model="${route%%	*}"
+thinking="${route#*	}"
+
+if [ -z "$model" ]; then
+    err "the class declares no model: ${class}"
     exit "$EXIT_PRECONDITION"
+fi
+
+if [ "$dry_run" -eq 0 ]; then
+    if ! command -v pi >/dev/null 2>&1; then
+        err "pi is not in PATH"
+        exit "$EXIT_PRECONDITION"
+    fi
 fi
 
 prompt_dir="$(CDPATH='' cd -- "$(dirname -- "$prompt")" && pwd)"
 prompt_abs="${prompt_dir}/$(basename -- "$prompt")"
 
-# The prompt of the child is the body of the contract and then the prompt of
-# the parent, separated by a blank line. The body comes first: the contract
-# defines the role, and the parent does not overwrite it.
-body="$(contract_body "$contract")"
-
-if [ "$dry_run" -eq 1 ]; then
-    # The dry run leaves nothing behind: the composed prompt is a temporary
-    # file that is removed when the script exits.
-    composed_prompt="$(mktemp "${TMPDIR:-/tmp}/prim-delegate-prompt-XXXXXX")"
-    trap 'rm -f -- "$composed_prompt"' EXIT INT TERM
-else
+if [ "$dry_run" -eq 0 ]; then
     if [ -z "$worktree" ]; then
         tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/prim-delegate-XXXXXX")"
         worktree="${tmp_root}/worktree"
     else
         tmp_root="$(dirname -- "$worktree")"
     fi
-    composed_prompt="${tmp_root}/prompt-${role}.md"
-fi
-
-if ! {
-    printf '%s\n\n' "$body"
-    cat -- "$prompt_abs"
-} >"$composed_prompt"; then
-    err "could not write the composed prompt: ${composed_prompt}"
-    exit "$EXIT_PRECONDITION"
 fi
 
 set -- --model "$model"
 if [ -n "$thinking" ]; then
     set -- "$@" --thinking "$thinking"
 fi
-set -- "$@" --tools "$tools" -p "@${composed_prompt}"
+set -- "$@" --tools "$tools" -p "@${prompt_abs}"
 
 if [ "$dry_run" -eq 1 ]; then
     print_cmd pi "$@"
-    printf 'composed prompt: %s\n' "$composed_prompt"
-    cat -- "$composed_prompt"
+    printf 'prompt: %s\n' "$prompt_abs"
+    cat -- "$prompt_abs"
     exit "$EXIT_OK"
 fi
 
@@ -292,13 +324,13 @@ if ! git -C "$repo_root" worktree add --detach "$worktree" HEAD >/dev/null; then
     exit "$EXIT_PRECONDITION"
 fi
 
-output="${tmp_root}/pi-${role}.out"
+output="${tmp_root}/pi-${class}.out"
 
 status=0
 (cd "$worktree" && pi "$@") >"$output" 2>&1 || status=$?
 
 printf 'output: %s\n' "$output"
 printf 'worktree: %s\n' "$worktree"
-printf 'prompt: %s\n' "$composed_prompt"
+printf 'prompt: %s\n' "$prompt_abs"
 
 exit "$status"

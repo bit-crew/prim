@@ -145,8 +145,6 @@ script_dir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 repo_root="$(CDPATH='' cd -- "${script_dir}/../.." && pwd)"
 freeze_script="${repo_root}/harness/scripts/freeze-diff.sh"
 delegate_script="${repo_root}/harness/scripts/delegate.sh"
-contract_a="${repo_root}/harness/roles/judge-a.md"
-contract_b="${repo_root}/harness/roles/judge-b.md"
 
 if [ ! -f "$freeze_script" ]; then
     err "freeze script not found: ${freeze_script}"
@@ -235,9 +233,9 @@ if [ "$dry_run" -eq 1 ]; then
     printf 'judgment: prompt %s\n' "$prompt_file"
     for role in judge-a judge-b; do
         printf 'judgment: %s\n' "$role"
-        printf '  %s %s %s\n' "$delegate_script" "$role" "$prompt_file"
+        printf '  %s --class <class> --tools ... -p %s\n' "$delegate_script" "$prompt_file"
         cmd=""
-        if cmd="$("$delegate_script" "$role" "$prompt_file" --dry-run 2>&1)"; then
+        if cmd="$("$delegate_script" --class high --tools read,glob,grep,bash -p "$prompt_file" --dry-run 2>&1)"; then
             printf '%s\n' "$cmd"
         else
             err "could not render the command of ${role}: ${cmd}"
@@ -249,10 +247,10 @@ if [ "$dry_run" -eq 1 ]; then
 fi
 
 # 3. Both judges, in parallel, over the same frozen file.
-"$delegate_script" judge-a "$prompt_file" \
+  "$delegate_script" --class high --tools read,glob,grep,bash -p "$prompt_file" \
     >"${out_dir}/judge-a.delegate.out" 2>"${out_dir}/judge-a.delegate.err" &
 pid_a=$!
-"$delegate_script" judge-b "$prompt_file" \
+  "$delegate_script" --class code --tools read,glob,grep,bash -p "$prompt_file" \
     >"${out_dir}/judge-b.delegate.out" 2>"${out_dir}/judge-b.delegate.err" &
 pid_b=$!
 
