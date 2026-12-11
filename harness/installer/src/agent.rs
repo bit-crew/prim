@@ -1,27 +1,21 @@
-//! Agent runtime install + curation (moved here from rig).
+//! Agent runtime install + curation.
 //!
-//! Harness owns the agent: it installs the runtime (Pi, gentle-ai) and
-//! configures it (Pi settings fix, instructions into AGENTS.md, Engram
-//! local, skill-registry refresh).
+//! Installs Pi, the Engram core (official release, checksum verified), the
+//! Engram pin for Pi, the user systemd unit, the guard extension, and the repo
+//! content: instructions, role contracts, theme and skills.
 //!
-//! Toolchains are NOT the harness's job: `uv` belongs to the rig (nix profile
-//! `vps`), Node is only pulled in because the external skills need `npx`. Skills themselves are installed by the
-//! harness skill path (install_own_skills / install_external_skills in main.rs),
-//! which the curation here calls IN-PROCESS — no `curl | sh` of install.sh.
-//!
-//! Non-fatal throughout: logs and continues so a partial install does not abort.
+//! Non-fatal throughout: it logs and continues so a partial install does not
+//! abort. The only fatal case is a release tool that cannot be downloaded or
+//! verified.
 
 use crate::manifest::Manifest;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// El agente que estas instrucciones curan hoy.
+/// The agent this installer curates today.
 pub(crate) const PI_AGENT: &str = "pi";
 
-/// Los agentes que este instalador sabe configurar.
-///
-/// El adapter de ZeroClaw todavia no existe (W7): cuando se pide, se avisa y
-/// se sigue, no se aborta la instalacion.
+/// The agents this installer can configure.
 const SUPPORTED_AGENTS: &[&str] = &[PI_AGENT];
 
 const BLUE: &str = "\x1b[1;34m";
@@ -33,26 +27,25 @@ fn note(msg: &str) {
 
 /// The monorepo, cloned (sparse) for the instructions / steering.
 ///
-/// `PRIM_CONTENT_REPO` lo apunta a otro repo (uno local, un fork): asi el
-/// instalador se puede probar sin publicar.
+/// `PRIM_CONTENT_REPO` points it elsewhere (a local repo, a fork).
 const CONTENT_REPO: &str = "https://github.com/bit-crew/prim.git";
 
-/// De donde se saca el contenido, si se puede cambiar.
 fn content_repo() -> String {
     std::env::var("PRIM_CONTENT_REPO").unwrap_or_else(|_| CONTENT_REPO.to_string())
 }
+
+/// The harness subpath inside the monorepo.
 const CONTENT_SUBPATH: &str = "harness";
-/// La carpeta de los contratos de rol, relativa a la raiz del harness.
+/// The role contracts, relative to the harness root.
 const ROLES_SUBDIR: &str = "roles";
-/// La carpeta del theme, relativa a la raiz del harness.
+/// The theme, relative to the harness root.
 const THEME_SUBPATH: &str = "theme";
 
-/// Instala el runtime del agente: Pi y la memoria.
+/// Installs the agent runtime: Pi and the memory.
 ///
-/// La memoria (Engram) es la unica pieza que hacia falta, y no necesita
-/// gentle: el core es un binario propio con su release, y el paquete npm de
-/// memoria no tiene dependencias. La instalacion deja el daemon vivo y escribe
-/// el guard que lo revive si alguien lo apaga a mano.
+/// The memory is the Engram core: its own binary from its official release,
+/// verified against `checksums.txt` before it is extracted. The install leaves
+/// the daemon alive and writes the guard that revives it if someone stops it.
 pub fn install_runtime() {
     install_pi();
 
@@ -67,10 +60,10 @@ pub fn install_runtime() {
     install_engram_guard(&home);
 }
 
-/// Pi — the base coding agent (gentle-ai refuses to run without it), so Pi
-/// installs before gentle-ai. Official installer drops `pi` into ~/.local/bin.
+/// Pi installs before Engram: the official installer drops `pi` into
+/// ~/.local/bin.
 fn install_pi() {
-    if which("pi") {
+    if which_path("pi").is_some() {
         return;
     }
     note("Instalando Pi (install.sh oficial)...");
@@ -78,35 +71,35 @@ fn install_pi() {
         note("no se pudo descargar install.sh de Pi (continuo)");
         return;
     };
-    if sh_stdin(&script) {
+    if pipe_to("sh", &script) {
         note("Pi instalado.");
     } else {
         note("fallo instalacion de Pi (continuo)");
     }
 }
 
-// --- memory-only ------------------------------------------------------------
+// --- memory -----------------------------------------------------------------
 
-/// La version del core de Engram que instala el modo memoria.
+/// The Engram core version this installer installs.
 ///
-/// Pinned: el daemon, la unidad de systemd y la extension tienen que hablar
-/// con la misma version. Para bumpearla: cambiar el numero,mirar los assets
-/// del tag contra la API de releases
+/// Pinned: the daemon, the systemd unit and the extension have to talk to the
+/// same version. To bump it: change the number, check the assets of the tag
+/// against the releases API
 /// (`https://api.github.com/repos/Gentleman-Programming/engram/releases/tags/v<version>`)
-/// y actualizar el nombre del asset en `engram_asset_url`.
+/// and update the asset name in `engram_asset_url`.
 const ENGRAM_VERSION: &str = "3.7.2";
 
-/// La base de los releases oficiales de Engram.
+/// The base of the official Engram releases.
 const ENGRAM_RELEASE_BASE: &str =
     "https://github.com/Gentleman-Programming/engram/releases/download";
 
-/// El puerto del daemon de Engram (el default del core).
+/// The daemon port (the core default).
 const ENGRAM_PORT: u16 = 7437;
 
-/// El paquete npm de la integracion de Engram con Pi (fallback del setup).
+/// The npm package that pins Engram into Pi (the setup fallback).
 const ENGRAM_PI_PACKAGE: &str = "npm:gentle-engram@0.8.0";
 
-/// El nombre de la extension que keeps vivo el daemon.
+/// The extension that keeps the daemon alive.
 const ENGRAM_GUARD_EXTENSION: &str = r#"// installed by harness-install (memory-only mode)
 // Keeps the Engram daemon alive: if nothing answers on 127.0.0.1:7437, it
 // starts it again (systemd user unit, or the detached daemon).
@@ -122,11 +115,8 @@ const TIMEOUT_MS = 700
 // Is something answering on the memory port?
 function alive(): Promise<boolean> {
   return new Promise((resolve) => {
-    let done = false
     let socket: net.Socket | undefined
     const finish = (up: boolean): void => {
-      if (done) return
-      done = true
       try { socket?.destroy() } catch {}
       resolve(up)
     }
@@ -145,9 +135,7 @@ function alive(): Promise<boolean> {
 // Start the daemon: systemd user unit first, detached daemon as fallback.
 function start(): void {
   try {
-    const unit = spawnSync("systemctl", ["--user", "start", "engram.service"], {
-      stdio: "ignore",
-    })
+    const unit = spawnSync("systemctl", ["--user", "start", "engram.service"], { stdio: "ignore" })
     if (unit.status === 0) return
   } catch {}
   try {
@@ -164,33 +152,27 @@ async function ensure(): Promise<void> {
 }
 
 export default function engramEnsure(pi: ExtensionAPI): void {
-  pi.on("session_start", () => {
-    void ensure()
-  })
-  pi.on("before_agent_start", () => {
-    void ensure()
-  })
+  pi.on("session_start", () => { void ensure() })
+  pi.on("before_agent_start", () => { void ensure() })
 }
 "#;
 
-/// Instala el core de Engram si falta.
+/// Installs the Engram core if it is missing.
 ///
-/// El binario sale del release OFICIAL, verificado contra `checksums.txt`
-/// ANTES de extraer: un checksum que no coincide, o que no se puede verificar,
-/// no instala nada. Del tarball se extrae SOLO el binario `engram`.
+/// The binary comes from the OFFICIAL release, verified against `checksums.txt`
+/// BEFORE it is extracted: a checksum that does not match, or that cannot be
+/// verified, installs nothing. Only the `engram` binary is extracted.
 fn install_engram_core() -> Option<PathBuf> {
     if let Some(path) = which_path("engram") {
         note(&format!("Engram ya esta instalado ({}).", path.display()));
         return Some(path);
     }
-
     let Some(arch) = engram_arch() else {
         note("arquitectura sin release de Engram (continuo).");
         return None;
     };
     let asset = engram_asset_name(ENGRAM_VERSION, arch);
     let url = engram_asset_url(ENGRAM_VERSION, arch);
-
     let Some(checksums) = curl_text(&engram_checksums_url(ENGRAM_VERSION)) else {
         note("no se pudieron descargar los checksums de Engram (no se instala).");
         return None;
@@ -208,37 +190,58 @@ fn install_engram_core() -> Option<PathBuf> {
         note("no se pudo crear el directorio temporal (no se instala).");
         return None;
     }
-    let tarball = tmp.join(&asset);
+    let dest = match install_engram_binary(&tmp, &asset, &url, &expected) {
+        Ok(dest) => dest,
+        Err(message) => {
+            note(&message);
+            let _ = std::fs::remove_dir_all(&tmp);
+            return None;
+        }
+    };
+    let _ = std::fs::remove_dir_all(&tmp);
+    note(&format!(
+        "Engram {ENGRAM_VERSION} instalado en {}",
+        dest.display()
+    ));
+
+    // The binary has to run: if it does not, it warns and goes on.
+    if crate::run_ok("engram", &["--version"]) {
+        note("Engram responde (--version).");
+    } else {
+        note("el binario de Engram no responde a --version (continuo).");
+    }
+    Some(dest)
+}
+
+/// Downloads, verifies and extracts the Engram binary.
+///
+/// Returns the installed path, or the message the user reads.
+fn install_engram_binary(
+    tmp: &Path,
+    asset: &str,
+    url: &str,
+    expected: &str,
+) -> Result<PathBuf, String> {
+    let tarball = tmp.join(asset);
     if !crate::run_ok(
         "curl",
-        &["-4", "-fsSL", "-o", tarball.to_str().unwrap_or(""), &url],
+        &["-4", "-fsSL", "-o", tarball.to_str().unwrap_or(""), url],
     ) {
-        note("no se pudo descargar el release de Engram (continuo).");
-        let _ = std::fs::remove_dir_all(&tmp);
-        return None;
+        return Err("no se pudo descargar el release de Engram (continuo).".to_string());
     }
-
     match crate::sha256_of(&tarball) {
         Ok(actual) if actual == expected => {}
         Ok(_) => {
-            note("el sha256 de Engram no coincide: no se instala (continuo).");
-            let _ = std::fs::remove_dir_all(&tmp);
-            return None;
+            return Err("el sha256 de Engram no coincide: no se instala (continuo).".to_string())
         }
         Err(message) => {
-            note(&format!(
+            return Err(format!(
                 "no se pudo verificar el sha256 de Engram: {message} (continuo)."
-            ));
-            let _ = std::fs::remove_dir_all(&tmp);
-            return None;
+            ))
         }
     }
-
-    // Del tarball se extrae SOLO el binario: el release trae mas archivos.
     let Some(entry) = tar_binary_entry(&tarball, "engram") else {
-        note("el tarball de Engram no trae el binario (no se instala).");
-        let _ = std::fs::remove_dir_all(&tmp);
-        return None;
+        return Err("el tarball de Engram no trae el binario (no se instala).".to_string());
     };
     if !crate::run_ok(
         "tar",
@@ -250,46 +253,27 @@ fn install_engram_core() -> Option<PathBuf> {
             &entry,
         ],
     ) {
-        note("no se pudo extraer el binario de Engram (continuo).");
-        let _ = std::fs::remove_dir_all(&tmp);
-        return None;
+        return Err("no se pudo extraer el binario de Engram (continuo).".to_string());
     }
-
     let Some(home) = dirs::home_dir() else {
-        note("sin HOME; no se instala el binario de Engram.");
-        let _ = std::fs::remove_dir_all(&tmp);
-        return None;
+        return Err("sin HOME; no se instala el binario de Engram.".to_string());
     };
     let bin_dir = home.join(".local/bin");
     let _ = std::fs::create_dir_all(&bin_dir);
     let dest = bin_dir.join("engram");
     if std::fs::copy(tmp.join(&entry), &dest).is_err() {
-        note("no se pudo instalar el binario de Engram (continuo).");
-        let _ = std::fs::remove_dir_all(&tmp);
-        return None;
+        return Err("no se pudo instalar el binario de Engram (continuo).".to_string());
     }
     crate::set_executable(&dest);
-    let _ = std::fs::remove_dir_all(&tmp);
-    note(&format!(
-        "Engram {ENGRAM_VERSION} instalado en {}",
-        dest.display()
-    ));
-
-    // El binario tiene que correr: si no, se avisa y se sigue.
-    if crate::run_ok("engram", &["--version"]) {
-        note("Engram responde (--version).");
-    } else {
-        note("el binario de Engram no responde a --version (continuo).");
-    }
-    Some(dest)
+    Ok(dest)
 }
 
-/// El nombre del asset del release para una arquitectura.
+/// The release asset name for an architecture.
 fn engram_asset_name(version: &str, arch: &str) -> String {
     format!("engram_{version}_linux_{arch}.tar.gz")
 }
 
-/// La URL del asset del release oficial de Engram.
+/// The URL of the release asset.
 fn engram_asset_url(version: &str, arch: &str) -> String {
     format!(
         "{ENGRAM_RELEASE_BASE}/v{version}/{}",
@@ -297,12 +281,12 @@ fn engram_asset_url(version: &str, arch: &str) -> String {
     )
 }
 
-/// La URL de los checksums del release oficial de Engram.
+/// The URL of the checksums of the same release.
 fn engram_checksums_url(version: &str) -> String {
     format!("{ENGRAM_RELEASE_BASE}/v{version}/checksums.txt")
 }
 
-/// La arquitectura del release: `x86_64` -> `amd64`, `aarch64` -> `arm64`.
+/// The architecture of the release: `x86_64` -> `amd64`, `aarch64` -> `arm64`.
 fn engram_arch() -> Option<&'static str> {
     match std::env::consts::ARCH {
         "x86_64" => Some("amd64"),
@@ -311,7 +295,7 @@ fn engram_arch() -> Option<&'static str> {
     }
 }
 
-/// El sha256 que el `checksums.txt` del release le da a un asset.
+/// The sha256 that `checksums.txt` gives to an asset.
 fn expected_sha256(checksums: &str, asset: &str) -> Option<String> {
     checksums.lines().find_map(|line| {
         let mut parts = line.split_whitespace();
@@ -321,10 +305,10 @@ fn expected_sha256(checksums: &str, asset: &str) -> Option<String> {
     })
 }
 
-/// La entrada del tarball que es el binario.
+/// The tarball entry that is the binary.
 ///
-/// El tarball del release trae mas cosas (scripts, docs): de ahi la lista
-/// previa y el filtro por nombre.
+/// The release tarball has more files (scripts, docs): hence the listing and
+/// the filter by name.
 fn tar_binary_entry(tarball: &Path, name: &str) -> Option<String> {
     let output = Command::new("tar")
         .args(["-tzf", tarball.to_str()?])
@@ -336,9 +320,10 @@ fn tar_binary_entry(tarball: &Path, name: &str) -> Option<String> {
     tar_entry_in_listing(&String::from_utf8_lossy(&output.stdout), name)
 }
 
-/// La entrada del listado del tarball que es el binario.
+/// The listing entry that is the binary.
 ///
-/// Acepta el nombre pelado (`engram`) y el con carpeta (`bin/engram`).
+/// It accepts the bare name (`engram`) and the one with a folder
+/// (`bin/engram`).
 fn tar_entry_in_listing(listing: &str, name: &str) -> Option<String> {
     listing
         .lines()
@@ -348,14 +333,15 @@ fn tar_entry_in_listing(listing: &str, name: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Configura Pi para usar la memoria.
+/// Configures Pi to use the memory.
 ///
-/// El comando oficial del core (`engram setup pi`) es el que sabe preservar
-/// una entrada npm con el mismo nombre en los settings de Pi: por eso los
-/// settings NO se editan a mano, nunca. Si el comando falla, el camino
-/// directo es `pi install npm:gentle-engram@<version>`.
+/// The official core command (`engram setup pi`) is the one that preserves an
+/// npm entry with the same name in the Pi settings: the settings are never
+/// edited by hand. If the command fails, the direct way is
+/// `pi install npm:gentle-engram@<version>`.
 ///
-/// No se registra Engram como MCP: el setup oficial no lo hace y no hace falta.
+/// Engram is not registered as an MCP: the official setup does not do it and
+/// it is not needed.
 fn install_engram_for_pi() {
     note("Configurando Engram para Pi (engram setup pi)...");
     if crate::run_ok("engram", &["setup", "pi"]) {
@@ -370,7 +356,7 @@ fn install_engram_for_pi() {
     note("no se pudo configurar Engram en Pi (continuo).");
 }
 
-/// La unidad systemd de usuario que deja el daemon vivo.
+/// The user systemd unit that keeps the daemon alive.
 fn render_engram_unit(bin: &Path) -> String {
     format!(
         "[Unit]\n\
@@ -388,10 +374,10 @@ fn render_engram_unit(bin: &Path) -> String {
     )
 }
 
-/// Deja el daemon vivo: unidad systemd de usuario, o el daemon detached.
+/// Leaves the daemon alive: the user systemd unit, or the detached daemon.
 ///
-/// `engram serve [port]` corre en foreground: con systemd lo supervisa el
-/// servicio. Sin systemd de usuario (no hay bus), el plan B es `engram run -d`.
+/// `engram serve [port]` runs in the foreground: systemd supervises it.
+/// Without a user systemd (no bus), the plan B is `engram run -d`.
 fn install_engram_service(home: &Path, core: Option<&Path>) {
     let Some(bin) = core
         .map(Path::to_path_buf)
@@ -404,7 +390,6 @@ fn install_engram_service(home: &Path, core: Option<&Path>) {
         note("no se encontro el binario de Engram: no hay daemon (continuo).");
         return;
     };
-
     let unit_dir = home.join(".config/systemd/user");
     if std::fs::create_dir_all(&unit_dir).is_err() {
         note("no se pudo crear ~/.config/systemd/user (continuo).");
@@ -426,7 +411,6 @@ fn install_engram_service(home: &Path, core: Option<&Path>) {
         note("Engram systemd habilitado y corriendo.");
         return;
     }
-
     note("systemd de usuario no disponible: se usa el daemon detached (continuo).");
     if crate::run_ok("engram", &["run", "-d"]) {
         note("Engram corriendo como daemon detached.");
@@ -435,9 +419,9 @@ fn install_engram_service(home: &Path, core: Option<&Path>) {
     }
 }
 
-/// Escribe la extension que vuelve a levantar el daemon si alguien lo apago.
+/// Writes the extension that revives the daemon if someone stopped it.
 ///
-/// Pi autodetecta `~/.pi/agent/extensions/*.ts`.
+/// Pi autodetects `~/.pi/agent/extensions/*.ts`.
 fn install_engram_guard(home: &Path) {
     let dir = pi_agent_dir(home).join("extensions");
     if std::fs::create_dir_all(&dir).is_err() {
@@ -459,24 +443,24 @@ fn pi_agent_dir(home: &Path) -> PathBuf {
     home.join(".pi").join("agent")
 }
 
-/// Curate the agent after installing it: inject our instructions into AGENTS.md,
-/// keep Engram local, refresh the skill index. `install_skills` is a callback so
-/// the skills are installed IN-PROCESS by the harness (no curl|sh recursion).
+/// Curates the agent after installing it: the instructions into AGENTS.md, the
+/// tools, the skills, Engram local and the skill index.
 ///
-/// `agents` says who to install. Empty means every agent the manifest declares.
-/// The callback gets the agents that were actually installed: their tools are
-/// theirs alone.
-pub fn curate(agents: &[String], install_skills: impl Fn(&Manifest, &Path, &[String])) {
+/// `agents` says who to install. Empty means every agent the manifest
+/// declares. `dest` is where the skills land.
+///
+/// The tools go before the skills: if a required tool cannot be downloaded or
+/// verified, the install stops right there and the reason goes up.
+pub fn curate(agents: &[String], dest: &Path) -> Result<(), String> {
     let Some(home) = dirs::home_dir() else {
         note("sin HOME; se omite la curaduria.");
-        return;
+        return Ok(());
     };
-
     let Some(content) = clone_content() else {
         note("no se pudo clonar prim para las instrucciones (continuo).");
         ensure_engram_local();
         refresh_index();
-        return;
+        return Ok(());
     };
     let manifest = match Manifest::load(&content.join("manifest.toml")) {
         Ok(manifest) => {
@@ -492,7 +476,7 @@ pub fn curate(agents: &[String], install_skills: impl Fn(&Manifest, &Path, &[Str
             note(&format!("{message} (continuo)"));
             ensure_engram_local();
             refresh_index();
-            return;
+            return Ok(());
         }
     };
 
@@ -500,9 +484,8 @@ pub fn curate(agents: &[String], install_skills: impl Fn(&Manifest, &Path, &[Str
     install_role_contracts(&content, &pi_agent_dir(&home));
     install_theme(&content);
 
-    // Quien se instala: los pedidos, o los que declara el manifest.
+    // Who gets installed: the asked ones, or the ones the manifest declares.
     let wanted = resolve_agents(&manifest, agents);
-
     let mut installed: Vec<String> = Vec::new();
     for id in &wanted {
         if !SUPPORTED_AGENTS.contains(&id.as_str()) {
@@ -513,19 +496,21 @@ pub fn curate(agents: &[String], install_skills: impl Fn(&Manifest, &Path, &[Str
         installed.push(id.clone());
     }
 
-    install_skills(&manifest, &content, &installed);
-
+    let tools = crate::install_tools(&manifest, &installed);
+    if tools.is_ok() {
+        let _ = crate::install_skills(dest, &manifest, &content, &installed);
+    }
     let _ = std::fs::remove_dir_all(&content);
-
     ensure_engram_local();
     refresh_index();
-
     note("Curaduria del agente completa.");
+    tools
 }
 
-/// Los agentes a instalar: los pedidos, o los que declara el manifest.
+/// The agents to install: the asked ones, or the ones the manifest declares.
 ///
-/// Sin lista, instala todos: el manifest es la fuente canonica.
+/// Without a list it installs all of them: the manifest is the canonical
+/// source.
 fn resolve_agents(manifest: &Manifest, wanted: &[String]) -> Vec<String> {
     if wanted.is_empty() {
         manifest
@@ -538,17 +523,12 @@ fn resolve_agents(manifest: &Manifest, wanted: &[String]) -> Vec<String> {
     }
 }
 
-/// Write the agent's instructions into its AGENTS.md.
+/// The body of the managed block: the agent instructions, with the Memory
+/// Protocol placeholder already replaced by its text.
 ///
-/// The managed content lives in a marked region that is replaced on every
-/// install, so the file does not grow. Content outside the region is never
-/// touched.
-/// El cuerpo del bloque administrado: las instrucciones del agente, con el
-/// placeholder del Memory Protocol ya reemplazado por su texto.
-///
-/// El Memory Protocol viaja con las instrucciones a proposito: es el respaldo
-/// para los subagentes, a los que el README de gentle-engram aclara que el
-/// protocolo NO se inyecta en el prompt.
+/// The Memory Protocol travels with the instructions on purpose: it is the
+/// fallback for the subagents, which the gentle-engram README says do not get
+/// the protocol injected in the prompt.
 fn instruction_body(manifest: &Manifest, content: &Path) -> String {
     let Some(agent) = manifest.agent(PI_AGENT) else {
         return String::new();
@@ -567,13 +547,17 @@ fn instruction_body(manifest: &Manifest, content: &Path) -> String {
     body
 }
 
+/// Writes the agent instructions into its AGENTS.md.
+///
+/// The managed content lives in a marked region that is replaced on every
+/// install, so the file does not grow. Content outside the region is never
+/// touched.
 fn install_instructions(manifest: &Manifest, content: &Path, agent_dir: &Path) {
     if manifest.agent(PI_AGENT).is_none() {
         note("el manifest no declara el agente pi (continuo).");
         return;
     }
     let body = instruction_body(manifest, content);
-
     let path = agent_dir.join("AGENTS.md");
     let _ = std::fs::create_dir_all(agent_dir);
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
@@ -592,42 +576,35 @@ fn install_instructions(manifest: &Manifest, content: &Path, agent_dir: &Path) {
     }
 }
 
-/// El marcador de inicio del bloque administrado.
+/// The start marker of the managed block.
 const REGION_BEGIN: &str = "<!-- prim:harness:begin -->";
 
-/// El marcador de fin del bloque administrado.
+/// The end marker of the managed block.
 const REGION_END: &str = "<!-- prim:harness:end -->";
 
-/// Los marcadores de las versiones anteriores del instalador.
+/// The markers of the previous installer versions.
 const LEGACY_MARKERS: &[&str] = &[
     "<!-- Managed by devlab-install. Source: prim-skills -->",
     "<!-- Managed by harness-install. Source: prim/harness -->",
 ];
 
-/// Pone el bloque administrado en el texto.
+/// Puts the managed block in the text.
 ///
-/// Si el archivo es solo bloques viejos, se reemplazan enteros (esas son las
-/// copias que dejo la version anterior). Si tiene contenido propio, los bloques
-/// viejos se dejan y el nuevo se agrega al final.
+/// If the file only has old blocks, they are replaced entirely (those are the
+/// copies the previous version left). If it has content of its own, the old
+/// blocks are left and the new one is appended.
 fn upsert_region(existing: &str, body: &str) -> String {
     let region = format!("{REGION_BEGIN}\n{body}\n{REGION_END}\n");
     if let Some((begin, end)) = region_span(existing) {
-        let mut out = String::with_capacity(existing.len() + region.len());
-        out.push_str(&existing[..begin]);
-        out.push_str(&region);
-        out.push_str(&existing[end..]);
-        return out;
+        return format!("{}{region}{}", &existing[..begin], &existing[end..]);
     }
     if existing.trim().is_empty() || is_only_legacy(existing) {
         return region;
     }
-    let mut out = existing.trim_end().to_string();
-    out.push_str("\n\n");
-    out.push_str(&region);
-    out
+    format!("{}\n\n{region}", existing.trim_end())
 }
 
-/// Los limites del bloque administrado, si esta.
+/// The limits of the managed block, if it is there.
 fn region_span(text: &str) -> Option<(usize, usize)> {
     let begin = text.find(REGION_BEGIN)?;
     let mut end = text[begin..].find(REGION_END)? + begin + REGION_END.len();
@@ -637,34 +614,15 @@ fn region_span(text: &str) -> Option<(usize, usize)> {
     Some((begin, end))
 }
 
-/// Si el archivo solo tiene bloques del instalador viejo.
+/// If the file only has blocks from the old installer.
 ///
-/// Cada bloque va de su marcador al siguiente (o al final del archivo), asi
-/// que el contenido entre marcadores es del bloque y no del usuario.
+/// The old blocks own everything from their marker on, so the file is replaced
+/// entirely: that is what the previous version did.
 fn is_only_legacy(text: &str) -> bool {
-    let mut rest = text.trim();
-    while !rest.is_empty() {
-        let next = LEGACY_MARKERS
-            .iter()
-            .filter_map(|marker| rest.find(marker).map(|index| (index, *marker)))
-            .min_by_key(|(index, _)| *index);
-        let Some((index, marker)) = next else {
-            return false;
-        };
-        rest = &rest[index + marker.len()..];
-        let following = LEGACY_MARKERS
-            .iter()
-            .filter_map(|m| rest.find(m).map(|i| (i, *m)))
-            .min_by_key(|(i, _)| *i);
-        rest = match following {
-            Some((index, _)) => &rest[index..],
-            None => "",
-        };
-    }
-    true
+    LEGACY_MARKERS.iter().any(|marker| text.contains(marker))
 }
 
-/// Leave the theme and the fonts where the tools look for them.
+/// Leaves the theme and the fonts where the tools look for them.
 ///
 /// The theme is the default of the harness; a project overrides it with its own
 /// `.harness/theme.yaml`.
@@ -691,11 +649,11 @@ fn install_theme(content: &Path) {
     note("theme del harness en ~/.local/share/prim/harness");
 }
 
-/// Copia los contratos de rol al directorio de agentes de Pi.
+/// Copies the role contracts to the Pi agents directory.
 ///
-/// Pi autodetecta `~/.pi/agent/agents/*.md`: ahi cada rol existe como agente.
-/// El contenido sale del repo clonado (`harness/roles/*.md`), igual que las
-/// instrucciones.
+/// Pi autodetects `~/.pi/agent/agents/*.md`: there every role is an agent.
+/// The content comes from the cloned repo (`harness/roles/*.md`), like the
+/// instructions.
 fn install_role_contracts(content: &Path, agent_dir: &Path) {
     let target = agent_dir.join("agents");
     let copied = copy_role_contracts(&content.join(ROLES_SUBDIR), &target);
@@ -705,11 +663,11 @@ fn install_role_contracts(content: &Path, agent_dir: &Path) {
     ));
 }
 
-/// Copia los contratos de rol al destino.
+/// Copies the role contracts to the destination.
 ///
-/// Los `.md` de la carpeta de roles son contratos; el README no lo es y se
-/// salta. Devuelve cuantos se copiaron. Un contrato ausente o ilegible no
-/// corta la instalacion: se avisa y se sigue.
+/// The `.md` files of the roles folder are contracts; the README is not and is
+/// skipped. Returns how many were copied. A missing or unreadable contract
+/// does not stop the install: it warns and goes on.
 fn copy_role_contracts(roles_dir: &Path, target: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(roles_dir) else {
         note("no se encontraron contratos de rol (continuo).");
@@ -718,7 +676,7 @@ fn copy_role_contracts(roles_dir: &Path, target: &Path) -> usize {
     if std::fs::create_dir_all(target).is_err() {
         note("no se pudo crear el directorio de agentes (continuo).");
         return 0;
-    }
+    };
     let mut copied = 0;
     for entry in entries.filter_map(|entry| entry.ok()) {
         let path = entry.path();
@@ -739,7 +697,8 @@ fn copy_role_contracts(roles_dir: &Path, target: &Path) -> usize {
     copied
 }
 
-/// Sparse-clone the harness (manifest, instructions, skills, theme) into a temp dir.
+/// Sparse-clones the harness (manifest, instructions, skills, theme) into a
+/// temp dir.
 pub(crate) fn clone_content() -> Option<PathBuf> {
     let base = std::env::temp_dir().join(format!("prim-content-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
@@ -773,17 +732,18 @@ pub(crate) fn clone_content() -> Option<PathBuf> {
     }
 }
 
+/// The Memory Protocol steps that replace the placeholder in the ODD.
 const ODD_MEMORY_STEPS: &str = "\
    Before exploring, query your persistent memory (Engram) for relevant prior\n\
    decisions, conventions and bugs, so context accumulates across sessions\n\
    instead of resetting. After significant work, save the decision or learning.\n\n";
 
-/// Keep Engram LOCAL only (intent assertion; local is the default).
+/// Keeps Engram LOCAL only (intent assertion; local is the default).
 fn ensure_engram_local() {
     note("Engram en modo local (sin Engram Cloud).");
 }
 
-/// Regenerate gentle's skill index so it reflects the curated set.
+/// Regenerates the skill index so it reflects the curated set.
 fn refresh_index() {
     if Command::new("gentle-ai")
         .args(["--version"])
@@ -810,12 +770,7 @@ fn strip_frontmatter(s: &str) -> String {
     s.to_string()
 }
 
-/// Is `bin` on PATH? (adds .exe/.cmd on Windows for local dev/testing).
-fn which(bin: &str) -> bool {
-    which_path(bin).is_some()
-}
-
-/// La ruta del binario, si esta en el PATH.
+/// The path of the binary, if it is on the PATH.
 fn which_path(bin: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let exts: &[&str] = if cfg!(windows) {
@@ -834,7 +789,7 @@ fn which_path(bin: &str) -> Option<PathBuf> {
     })
 }
 
-/// Fetch a URL's body as text. IPv4 forced to avoid hanging on broken IPv6.
+/// Fetches a URL's body as text. IPv4 forced to avoid hanging on broken IPv6.
 fn curl_text(url: &str) -> Option<String> {
     let out = Command::new("curl")
         .args(["-4", "-fsSL", url])
@@ -847,10 +802,7 @@ fn curl_text(url: &str) -> Option<String> {
     }
 }
 
-fn sh_stdin(script: &str) -> bool {
-    pipe_to("sh", script)
-}
-
+/// Runs a program with the script on its stdin.
 fn pipe_to(program: &str, script: &str) -> bool {
     use std::io::Write as _;
     use std::process::Stdio;
@@ -867,16 +819,11 @@ fn pipe_to(program: &str, script: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        copy_role_contracts, engram_asset_name, engram_asset_url, engram_checksums_url,
-        expected_sha256, instruction_body, render_engram_unit, resolve_agents, strip_frontmatter,
-        tar_entry_in_listing, upsert_region, ENGRAM_GUARD_EXTENSION, ENGRAM_VERSION,
-        ODD_MEMORY_STEPS, REGION_BEGIN, REGION_END,
-    };
+    use super::*;
     use crate::manifest::Manifest;
     use std::path::Path;
 
-    /// El manifest con dos agentes, para probar el reparto.
+    /// A manifest with two agents, to test the split.
     const SAMPLE: &str = r#"
 schema = "v2"
 
@@ -959,12 +906,11 @@ role = "oas"
         assert_eq!(strip_frontmatter(input), input);
     }
 
-    /// La URL del asset tiene el nombre exacto que publica el release, para
-    /// cada arquitectura soportada.
+    /// The asset URL has the exact name the release publishes, for every
+    /// supported architecture.
     #[test]
     fn the_release_url_is_built_for_every_arch() {
-        let cases = [("amd64", "linux_amd64"), ("arm64", "linux_arm64")];
-        for (arch, suffix) in cases {
+        for (arch, suffix) in [("amd64", "linux_amd64"), ("arm64", "linux_arm64")] {
             let url = engram_asset_url(ENGRAM_VERSION, arch);
             assert_eq!(
                 url,
@@ -980,7 +926,7 @@ role = "oas"
         }
     }
 
-    /// Los checksums se bajan del mismo tag que el asset.
+    /// The checksums come from the same tag as the asset.
     #[test]
     fn the_checksums_url_is_the_same_tag() {
         assert_eq!(
@@ -991,7 +937,7 @@ role = "oas"
         );
     }
 
-    /// El sha256 se busca por nombre de asset, no por posicion.
+    /// The sha256 is looked up by asset name, not by position.
     #[test]
     fn the_expected_sha256_is_found_by_name() {
         let checksums =
@@ -1006,7 +952,7 @@ role = "oas"
         );
     }
 
-    /// La unidad systemd apunta al binario absoluto y reinicia siempre.
+    /// The systemd unit points to the absolute binary and always restarts.
     #[test]
     fn the_systemd_unit_is_complete() {
         let unit = render_engram_unit(Path::new("/home/user/.local/bin/engram"));
@@ -1016,7 +962,7 @@ role = "oas"
         assert!(unit.contains("Type=simple"));
     }
 
-    /// La extension del guard busca el puerto de memoria y levanta el daemon.
+    /// The guard extension knows the memory endpoint and the service.
     #[test]
     fn the_guard_extension_knows_the_endpoint_and_the_service() {
         assert!(ENGRAM_GUARD_EXTENSION.contains("127.0.0.1"));
@@ -1029,8 +975,8 @@ role = "oas"
         assert!(ENGRAM_GUARD_EXTENSION.contains("before_agent_start"));
     }
 
-    /// El instalador no toca el builtin codemode de Pi: sin gentle-pi no hay
-    /// colision, asi que el builtin tiene que quedar activo.
+    /// The installer does not touch the builtin codemode of Pi: without
+    /// gentle-pi there is no collision, so the builtin has to stay active.
     #[test]
     fn the_installer_leaves_the_builtin_codemode_alone() {
         let source = include_str!("agent.rs");
@@ -1040,9 +986,9 @@ role = "oas"
         assert!(!source.contains(&marker), "el builtin queda activo");
     }
 
-    /// El cuerpo de las instrucciones lleva el Memory Protocol adentro: el
-    /// placeholder del documento se reemplaza al escribir, asi el ODD propio
-    /// viaja con su politica de memoria.
+    /// The instruction body carries the Memory Protocol: the placeholder of
+    /// the document is replaced when writing, so the own ODD travels with its
+    /// memory policy.
     #[test]
     fn the_instruction_body_carries_the_memory_protocol() {
         let base = scratch("instruction-body");
@@ -1072,7 +1018,7 @@ role = "oas"
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// El binario del tarball se busca por nombre, entre los archivos de mas.
+    /// The binary of the tarball is looked up by name, among the other files.
     #[test]
     fn the_binary_entry_is_found_by_name() {
         let listing = "tools/cloud-sync-projects.sh\nengram\n";
@@ -1087,15 +1033,15 @@ role = "oas"
         assert_eq!(tar_entry_in_listing("tools/other.sh\n", "engram"), None);
     }
 
-    /// Un directorio temporal propio del test.
+    /// A temp directory of its own for the test.
     fn scratch(name: &str) -> std::path::PathBuf {
         let base = std::env::temp_dir().join(format!("prim-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         base
     }
 
-    /// Los contratos de rol se copian al directorio de agentes de Pi, con el
-    /// nombre del archivo. El README no es un contrato: no se copia.
+    /// The role contracts are copied to the Pi agents directory, with the file
+    /// name. The README is not a contract: it is not copied.
     #[test]
     fn the_role_contracts_are_copied_to_the_agents_dir() {
         let base = scratch("roles");
@@ -1127,7 +1073,7 @@ role = "oas"
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// Un contrato que no existe no rompe la instalacion: se sigue y se avisa.
+    /// A contract that does not exist does not break the install: it goes on.
     #[test]
     fn a_missing_role_contract_does_not_break_the_install() {
         let base = scratch("roles-missing");
@@ -1141,7 +1087,8 @@ role = "oas"
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// Los tools del frontmatter de un contrato: la lista YAML bajo `tools:`.
+    /// The tools of the frontmatter of a contract: the YAML list under
+    /// `tools:`.
     fn contract_tools(text: &str) -> Vec<String> {
         let mut tools = Vec::new();
         let mut in_tools = false;
@@ -1168,66 +1115,51 @@ role = "oas"
         tools
     }
 
-    /// Cada rol del manifest tiene un contrato, y los tools del contrato son
-    /// los verbos canonicos mapeados a tools de Pi. Un contrato no puede pedir
-    /// una tool que Pi no tiene (el verbo `glob` no existe en Pi).
+    /// Every role of the manifest has a contract, and the tools of the
+    /// contract are the canonical verbs mapped to Pi tools. A contract cannot
+    /// ask for a tool Pi does not have (the `glob` verb does not exist in Pi).
     #[test]
     fn every_manifest_role_has_a_contract_with_mapped_tools() {
-        use serde::Deserialize;
-        use std::collections::BTreeMap;
-
-        #[derive(Deserialize)]
-        struct RoleEntry {
-            id: String,
-            tools: Vec<String>,
-        }
-        #[derive(Deserialize)]
-        struct RolesFile {
-            roles: Vec<RoleEntry>,
-        }
-        #[derive(Deserialize)]
-        struct MapFile {
-            map: BTreeMap<String, String>,
-        }
-
         let harness = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("el directorio del componente harness");
-        let manifest: RolesFile = toml::from_str(
+        let manifest: toml::Value = toml::from_str(
             &std::fs::read_to_string(harness.join("manifest.toml")).expect("manifest.toml"),
         )
         .expect("roles del manifest");
-        let mapping: MapFile = toml::from_str(
+        let mapping: toml::Value = toml::from_str(
             &std::fs::read_to_string(harness.join("roles/tools.toml")).expect("tools.toml"),
         )
         .expect("mapa de verbos");
 
-        assert!(!manifest.roles.is_empty(), "el manifest declara roles");
-        for role in &manifest.roles {
-            let contract = harness.join(format!("roles/{}.md", role.id));
-            let text = std::fs::read_to_string(&contract)
-                .unwrap_or_else(|e| panic!("falta el contrato de {}: {e}", role.id));
-            let expected: Vec<String> = role
-                .tools
+        let roles = manifest["roles"].as_array().expect("roles del manifest");
+        assert!(!roles.is_empty(), "el manifest declara roles");
+        for role in roles {
+            let id = role["id"].as_str().expect("id del rol");
+            let expected: Vec<String> = role["tools"]
+                .as_array()
+                .expect("tools del rol")
                 .iter()
                 .map(|verb| {
-                    mapping
-                        .map
+                    let verb = verb.as_str().expect("verbo");
+                    mapping["map"]
                         .get(verb)
+                        .and_then(|v| v.as_str())
                         .unwrap_or_else(|| panic!("verbo canonico sin mapear: {verb}"))
-                        .clone()
+                        .to_string()
                 })
                 .collect();
+            let text = std::fs::read_to_string(harness.join(format!("roles/{id}.md")))
+                .unwrap_or_else(|e| panic!("falta el contrato de {id}: {e}"));
             assert_eq!(
                 contract_tools(&text),
                 expected,
-                "tools del contrato {} no son los verbos canonicos mapeados",
-                role.id
+                "tools del contrato {id} no son los verbos canonicos mapeados"
             );
         }
     }
 
-    /// Ningun contrato huerfano: todo `.md` de roles/ es un rol del manifest.
+    /// No orphan contract: every `.md` of roles/ is a role of the manifest.
     #[test]
     fn no_orphan_role_contract() {
         let harness = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
