@@ -26,9 +26,10 @@ Only a deterministic finding that the change introduced blocks.
    the hash is what the findings cite.
 2. Split the criteria. Which ones a check proves (deterministic), which ones a
    model judges (inferential), and which ones need a measurement (semi).
-3. Quote the repo's own gate. The deterministic findings come from the checks
-   the repo already runs (`prim check`), and each one carries the check id and
-   the failing line.
+3. Read the gate's receipt. The reviewer does NOT run the checks, and it does
+   NOT walk the criteria one by one: the deterministic findings come from the
+   gate (`prim check`), each one with its check id and its failing line. A
+   criterion the gate already covers is not the reviewer's job.
 4. Judge the rest. The criteria no check covers.
 5. Write every finding with: severity (`blocker`/`critical`/`warning`/
    `suggestion`), class (`deterministic`/`inferential`/`insufficient`), causal
@@ -48,6 +49,10 @@ A pre-existing finding is a follow-up, never a blocker.
 A finding without a proof reference is `insufficient`, and never blocks.
 
 ## The criteria
+
+The table is not a checklist to read line by line. It is the backlog of checks
+to write: a row whose tool is in the repo belongs to the gate, and a row whose
+tool is missing stays open for a human.
 
 | lens | criterion | class | proven by |
 |---|---|---|---|

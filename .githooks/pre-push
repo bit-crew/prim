@@ -1,0 +1,183 @@
+#!/bin/sh
+# Hook de git: la puerta determinista del repo antes de publicar.
+#
+# Se activa una vez por clon con:
+#   git config core.hooksPath .githooks
+#
+# Si `prim` esta disponible, el gate manda: `prim check --strict` corre
+# cargo fmt, cargo clippy, cargo test, shellcheck sobre la lista del CI y las
+# reglas de politica del repo. Sin el gate, se corren los comandos sueltos en
+# el mismo orden, parando en el primero que falle.
+#
+# El hook no hace commits ni pushes: solo revisa la rama que se esta
+# publicando. Los checks opcionales (cobertura, auditoria) avisan cuando su
+# herramienta falta; una herramienta presente que falla bloquea.
+#
+# La salida de un check que falla no se vuelca entera en el contexto: queda
+# en un archivo temporal y en pantalla solo van el nombre del check, su exit
+# code y las ultimas 50 lineas. La salida completa esta en el archivo, para
+# el que la necesite.
+
+set -eu
+
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+
+# find_cmd <nombre>: el PATH primero, despues los caminos conocidos.
+find_cmd() {
+    found="$(command -v "$1" 2>/dev/null || true)"
+    if [ -n "$found" ]; then
+        echo "$found"
+        return 0
+    fi
+    for candidate in \
+        "$HOME/.local/bin/$1" \
+        "$root/target/release/$1" \
+        "$root/target/debug/$1"
+    do
+        if [ -x "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# find_gate: el binario `prim` que implementa `prim check`, si hay alguno.
+# Un `prim` viejo (sin el gate) no sirve: avisamos y caemos a los comandos
+# sueltos en vez de bloquear el push con un error sin sentido.
+find_gate() {
+    found=""
+    for candidate in \
+        "$HOME/.local/bin/prim" \
+        "$root/target/release/prim" \
+        "$root/target/debug/prim"
+    do
+        if [ -x "$candidate" ]; then
+            [ -n "$found" ] || found="$candidate"
+            if "$candidate" check --help >/dev/null 2>&1; then
+                echo "$candidate"
+                return 0
+            fi
+        fi
+    done
+    if [ -n "$found" ]; then
+        echo "AVISO: $found no implementa 'prim check'; se corre sin el gate." >&2
+    fi
+    return 1
+}
+
+# run_check <nombre> <comando...>: corre el check y deja su salida completa en
+# un archivo temporal. Si falla, imprime el nombre, el exit code y las ultimas
+# 50 lineas (nada mas en el contexto) y devuelve 1.
+run_check() {
+    check_name="$1"
+    shift
+    check_log="${TMPDIR:-/tmp}/prim-hook-$check_name.log"
+    check_rc=0
+    if ! : >"$check_log" 2>/dev/null; then
+        check_log=""
+    fi
+    if [ -n "$check_log" ]; then
+        "$@" >"$check_log" 2>&1 || check_rc=$?
+        check_tail=""
+    else
+        check_out="$("$@" 2>&1)" || check_rc=$?
+        check_tail="$(printf '%s\n' "$check_out" | tail -n 50)"
+    fi
+    if [ "$check_rc" -ne 0 ]; then
+        echo "$check_name: fallo (exit $check_rc)" >&2
+        if [ -n "$check_log" ]; then
+            echo "salida completa en $check_log" >&2
+            echo "ultimas 50 lineas:" >&2
+            tail -n 50 "$check_log" >&2
+        else
+            echo "AVISO: no se pudo escribir el archivo temporal; se imprime solo el tail." >&2
+            printf '%s\n' "$check_tail" >&2
+        fi
+        return 1
+    fi
+    if [ -n "$check_log" ]; then
+        echo "$check_name: ok (salida completa en $check_log)" >&2
+    else
+        echo "$check_name: ok (no se pudo escribir el archivo temporal)" >&2
+    fi
+    return 0
+}
+
+# La lista de scripts que pasa por shellcheck: la misma de
+# .github/workflows/validate.yml (el CI y el gate la comparten).
+SHELLCHECK_SCRIPTS="install.sh harness/install.sh files/install.sh files/sync-work.sh rig/vps/harden-vps.sh rig/vps/prim-inbox-cleanup rig/vps/prim-view rig/client/img-grab rig/client/install-img-grab.sh rig/client/install-herramientas.sh"
+
+# fail <que>: el check fallo. Salimos con 1 y decimos que corregir y commitear.
+fail() {
+    echo "$1 falló." >&2
+    echo "Corregí lo que falló arriba y commiteá de nuevo (un commit, no un push)." >&2
+    exit 1
+}
+
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+
+cargo_bin="$(find_cmd cargo || true)"
+
+if gate="$(find_gate)"; then
+    echo "prim check --strict: la puerta determinista del repo." >&2
+    run_check "prim-check" "$gate" check --strict || fail "prim check --strict"
+else
+    echo "AVISO: el gate (prim check) no está instalado; se corren los comandos sueltos." >&2
+    if [ -f "$root/Cargo.toml" ]; then
+        if [ -n "$cargo_bin" ]; then
+            run_check "cargo-fmt" "$cargo_bin" fmt --all --check \
+                || fail "cargo fmt --all --check"
+            run_check "cargo-clippy" "$cargo_bin" clippy --workspace -- -D warnings \
+                || fail "cargo clippy --workspace -- -D warnings"
+            run_check "cargo-test" "$cargo_bin" test --workspace \
+                || fail "cargo test --workspace"
+        else
+            echo "AVISO: cargo no está disponible; se omiten fmt, clippy y test." >&2
+        fi
+    else
+        echo "AVISO: el repo no tiene Cargo.toml; se omiten fmt, clippy y test." >&2
+    fi
+    if shellchecker="$(find_cmd shellcheck)"; then
+        # shellcheck disable=SC2086
+        run_check "shellcheck" "$shellchecker" $SHELLCHECK_SCRIPTS || fail "shellcheck"
+    else
+        echo "AVISO: shellcheck no está disponible; se omite el lint de los scripts." >&2
+    fi
+fi
+
+# Opcional: cobertura de las lineas cambiadas.
+cov="$(find_cmd cargo-llvm-cov || true)"
+diffcover="$(find_cmd diff-cover || true)"
+if [ -n "$cov" ] && [ -n "$diffcover" ] && [ -n "$cargo_bin" ]; then
+    base=""
+    for candidate_base in origin/main main; do
+        if git rev-parse --verify --quiet "$candidate_base" >/dev/null 2>&1; then
+            base="$candidate_base"
+            break
+        fi
+    done
+    if [ -z "$base" ]; then
+        echo "AVISO: no hay rama base (origin/main ni main); se omite la cobertura de las líneas cambiadas." >&2
+    else
+        run_check "cargo-llvm-cov" "$cargo_bin" llvm-cov --workspace --lcov \
+            --output-file "$scratch/lcov.info" || fail "cargo llvm-cov"
+        run_check "diff-cover" "$diffcover" "$scratch/lcov.info" \
+            --compare-branch="$base" || fail "diff-cover"
+    fi
+else
+    echo "AVISO: cargo llvm-cov y diff-cover no están disponibles; se omite la cobertura de las líneas cambiadas." >&2
+fi
+
+# Opcional: auditoria de dependencias.
+if auditor="$(find_cmd cargo-audit)"; then
+    run_check "cargo-audit" "$auditor" audit || fail "cargo audit"
+elif denier="$(find_cmd cargo-deny)"; then
+    run_check "cargo-deny" "$denier" check || fail "cargo deny"
+else
+    echo "AVISO: cargo audit y cargo deny no están disponibles; se omite la auditoría." >&2
+fi
+
+exit 0
