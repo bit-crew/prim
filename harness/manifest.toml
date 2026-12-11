@@ -108,6 +108,7 @@ id = "reviewer"
 name = "Reviewer"
 description = "Verifies the change independently: read-only, reports findings, never fixes them"
 tools = ["read", "glob", "grep", "bash"]
+skills = ["review"]
 instructions = ["principles", "odd", "tech", "code-conventions"]
 
 [[skills]]
@@ -133,6 +134,11 @@ scope = "cag"
 [[skills]]
 id = "testing"
 dir = "skills/testing"
+scope = "cag"
+
+[[skills]]
+id = "review"
+dir = "skills/review"
 scope = "cag"
 
 [[skills]]
