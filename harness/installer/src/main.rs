@@ -12,7 +12,6 @@
 //! Subcommands:
 //!   (none)        install the agent runtime + skills + curation
 //!   --skills-only install only the skills (no runtime), for lighter setups
-//!   --memory-only install only Engram (memory), with Pi as runtime
 //!   update        update external skills to latest (`skills update`)
 //!   uninstall     remove managed skills
 //!
@@ -65,7 +64,6 @@ fn main() {
         Subcommand::Update => run_update(),
         Subcommand::Uninstall => run_uninstall(),
         Subcommand::SkillsOnly => run_skills_only(),
-        Subcommand::MemoryOnly => run_memory_only(),
         Subcommand::Install => run_install(agents.as_deref()),
     };
     if let Err(e) = result {
@@ -81,7 +79,6 @@ enum Subcommand {
     Update,
     Uninstall,
     SkillsOnly,
-    MemoryOnly,
 }
 
 /// Que subcomando es: el primero de los argumentos que no son `--agents`.
@@ -92,7 +89,6 @@ fn classify(rest: &[String]) -> Subcommand {
         Some("update") => Subcommand::Update,
         Some("uninstall") => Subcommand::Uninstall,
         Some("--skills-only") | Some("skills-only") => Subcommand::SkillsOnly,
-        Some("--memory-only") | Some("memory-only") => Subcommand::MemoryOnly,
         _ => Subcommand::Install,
     }
 }
@@ -152,15 +148,6 @@ fn run_skills_only() -> io::Result<()> {
         None => err("no se pudo clonar prim (continuo)."),
     }
     ok("Skills instaladas/actualizadas en ~/.agents/skills (solo skills).");
-    Ok(())
-}
-
-/// Install only Engram (the memory), with Pi as the runtime.
-///
-/// Memory without harness: no gentle-ai, no gentle-pi, no skills, no theme.
-fn run_memory_only() -> io::Result<()> {
-    agent::install_memory_only();
-    ok("Engram instalado y configurado (solo memoria).");
     Ok(())
 }
 
@@ -927,8 +914,6 @@ mod tests {
     #[test]
     fn the_subcommand_is_classified() {
         let cases: Vec<(&str, Subcommand)> = vec![
-            ("--memory-only", Subcommand::MemoryOnly),
-            ("memory-only", Subcommand::MemoryOnly),
             ("--skills-only", Subcommand::SkillsOnly),
             ("skills-only", Subcommand::SkillsOnly),
             ("update", Subcommand::Update),

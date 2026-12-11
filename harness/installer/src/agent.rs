@@ -47,12 +47,24 @@ const ROLES_SUBDIR: &str = "roles";
 /// La carpeta del theme, relativa a la raiz del harness.
 const THEME_SUBPATH: &str = "theme";
 
-/// Install the agent runtime: Pi, gentle-ai. The harness configures its own
-/// agent; every other toolchain (uv, ZeroClaw, ...) belongs to the rig.
+/// Instala el runtime del agente: Pi y la memoria.
+///
+/// La memoria (Engram) es la unica pieza que hacia falta, y no necesita
+/// gentle: el core es un binario propio con su release, y el paquete npm de
+/// memoria no tiene dependencias. La instalacion deja el daemon vivo y escribe
+/// el guard que lo revive si alguien lo apaga a mano.
 pub fn install_runtime() {
     install_pi();
-    install_gentle();
-    configure_pi_settings();
+
+    let core = install_engram_core();
+    install_engram_for_pi();
+
+    let Some(home) = dirs::home_dir() else {
+        note("sin HOME; se omiten el daemon y el guard de Engram.");
+        return;
+    };
+    install_engram_service(&home, core.as_deref());
+    install_engram_guard(&home);
 }
 
 /// Pi — the base coding agent (gentle-ai refuses to run without it), so Pi
@@ -70,95 +82,6 @@ fn install_pi() {
         note("Pi instalado.");
     } else {
         note("fallo instalacion de Pi (continuo)");
-    }
-}
-
-/// gentle-ai — the agent configurator for the Gentleman ecosystem. Installed via
-/// its bash-specific install script, then configured non-interactively for Pi.
-fn install_gentle() {
-    if !which("gentle-ai") {
-        note("Instalando gentle-ai (install.sh oficial)...");
-        let Some(script) = curl_text(
-            "https://raw.githubusercontent.com/Gentleman-Programming/gentle-ai/main/scripts/install.sh",
-        ) else {
-            note("no se pudo descargar install.sh de gentle-ai (continuo)");
-            return;
-        };
-        // gentle-ai's installer is bash-specific; pipe it to bash.
-        if !bash_stdin(&script) {
-            note("fallo instalacion de gentle-ai (continuo)");
-            return;
-        }
-    }
-    if !which("gentle-ai") {
-        note("gentle-ai no quedo en PATH; se omite setup (continuo)");
-        return;
-    }
-    // Non-interactive setup for the Pi agent (gentle-shell).
-    note("Configurando gentle-ai para Pi (gentle-shell)...");
-    let ok = Command::new("gentle-ai")
-        .args([
-            "install",
-            "--agent",
-            "pi",
-            "--pi-background-subagents",
-            "on",
-            "--channel",
-            "stable",
-        ])
-        .env("GENTLE_AI_INSTALL_SCOPE", "global")
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if ok {
-        note("gentle-ai configurado para Pi.");
-    } else {
-        note("fallo gentle-ai install --agent pi (continuo)");
-    }
-}
-
-/// Post-install Pi settings fix. gentle-ai installs `gentle-pi`, whose `codemode`
-/// tool collides with Pi's built-in `codemode`; write `-builtin:codemode` into
-/// ~/.pi/agent/settings.json ahead of time. Non-fatal.
-///
-/// SOLO la instalacion completa desactiva el builtin: en el modo memoria no hay
-/// gentle-pi, no hay colision, y el builtin debe quedar activo.
-fn configure_pi_settings() {
-    disable_builtin_codemode();
-}
-
-/// Escribe `-builtin:codemode` en los settings de Pi.
-///
-/// Es el paso que evita la colision con el `codemode` de gentle-pi, asi que
-/// solo aplica cuando gentle-pi esta instalado.
-fn disable_builtin_codemode() {
-    let Some(home) = dirs::home_dir() else { return };
-    let settings = pi_agent_dir(&home).join("settings.json");
-    let Ok(raw) = std::fs::read_to_string(&settings) else {
-        return; // no settings yet; Pi will resolve on first launch
-    };
-    let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return;
-    };
-    let obj = match json.as_object_mut() {
-        Some(o) => o,
-        None => return,
-    };
-    let disabled = obj
-        .entry("disabledExtensions")
-        .or_insert_with(|| serde_json::Value::Array(vec![]));
-    if let Some(arr) = disabled.as_array_mut() {
-        let marker = serde_json::Value::String("-builtin:codemode".into());
-        if !arr.contains(&marker) {
-            arr.push(marker);
-            if let Ok(out) = serde_json::to_string_pretty(&json) {
-                if std::fs::write(&settings, out).is_ok() {
-                    note(
-                        "Pi settings: codemode builtin desactivado (evita colision con gentle-pi).",
-                    );
-                }
-            }
-        }
     }
 }
 
@@ -249,49 +172,6 @@ export default function engramEnsure(pi: ExtensionAPI): void {
   })
 }
 "#;
-
-/// Instala SOLO Engram (con Pi como runtime) y lo deja configurado.
-///
-/// El modo memoria: memoria persistente, sin harness. NO instala gentle-ai (el
-/// binario Go), ni gentle-pi (el paquete npm del shell), ni skills propias ni
-/// externas, ni theme/fuentes, ni refresca el skill-registry. NO desactiva el
-/// builtin `-builtin:codemode` de Pi (eso solo lo hace la instalacion
-/// completa, donde choca con el codemode de gentle-pi). NO toca el switch de
-/// RDD ni el review nativo.
-///
-/// El modo instala el contenido del repo: las instrucciones (el ODD propio,
-/// con el Memory Protocol ya adentro) y los contratos de rol. El agente se
-/// rige por las reglas del repo, no por las de gentle.
-pub fn install_memory_only() {
-    note("Modo memoria: Pi + Engram + el contenido del repo (sin gentle-ai, gentle-pi, skills externas ni theme).");
-
-    // 1. Pi es el runtime: sin el no hay agente que use la memoria.
-    install_pi();
-
-    // 2. El core de Engram (el daemon), verificado contra el release oficial.
-    let core = install_engram_core();
-
-    // 3. La integracion con Pi: el comando oficial del core, que sabe
-    //    preservar la entrada npm en los settings de Pi.
-    install_engram_for_pi();
-
-    let Some(home) = dirs::home_dir() else {
-        note("sin HOME; se omiten el daemon, el guard y el protocolo.");
-        return;
-    };
-
-    // 4. El daemon vivo.
-    install_engram_service(&home, core.as_deref());
-
-    // 5. El guard: si alguien apago el daemon a mano, la extension lo levanta.
-    install_engram_guard(&home);
-
-    // 6. El contenido del repo: las instrucciones (el ODD propio, con el
-    //    Memory Protocol adentro) y los contratos de rol. Un solo clon.
-    install_repo_content(&pi_agent_dir(&home));
-
-    note("Modo memoria listo.");
-}
 
 /// Instala el core de Engram si falta.
 ///
@@ -859,26 +739,6 @@ fn copy_role_contracts(roles_dir: &Path, target: &Path) -> usize {
     copied
 }
 
-/// Instala el contenido del repo en el home del agente: las instrucciones
-/// (el ODD propio, con el Memory Protocol adentro) y los contratos de rol.
-///
-/// Un solo clon. En el modo memoria el agente se rige por las reglas del
-/// repo, no por las de gentle.
-fn install_repo_content(agent_dir: &Path) {
-    let Some(content) = clone_content() else {
-        note("no se pudo clonar prim para las instrucciones y los contratos (continuo).");
-        return;
-    };
-    match Manifest::load(&content.join("manifest.toml")) {
-        Ok(manifest) => {
-            install_instructions(&manifest, &content, agent_dir);
-            install_role_contracts(&content, agent_dir);
-        }
-        Err(message) => note(&format!("{message} (continuo).")),
-    }
-    let _ = std::fs::remove_dir_all(&content);
-}
-
 /// Sparse-clone the harness (manifest, instructions, skills, theme) into a temp dir.
 pub(crate) fn clone_content() -> Option<PathBuf> {
     let base = std::env::temp_dir().join(format!("prim-content-{}", std::process::id()));
@@ -989,10 +849,6 @@ fn curl_text(url: &str) -> Option<String> {
 
 fn sh_stdin(script: &str) -> bool {
     pipe_to("sh", script)
-}
-
-fn bash_stdin(script: &str) -> bool {
-    pipe_to("bash", script)
 }
 
 fn pipe_to(program: &str, script: &str) -> bool {
@@ -1173,34 +1029,15 @@ role = "oas"
         assert!(ENGRAM_GUARD_EXTENSION.contains("before_agent_start"));
     }
 
-    /// El modo memoria NO desactiva el builtin codemode de Pi: sin gentle-pi no
-    /// hay colision, asi que el builtin tiene que quedar activo.
-    ///
-    /// Se comprueba sobre el codigo: la ruta de memoria no puede llamar ni a
-    /// `configure_pi_settings` ni a `disable_builtin_codemode`.
+    /// El instalador no toca el builtin codemode de Pi: sin gentle-pi no hay
+    /// colision, asi que el builtin tiene que quedar activo.
     #[test]
-    fn the_memory_mode_keeps_the_builtin_codemode() {
+    fn the_installer_leaves_the_builtin_codemode_alone() {
         let source = include_str!("agent.rs");
-        let body = source
-            .split("pub fn install_memory_only()")
-            .nth(1)
-            .expect("install_memory_only");
-        let body = body.split("\n}").next().unwrap_or(body);
-        assert!(!body.contains("disable_builtin_codemode"));
-        assert!(!body.contains("configure_pi_settings"));
-    }
-
-    /// La ruta de instalacion completa sigue desactivando el builtin (eso evita
-    /// la colision con el codemode de gentle-pi).
-    #[test]
-    fn the_full_install_still_disables_the_builtin_codemode() {
-        let source = include_str!("agent.rs");
-        let body = source
-            .split("fn configure_pi_settings()")
-            .nth(1)
-            .expect("configure_pi_settings");
-        let body = body.split("\n}").next().unwrap_or(body);
-        assert!(body.contains("disable_builtin_codemode"));
+        let needle = format!("disable_builtin_{}", "codemode");
+        assert!(!source.contains(&needle), "el instalador no lo desactiva");
+        let marker = format!("-builtin:{}", "codemode");
+        assert!(!source.contains(&marker), "el builtin queda activo");
     }
 
     /// El cuerpo de las instrucciones lleva el Memory Protocol adentro: el
