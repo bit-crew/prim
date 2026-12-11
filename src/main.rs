@@ -22,6 +22,13 @@
 //! Optional components (S11b, e.g. files) never ride along 'all' installs:
 //! they opt in per machine via explicit key or menu number.
 //!
+//! `prim check [--out <path>] [--json] [--strict]` is the deterministic
+//! gate: it runs the repo's own checks (cargo fmt/clippy/test, shellcheck)
+//! plus the host-safety policy rules, and writes a line-oriented JSON
+//! receipt a gate can consume. No model judgment: same tree, same verdict.
+//! `--strict` makes a skipped check (tool absent) fail the gate instead of
+//! passing it silently.
+//!
 //! `prim doctor [--prune]` (P5) is read-only diagnostics of the Nix stack:
 //! nix, rig receipt, flake reachability, store size, direnv GC roots and
 //! pre-Nix leftovers (advisory only); `--prune` adds nix-collect-garbage.
@@ -30,6 +37,7 @@ use std::io::{self, Write};
 use std::process::{Command, Stdio};
 
 mod bootstrap;
+mod check;
 mod doctor;
 mod dotfiles;
 mod files;
@@ -138,6 +146,26 @@ fn main() {
                 }
             }
         },
+        // `prim check [--out <path>] [--json] [--strict]` — the
+        // deterministic gate: the repo's own checks plus the policy rules,
+        // with a receipt. `--strict` turns a skipped check into a failure.
+        Some("check") => {
+            if args[1..].iter().any(|a| a == "--help" || a == "-h") {
+                println!("{}", check::usage());
+                return;
+            }
+            match check::parse_args(&args[1..]) {
+                Some(opts) => {
+                    if !check::run(&opts) {
+                        std::process::exit(1);
+                    }
+                }
+                None => {
+                    eprintln!("{}", check::usage());
+                    std::process::exit(2);
+                }
+            }
+        }
         Some("status") => {
             if args.len() != 1 {
                 eprintln!("uso: prim status");

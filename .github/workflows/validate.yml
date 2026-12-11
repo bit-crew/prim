@@ -25,6 +25,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # The gate below runs the shellcheck list too, and --strict turns a
+      # skipped check into a failed gate: without the tool here every PR
+      # would go red on a skip, not on a real defect.
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
       - name: Install Rust (stable) + components
         run: |
           rustup toolchain install stable --profile minimal
@@ -34,3 +39,25 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace -- -D warnings
+      - name: Test
+        run: cargo test --workspace
+      # The deterministic gate: the checks above plus the host-safety
+      # policy rules, with a receipt a review gate can consume.
+      # always() && !cancelled(): the receipt must exist even if an
+      # earlier step failed (it then carries that failure), but nothing
+      # runs if the job was cancelled.
+      - name: prim check
+        if: always() && !cancelled()
+        run: cargo run -- check --strict --json --out check-receipt.json
+      # The receipt must be valid JSON. The root package has no JSON
+      # dependency (and will not get one), so the check uses the
+      # runner's own parser: python3 ships in the ubuntu-latest image.
+      - name: Validate the receipt is valid JSON
+        if: always() && !cancelled()
+        run: python3 -m json.tool check-receipt.json > /dev/null
+      - name: Upload check receipt
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-receipt
+          path: check-receipt.json

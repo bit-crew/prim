@@ -57,3 +57,8 @@ importante:
 - Checks antes de dar por terminado: `cargo fmt --all --check`,
   `cargo clippy --workspace -- -D warnings`, `cargo test`, `shellcheck`
   sobre los scripts que entries el CI.
+- `prim check` es la puerta determinista del repo: corre esos mismos
+  checks, aplica las reglas de politica del host (`~/work` nunca se
+  borra; el secreto SMB nunca viaja en argv ni en receipts) y escribe un
+  receipt JSON que un gate puede consumir. Con `--strict` un check omitido
+  (tool ausente) cuenta como fallo; en CI corre asi.
