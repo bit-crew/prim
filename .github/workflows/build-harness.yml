@@ -24,6 +24,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # One complete unit per release target: the installer and every
+          # tool the harness ships. A release never carries half a set, and
+          # the installer is not there to paper over a missing one.
+          #
+          # The aarch64-musl target is out until the RAG tools can build
+          # there: `docs` compiles SQLite from C and `embed` downloads a
+          # prebuilt ONNX Runtime binary, and musl-aarch64 has neither a C
+          # toolchain for the target nor an ORT binary. When both exist for
+          # that target, the entry comes back with its own assets.
           - runner: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             asset: harness-install-x86_64-linux
@@ -31,21 +40,6 @@ jobs:
             asset_docs: docs-x86_64-linux
             asset_embed: embed-x86_64-linux
             apt_musl: ""
-            packages: "-p harness-install -p visual -p docs -p embed"
-            rag: "true"
-          - runner: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
-            asset: harness-install-aarch64-linux
-            asset_visual: visual-aarch64-linux
-            asset_docs: docs-aarch64-linux
-            asset_embed: embed-aarch64-linux
-            apt_musl: "musl-tools"
-            # The RAG tools need a C toolchain for the target and a prebuilt
-            # ONNX Runtime binary; musl-aarch64 has neither. The ARM release
-            # ships the installer and the visual tool, and the installer
-            # reports the missing tools and continues.
-            packages: "-p harness-install -p visual"
-            rag: "false"
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -60,23 +54,19 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ${{ matrix.apt_musl }}
 
       - name: Build release (${{ matrix.target }})
-        run: cargo build --release ${{ matrix.packages }} --target ${{ matrix.target }}
+        run: cargo build --release -p harness-install -p visual -p docs -p embed --target ${{ matrix.target }}
 
       - name: Smoke test (binaries execute and link)
         run: |
           BIN="$(pwd)/target/${{ matrix.target }}/release/harness-install"
           VISUAL="$(pwd)/target/${{ matrix.target }}/release/visual"
-          test -x "$BIN"
-          test -x "$VISUAL"
-          "$VISUAL" --help
-
-      - name: Smoke test (the RAG tools)
-        if: matrix.rag == 'true'
-        run: |
           DOCS="$(pwd)/target/${{ matrix.target }}/release/docs"
           EMBED="$(pwd)/target/${{ matrix.target }}/release/embed"
+          test -x "$BIN"
+          test -x "$VISUAL"
           test -x "$DOCS"
           test -x "$EMBED"
+          "$VISUAL" --help
           "$DOCS" --help
           "$EMBED" --help
 
@@ -90,10 +80,6 @@ jobs:
           cp "$OUT" "${{ matrix.asset_visual }}"
           sha256sum "${{ matrix.asset_visual }}" > "${{ matrix.asset_visual }}.sha256"
           cat "${{ matrix.asset_visual }}.sha256"
-
-      - name: Stage the RAG artifacts + checksums
-        if: matrix.rag == 'true'
-        run: |
           OUT="target/${{ matrix.target }}/release/docs"
           cp "$OUT" "${{ matrix.asset_docs }}"
           sha256sum "${{ matrix.asset_docs }}" > "${{ matrix.asset_docs }}.sha256"
@@ -114,15 +100,6 @@ jobs:
             ${{ matrix.asset }}.sha256
             ${{ matrix.asset_visual }}
             ${{ matrix.asset_visual }}.sha256
-
-      - name: Publish the RAG artifacts
-        if: matrix.rag == 'true'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: prim installers (latest build)
-          prerelease: true
-          files: |
             ${{ matrix.asset_docs }}
             ${{ matrix.asset_docs }}.sha256
             ${{ matrix.asset_embed }}
