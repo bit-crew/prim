@@ -1,9 +1,6 @@
 ---
-id: "testing"
-name: "Testing"
+name: testing
 description: "HOW to implement tests using the Engine Pattern. Use when writing, structuring, or refactoring tests."
-scope: "Test implementation"
-activation: "When implementing or structuring tests"
 tags: [testing, pytest, parametrize, data-driven]
 allowed-tools: [Read, Write, Glob, Grep]
 ---

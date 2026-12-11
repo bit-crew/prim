@@ -333,7 +333,12 @@ other cannot:
 1. **CI workflow:** Action that renders `*.md` → Markmap HTML + `*.d2` → D2 SVG
    and publishes to Pages. PENDING (depends on where the repo is hosted).
 2. **Verify D2 is in nixpkgs** for declarative install in `dev-setup`. PENDING.
+   → VERIFIED: `d2 0.9.0` is in nixpkgs. But D2 is installed by the **harness**,
+   not by the dev environment: it is a tool the harness's skills need, and the
+   harness is not nix-based (it ships the release binary).
 3. **Font asset:** add `CourierPrime-Regular.ttf` to `assets/fonts/` so D2 embeds
    it in the SVG (else fallback monospace). PENDING.
+   → DONE: the font ships with the harness at `harness/fonts/` (OFL, with its
+   license) and the theme points at it.
 4. **Channel render integration:** who renders diagrams for the channel (agent vs
    Worker). Ties to the front decision. UNDECIDED.

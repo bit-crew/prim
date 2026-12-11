@@ -22,6 +22,13 @@
 //! Optional components (S11b, e.g. files) never ride along 'all' installs:
 //! they opt in per machine via explicit key or menu number.
 //!
+//! `prim check [--out <path>] [--json] [--strict]` is the deterministic
+//! gate: it runs the repo's own checks (cargo fmt/clippy/test, shellcheck)
+//! plus the host-safety policy rules, and writes a line-oriented JSON
+//! receipt a gate can consume. No model judgment: same tree, same verdict.
+//! `--strict` makes a skipped check (tool absent) fail the gate instead of
+//! passing it silently.
+//!
 //! `prim doctor [--prune]` (P5) is read-only diagnostics of the Nix stack:
 //! nix, rig receipt, flake reachability, store size, direnv GC roots and
 //! pre-Nix leftovers (advisory only); `--prune` adds nix-collect-garbage.
@@ -30,6 +37,7 @@ use std::io::{self, Write};
 use std::process::{Command, Stdio};
 
 mod bootstrap;
+mod check;
 mod doctor;
 mod dotfiles;
 mod files;
@@ -67,7 +75,7 @@ const COMPONENTS: &[Component] = &[
         key: "harness",
         name: "Harness (agent)",
         description:
-            "agent runtime (ADK/Pi/gentle-ai) + skills. Use --skills-only for skills alone.",
+            "agent runtime (Pi + gentle-ai) + skills. Use --skills-only for skills alone.",
         install_path: Some("harness/install.sh"),
         in_all: true,
     },
@@ -138,6 +146,26 @@ fn main() {
                 }
             }
         },
+        // `prim check [--out <path>] [--json] [--strict]` — the
+        // deterministic gate: the repo's own checks plus the policy rules,
+        // with a receipt. `--strict` turns a skipped check into a failure.
+        Some("check") => {
+            if args[1..].iter().any(|a| a == "--help" || a == "-h") {
+                println!("{}", check::usage());
+                return;
+            }
+            match check::parse_args(&args[1..]) {
+                Some(opts) => {
+                    if !check::run(&opts) {
+                        std::process::exit(1);
+                    }
+                }
+                None => {
+                    eprintln!("{}", check::usage());
+                    std::process::exit(2);
+                }
+            }
+        }
         Some("status") => {
             if args.len() != 1 {
                 eprintln!("uso: prim status");
@@ -168,6 +196,7 @@ fn main() {
 /// rest through their own install.sh.
 fn install_components(args: &[String]) {
     let (args, profile_arg) = strip_profile_arg(args);
+    let (args, agents_arg) = strip_agents_arg(&args);
     let chosen = if args.is_empty() {
         interactive_select()
     } else {
@@ -243,11 +272,12 @@ fn install_components(args: &[String]) {
                 eprintln!("[prim] {} aun no es instalable; se omite.", comp.key);
             }
             Some(path) => {
-                let extra = if comp.key == "harness" && harness_skills_only {
-                    vec!["--skills-only"]
+                let extra = if comp.key == "harness" {
+                    harness_extra(harness_skills_only, agents_arg.as_deref())
                 } else {
-                    vec![]
+                    Vec::new()
                 };
+                let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
                 println!("[prim] instalando {}...", comp.key);
                 if !run_component(path, &extra) {
                     eprintln!("[prim] fallo instalando {} (continuo).", comp.key);
@@ -289,7 +319,7 @@ fn interactive_select() -> Vec<&'static str> {
 
 /// Ask whether to install harness as agent runtime+skills or skills only.
 fn ask_skills_only() -> bool {
-    print!("[prim] harness: instalar el agente completo (ADK/Pi/gentle-ai) o solo skills? [completo/skills] (completo): ");
+    print!("[prim] harness: instalar el agente completo (Pi + gentle-ai) o solo skills? [completo/skills] (completo): ");
     let _ = io::stdout().flush();
     let mut line = String::new();
     if io::stdin().read_line(&mut line).is_err() {
@@ -328,6 +358,46 @@ fn push_unique(v: &mut Vec<&'static str>, key: &'static str) {
     if !v.contains(&key) {
         v.push(key);
     }
+}
+
+/// The flags the harness component gets.
+///
+/// The harness installs what each agent needs (S42), so the agent list has to
+/// reach it; the skills-only mode is the other switch it understands.
+fn harness_extra(skills_only: bool, agents: Option<&str>) -> Vec<String> {
+    let mut extra = Vec::new();
+    if skills_only {
+        extra.push("--skills-only".to_string());
+    }
+    if let Some(agents) = agents {
+        extra.push("--agents".to_string());
+        extra.push(agents.to_string());
+    }
+    extra
+}
+
+/// Remove `--agents <lista>` (also `--agents=<lista>`) from install args and
+/// return the remaining args plus the agent list, if given.
+///
+/// The harness installs different content per agent (S42): the tools of the
+/// agent's role, not the ones of everybody.
+fn strip_agents_arg(args: &[String]) -> (Vec<String>, Option<String>) {
+    let mut rest = Vec::new();
+    let mut agents = None;
+    let mut skip_next = false;
+    for arg in args {
+        if skip_next {
+            agents = Some(arg.clone());
+            skip_next = false;
+        } else if arg == "--agents" {
+            skip_next = true;
+        } else if let Some(v) = arg.strip_prefix("--agents=") {
+            agents = Some(v.to_string());
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    (rest, agents)
 }
 
 /// Remove `--profile <p>` (also `--profile=<p>`) from install args and
@@ -501,6 +571,71 @@ mod tests {
             let (got_rest, got_profile) = strip_profile_arg(&s(&input));
             assert_eq!(got_rest, s(&rest), "{name}");
             assert_eq!(got_profile.as_deref(), profile, "{name}");
+        }
+    }
+
+    /// --agents is accepted and stripped anywhere in install args, in both
+    /// `--agents <lista>` and `--agents=<lista>` forms; everything else passes
+    /// through untouched. The harness installs what each agent needs, so the
+    /// list has to reach the component.
+    #[test]
+    fn strip_agents_arg_matrix() {
+        fn s(v: &[&str]) -> Vec<String> {
+            v.iter().map(|x| x.to_string()).collect()
+        }
+        let cases: Vec<(&str, Vec<&str>, Vec<&str>, Option<&str>)> = vec![
+            (
+                "split form after key",
+                vec!["harness", "--agents", "pi,zeroclaw"],
+                vec!["harness"],
+                Some("pi,zeroclaw"),
+            ),
+            (
+                "split form before keys",
+                vec!["--agents", "pi", "rig", "harness"],
+                vec!["rig", "harness"],
+                Some("pi"),
+            ),
+            (
+                "equals form",
+                vec!["--agents=zeroclaw", "harness"],
+                vec!["harness"],
+                Some("zeroclaw"),
+            ),
+            (
+                "no agents at all",
+                vec!["rig", "harness"],
+                vec!["rig", "harness"],
+                None,
+            ),
+            (
+                "dangling flag keeps rest",
+                vec!["harness", "--agents"],
+                vec!["harness"],
+                None,
+            ),
+        ];
+        for (name, input, rest, agents) in cases {
+            let (got_rest, got_agents) = strip_agents_arg(&s(&input));
+            assert_eq!(got_rest, s(&rest), "{name}");
+            assert_eq!(got_agents.as_deref(), agents, "{name}");
+        }
+    }
+
+    /// The harness component gets the flags it understands: the agent list
+    /// and, if asked, the skills-only mode. Other components get nothing.
+    #[test]
+    fn harness_extra_matrix() {
+        let cases: Vec<(bool, Option<&str>, Vec<&str>)> = vec![
+            (false, None, vec![]),
+            (false, Some("pi"), vec!["--agents", "pi"]),
+            (false, Some("pi,zeroclaw"), vec!["--agents", "pi,zeroclaw"]),
+            (true, None, vec!["--skills-only"]),
+            (true, Some("pi"), vec!["--skills-only", "--agents", "pi"]),
+        ];
+        for (skills_only, agents, expected) in cases {
+            let got = harness_extra(skills_only, agents);
+            assert_eq!(got, expected, "{skills_only}/{agents:?}");
         }
     }
 }

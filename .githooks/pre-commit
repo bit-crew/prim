@@ -1,0 +1,163 @@
+#!/bin/sh
+# Hook de git: revisa las skills y el material visual antes de commitearlos,
+# y los checks rapidos del repo (formato del codigo y shellcheck).
+#
+# Se activa una vez por clon con:
+#   git config core.hooksPath .githooks
+#
+# Si el verificador no esta instalado, el hook avisa y deja pasar: no bloquea
+# el trabajo de alguien que todavia no lo compilo. Lo que esta instalado y
+# falla, bloquea: el commit tiene que pasar los checks.
+#
+# Reparto por tiempo: lo rapido en cada commit (formato, shellcheck), lo
+# lento (clippy, test) antes de publicar, en el hook de pre-push.
+#
+# Cada stage corta el hook en cuanto falla: los stages que quedan no se
+# corren.
+#
+# La salida de un check que falla no se vuelca entera en el contexto: queda
+# en un archivo temporal y en pantalla solo van el nombre del check, su exit
+# code y las ultimas 50 lineas. La salida completa esta en el archivo, para
+# el que la necesite.
+
+set -eu
+
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+
+# find_tool <nombre>: la ruta del binario, si está en algún lado conocido.
+find_tool() {
+    for candidate in \
+        "$HOME/.local/bin/$1" \
+        "$root/target/release/$1" \
+        "$root/target/debug/$1"
+    do
+        if [ -x "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# find_cmd <nombre>: primero los caminos conocidos, despues el PATH.
+# Lo usan las herramientas que no son del repo (cargo, shellcheck).
+find_cmd() {
+    for candidate in \
+        "$HOME/.local/bin/$1" \
+        "$root/target/release/$1" \
+        "$root/target/debug/$1"
+    do
+        if [ -x "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    command -v "$1" 2>/dev/null || return 1
+}
+
+# run_check <nombre> <comando...>: corre el check y deja su salida completa en
+# un archivo temporal. Si falla, imprime el nombre, el exit code y las ultimas
+# 50 lineas (nada mas en el contexto) y devuelve 1.
+run_check() {
+    check_name="$1"
+    shift
+    check_log="${TMPDIR:-/tmp}/prim-hook-$check_name.log"
+    check_rc=0
+    if ! : >"$check_log" 2>/dev/null; then
+        check_log=""
+    fi
+    if [ -n "$check_log" ]; then
+        "$@" >"$check_log" 2>&1 || check_rc=$?
+        check_tail=""
+    else
+        check_out="$("$@" 2>&1)" || check_rc=$?
+        check_tail="$(printf '%s\n' "$check_out" | tail -n 50)"
+    fi
+    if [ "$check_rc" -ne 0 ]; then
+        echo "$check_name: fallo (exit $check_rc)" >&2
+        if [ -n "$check_log" ]; then
+            echo "salida completa en $check_log" >&2
+            echo "ultimas 50 lineas:" >&2
+            tail -n 50 "$check_log" >&2
+        else
+            echo "AVISO: no se pudo escribir el archivo temporal; se imprime solo el tail." >&2
+            printf '%s\n' "$check_tail" >&2
+        fi
+        return 1
+    fi
+    if [ -n "$check_log" ]; then
+        echo "$check_name: ok (salida completa en $check_log)" >&2
+    else
+        echo "$check_name: ok (no se pudo escribir el archivo temporal)" >&2
+    fi
+    return 0
+}
+
+# La lista de scripts que pasa por shellcheck: la misma de
+# .github/workflows/validate.yml (el CI y el gate la comparten).
+SHELLCHECK_SCRIPTS="install.sh harness/install.sh files/install.sh files/sync-work.sh rig/vps/harden-vps.sh rig/vps/prim-inbox-cleanup rig/vps/prim-view rig/client/img-grab rig/client/install-img-grab.sh rig/client/install-herramientas.sh"
+
+staged="$(mktemp)"
+trap 'rm -f "$staged"' EXIT
+
+# 1. Las skills: el formato.
+if checker="$(find_tool check_skill)"; then
+    git diff --cached --name-only --diff-filter=ACMR -- \
+        'harness/skills' 'harness/common/skills' 'harness/agents' > "$staged"
+    n=0
+    while IFS= read -r file; do
+        [ -n "$file" ] || continue
+        dir="$(dirname "$file")"
+        if [ -f "$dir/SKILL.md" ]; then
+            n=$((n + 1))
+            if ! run_check "check_skill-$n" "$checker" "$dir"; then
+                echo "Corregí lo que falló arriba y commiteá de nuevo (un commit, no un push)." >&2
+                exit 1
+            fi
+        fi
+    done < "$staged"
+else
+    echo "check_skill no está disponible; se omite la revisión de skills." >&2
+fi
+
+# 2. El material visual: el estándar.
+if visual="$(find_tool visual)"; then
+    git diff --cached --name-only --diff-filter=ACMR -- '*.svg' '*.html' > "$staged"
+    n=0
+    while IFS= read -r file; do
+        [ -n "$file" ] || continue
+        n=$((n + 1))
+        if ! run_check "visual-$n" "$visual" check "$file"; then
+            echo "Corregí lo que falló arriba y commiteá de nuevo (un commit, no un push)." >&2
+            exit 1
+        fi
+    done < "$staged"
+else
+    echo "visual no está disponible; se omite la revisión del material visual." >&2
+fi
+
+# 3. El formato del codigo: cargo fmt (rapido, 0.3s).
+if [ ! -f "$root/Cargo.toml" ]; then
+    echo "el repo no tiene Cargo.toml; se omite el control de formato." >&2
+elif ! fmt="$(find_cmd cargo)"; then
+    echo "cargo no está disponible; se omite el control de formato." >&2
+else
+    if ! run_check "cargo-fmt" "$fmt" fmt --all --check; then
+        echo "Corregí el formato y commiteá de nuevo (un commit, no un push)." >&2
+        exit 1
+    fi
+fi
+
+# 4. El lint de los scripts: shellcheck sobre la lista del CI (1.3s).
+if ! shellchecker="$(find_cmd shellcheck)"; then
+    echo "shellcheck no está disponible; se omite el lint de los scripts." >&2
+else
+    # shellcheck disable=SC2086
+    if ! run_check "shellcheck" "$shellchecker" $SHELLCHECK_SCRIPTS; then
+        echo "Corregí los scripts y commiteá de nuevo (un commit, no un push)." >&2
+        exit 1
+    fi
+fi
+
+exit 0

@@ -2,7 +2,7 @@
 //! harness-install — installs and configures a coding agent.
 //!
 //! Two layers, one component:
-//!   - AGENT RUNTIME (agent.rs): Google ADK (uv), Pi, gentle-ai + Pi settings.
+//!   - AGENT RUNTIME (agent.rs): Pi + gentle-ai + Pi settings.
 //!   - AGENT CONFIG: skills (own + external) into ~/.agents/skills, plus curation
 //!     (instructions into AGENTS.md, Engram local, skill-registry refresh).
 //!
@@ -12,27 +12,32 @@
 //! Subcommands:
 //!   (none)        install the agent runtime + skills + curation
 //!   --skills-only install only the skills (no runtime), for lighter setups
+//!   --memory-only install only Engram (memory), with Pi as runtime
 //!   update        update external skills to latest (`skills update`)
 //!   uninstall     remove managed skills
 //!
 //! Dependencies: uv (agent runtime; ensured here if missing), Node/npx (external
 //! skills), git (sparse clone), curl/bash (official agent installers).
 
+use manifest::Manifest;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod agent;
+mod manifest;
 
 const BLUE: &str = "\x1b[1;34m";
 const GREEN: &str = "\x1b[1;32m";
 const RED: &str = "\x1b[1;31m";
 const RESET: &str = "\x1b[0m";
 
-/// The monorepo, cloned (sparse) at install time to get the OWN skills.
+/// The monorepo, cloned (sparse) to learn the names of the own skills.
 const SKILLS_REPO: &str = "https://github.com/bit-crew/prim.git";
 /// Subpath inside the monorepo holding this component's skills.
 const SKILLS_SUBPATH: &str = "harness/skills";
+/// Where the release publishes the tools (the binaries the agents need).
+const RELEASE_BASE: &str = "https://github.com/bit-crew/prim/releases/download/latest";
 
 /// External skills installed from source via the `skills` CLI.
 /// (repo, skill-name-or-"*")
@@ -53,17 +58,73 @@ fn err(msg: &str) {
 }
 
 fn main() {
-    let arg = std::env::args().nth(1).unwrap_or_default();
-    let result = match arg.as_str() {
-        "update" => run_update(),
-        "uninstall" => run_uninstall(),
-        "--skills-only" | "skills-only" => run_skills_only(),
-        _ => run_install(),
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (agents, rest) = split_agents_arg(&args);
+    let result = match classify(&rest) {
+        Subcommand::Update => run_update(),
+        Subcommand::Uninstall => run_uninstall(),
+        Subcommand::SkillsOnly => run_skills_only(),
+        Subcommand::MemoryOnly => run_memory_only(),
+        Subcommand::Install => run_install(agents.as_deref()),
     };
     if let Err(e) = result {
         err(&format!("fallo: {e}"));
         std::process::exit(1);
     }
+}
+
+/// El subcomando que pide la linea de argumentos.
+#[derive(Debug, PartialEq, Eq)]
+enum Subcommand {
+    Install,
+    Update,
+    Uninstall,
+    SkillsOnly,
+    MemoryOnly,
+}
+
+/// Que subcomando es: el primero de los argumentos que no son `--agents`.
+///
+/// Sin subcomando, la instalacion completa (runtime + skills + curaduria).
+fn classify(rest: &[String]) -> Subcommand {
+    match rest.first().map(String::as_str) {
+        Some("update") => Subcommand::Update,
+        Some("uninstall") => Subcommand::Uninstall,
+        Some("--skills-only") | Some("skills-only") => Subcommand::SkillsOnly,
+        Some("--memory-only") | Some("memory-only") => Subcommand::MemoryOnly,
+        _ => Subcommand::Install,
+    }
+}
+
+/// Separa `--agents <lista>` (o `--agents=<lista>`) del resto de los argumentos.
+///
+/// Sin el flag, se instalan los agentes que declara el manifest.
+fn split_agents_arg(args: &[String]) -> (Option<String>, Vec<String>) {
+    let mut agents = None;
+    let mut rest = Vec::new();
+    let mut skip_next = false;
+    for arg in args {
+        if skip_next {
+            agents = Some(arg.clone());
+            skip_next = false;
+        } else if arg == "--agents" {
+            skip_next = true;
+        } else if let Some(value) = arg.strip_prefix("--agents=") {
+            agents = Some(value.to_string());
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    (agents, rest)
+}
+
+/// La lista de agentes del flag: separada por coma, sin vacios.
+fn parse_agents(list: &str) -> Vec<String> {
+    list.split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Install only the skills (own + external) into ~/.agents/skills. No runtime.
@@ -72,50 +133,342 @@ fn run_skills_only() -> io::Result<()> {
     let dest = agents_skills_dir(&home);
     std::fs::create_dir_all(&dest)?;
     ensure_node();
-    install_skills(&dest)?;
+    match agent::clone_content() {
+        Some(content) => {
+            match Manifest::load(&content.join("manifest.toml")) {
+                Ok(manifest) => {
+                    let agents: Vec<String> = manifest
+                        .agents
+                        .iter()
+                        .map(|agent| agent.id.clone())
+                        .collect();
+                    let _ = install_skills(&dest, &manifest, &content, &agents);
+                }
+                Err(message) => err(&format!("{message} (continuo).")),
+            }
+            let _ = std::fs::remove_dir_all(&content);
+        }
+        None => err("no se pudo clonar prim (continuo)."),
+    }
     ok("Skills instaladas/actualizadas en ~/.agents/skills (solo skills).");
     Ok(())
 }
 
-/// Full install: ensure uv, install the agent runtime, install skills, curate.
-fn run_install() -> io::Result<()> {
+/// Install only Engram (the memory), with Pi as the runtime.
+///
+/// Memory without harness: no gentle-ai, no gentle-pi, no skills, no theme.
+fn run_memory_only() -> io::Result<()> {
+    agent::install_memory_only();
+    ok("Engram instalado y configurado (solo memoria).");
+    Ok(())
+}
+
+/// Full install: install the runtime, the tools and the content of every agent.
+///
+/// The agents come from `--agents`; without it, from the manifest. Each one
+/// gets the tools of its role: the common ones and its own. The RAG is the
+/// assistant's (S33), so the coding agent does not get `docs`.
+fn run_install(agents: Option<&str>) -> io::Result<()> {
     let home = dirs::home_dir().ok_or_else(|| io::Error::other("sin HOME"))?;
     let dest = agents_skills_dir(&home);
     std::fs::create_dir_all(&dest)?;
 
-    ensure_uv();
-    ensure_node();
-    agent::install_runtime();
+    let wanted = match agents {
+        Some(list) => parse_agents(list),
+        None => Vec::new(),
+    };
+
+    ensure_d2();
 
     // Curation installs the skills in-process (no curl|sh recursion).
-    agent::curate(|| {
-        let _ = install_skills(&dest);
+    agent::curate(&wanted, |manifest, source, installed| {
+        let _ = install_skills(&dest, manifest, source, installed);
+        install_tools(manifest, installed);
     });
 
     ok("Agente instalado y configurado (runtime + skills + curaduria).");
     Ok(())
 }
 
+/// Instala las herramientas de cada agente.
+///
+/// Las comunes van a todos; las del rol, solo a ese agente. El modelo de
+/// embeddings se baja solo si alguna tool instalada lo necesita: el agente de
+/// codigo no lo usa, y son 100 MB que no tiene por que estar en su maquina.
+fn install_tools(manifest: &Manifest, wanted: &[String]) {
+    let mut needs_model = false;
+    for id in wanted {
+        let Some(agent) = manifest.agent(id) else {
+            err(&format!(
+                "el manifest no declara el agente {id} (continuo)."
+            ));
+            continue;
+        };
+        for (tool_id, asset) in manifest.tool_names(agent) {
+            install_tool(&tool_id, &asset);
+            if tool_id == "embed" {
+                needs_model = true;
+            }
+        }
+    }
+    if needs_model {
+        ensure_embed_model();
+    }
+}
+
+/// Baja una herramienta del release y la verifica con su sha256.
+///
+/// El binario va a `~/.local/bin`, que ya esta en el PATH de la sesion. Un
+/// checksum que no coincide no se instala: el archivo se borra.
+fn install_tool(id: &str, asset: &str) {
+    let Some(suffix) = asset_suffix() else {
+        err(&format!("arquitectura sin soporte para {id} (continuo)."));
+        return;
+    };
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    let dir = home.join(".local/bin");
+    let _ = std::fs::create_dir_all(&dir);
+    let dest = dir.join(id);
+    let name = format!("{asset}-{suffix}");
+    let url = format!("{RELEASE_BASE}/{name}");
+
+    let Some(expected) = curl_text(&format!("{url}.sha256"))
+        .as_deref()
+        .and_then(|text| text.split_whitespace().next())
+        .map(str::to_string)
+    else {
+        err(&format!(
+            "no se pudo descargar el checksum de {name} (continuo)."
+        ));
+        return;
+    };
+
+    let tmp = std::env::temp_dir().join(format!("harness-tool-{id}-{}", std::process::id()));
+    if !run_ok(
+        "curl",
+        &["-4", "-fsSL", "-o", tmp.to_str().unwrap_or(""), &url],
+    ) {
+        err(&format!("no se pudo descargar {name} (continuo)."));
+        let _ = std::fs::remove_file(&tmp);
+        return;
+    }
+    match sha256_of(&tmp) {
+        Ok(actual) if actual == expected => {
+            if std::fs::copy(&tmp, &dest).is_ok() {
+                set_executable(&dest);
+                log(&format!("{id} instalado en {}", dest.display()));
+            } else {
+                err(&format!("no se pudo instalar {id} (continuo)."));
+            }
+        }
+        Ok(_) => {
+            err(&format!("el sha256 de {name} no coincide (continuo)."));
+        }
+        Err(message) => {
+            err(&format!(
+                "no se pudo verificar {name}: {message} (continuo)."
+            ));
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+}
+
+/// El sufijo del asset en el release de prim.
+fn asset_suffix() -> Option<&'static str> {
+    match std::env::consts::ARCH {
+        "x86_64" => Some("x86_64-linux"),
+        "aarch64" => Some("aarch64-linux"),
+        _ => None,
+    }
+}
+
 /// Install own + external skills into `dest`. Shared by full install and
 /// --skills-only and the curation callback.
-fn install_skills(dest: &Path) -> io::Result<()> {
-    install_own_skills(dest)?;
-    install_external_skills();
+///
+/// The own skills are the ones of every agent that was installed; the external
+/// ones (from their sources) belong to the coding agent.
+fn install_skills(
+    dest: &Path,
+    manifest: &Manifest,
+    source: &Path,
+    installed: &[String],
+) -> io::Result<()> {
+    install_own_skills(dest, manifest, source, installed)?;
+    if installed.iter().any(|id| id == agent::PI_AGENT) {
+        ensure_node();
+        install_external_skills();
+    }
     Ok(())
 }
 
-/// Ensure uv is available (the agent runtime's ADK needs it). Installs via the
-/// official script if missing, so `harness` can set up the agent standalone.
-fn ensure_uv() {
-    if which("uv") {
+/// The embedding model: multilingual, small, Apache-2.0 (MIT for the model).
+///
+/// Pinned: the vectors in the corpus belong to this model, and changing it
+/// means re-embedding everything (`docs reembed`).
+const EMBED_MODEL_REPO: &str = "intfloat/multilingual-e5-small";
+const EMBED_MODEL_FILE: &str = "model.onnx";
+const EMBED_MODEL_SHA256: &str = "ca456c06b3a9505ddfd9131408916dd79290368331e7d76bb621f1cba6bc8665";
+const EMBED_TOKENIZER_FILE: &str = "tokenizer.json";
+const EMBED_TOKENIZER_SHA256: &str =
+    "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39";
+
+/// D2 version that the harness installs. Pinned: the diagram output has to be
+/// reproducible.
+const D2_VERSION: &str = "0.9.0";
+
+/// Ensure D2 is available: the engine behind the diagrams skill.
+///
+/// The official release is a static binary, so there is nothing to install
+/// besides the file itself.
+fn ensure_d2() {
+    if which("d2") {
         return;
     }
-    log("Instalando uv (requerido por el runtime del agente)...");
-    if let Some(script) = curl_text("https://astral.sh/uv/install.sh") {
-        let _ = pipe_sh(&script);
-    } else {
-        err("no se pudo descargar el instalador de uv (continuo; ADK podria fallar).");
+    let Some(arch) = d2_arch() else {
+        err("arquitectura sin soporte para D2 (continuo).");
+        return;
+    };
+    let url = format!(
+        "https://github.com/terrastruct/d2/releases/download/v{D2_VERSION}/d2-v{D2_VERSION}-linux-{arch}.tar.gz"
+    );
+    let tmp = std::env::temp_dir().join(format!("harness-d2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let _ = std::fs::create_dir_all(&tmp);
+    let tar = tmp.join("d2.tar.gz");
+    if !run_ok(
+        "curl",
+        &["-4", "-fsSL", "-o", tar.to_str().unwrap_or(""), &url],
+    ) {
+        err("no se pudo descargar D2 (continuo).");
+        let _ = std::fs::remove_dir_all(&tmp);
+        return;
     }
+    let _ = run_ok(
+        "tar",
+        &[
+            "-xzf",
+            tar.to_str().unwrap_or(""),
+            "-C",
+            tmp.to_str().unwrap_or(""),
+        ],
+    );
+    let binary = tmp.join(format!("d2-v{D2_VERSION}")).join("bin").join("d2");
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    let dest_dir = home.join(".local/bin");
+    let _ = std::fs::create_dir_all(&dest_dir);
+    let dest = dest_dir.join("d2");
+    if std::fs::copy(&binary, &dest).is_ok() {
+        set_executable(&dest);
+        log("D2 instalado en ~/.local/bin/d2");
+    } else {
+        err("no se pudo instalar D2 (continuo).");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Download the embedding model and its tokenizer, so the embedder can run
+/// locally: no API, no service, and the vectors stay ours when the chat
+/// provider changes.
+fn ensure_embed_model() {
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    let dir = home.join(".local/share/prim/harness/models");
+    if std::fs::create_dir_all(&dir).is_err() {
+        err("no se pudo crear el directorio del modelo (continuo).");
+        return;
+    }
+    let base = format!("https://huggingface.co/{EMBED_MODEL_REPO}/resolve/main/onnx");
+    download_model(
+        &dir,
+        EMBED_MODEL_FILE,
+        &format!("{base}/{EMBED_MODEL_FILE}"),
+        EMBED_MODEL_SHA256,
+    );
+    download_model(
+        &dir,
+        EMBED_TOKENIZER_FILE,
+        &format!("{base}/{EMBED_TOKENIZER_FILE}"),
+        EMBED_TOKENIZER_SHA256,
+    );
+}
+
+/// Download one model file and check its sha256.
+fn download_model(dir: &Path, name: &str, url: &str, sha256: &str) {
+    let dest = dir.join(name);
+    if dest.is_file() {
+        return;
+    }
+    let tmp = dir.join(format!("{name}.part"));
+    if !run_ok(
+        "curl",
+        &[
+            "-4",
+            "-fL",
+            "--retry",
+            "2",
+            "-o",
+            tmp.to_str().unwrap_or(""),
+            url,
+        ],
+    ) {
+        err(&format!("no se pudo descargar {name} (continuo)."));
+        let _ = std::fs::remove_file(&tmp);
+        return;
+    }
+    match sha256_of(&tmp) {
+        Ok(actual) if actual == sha256 => {
+            if std::fs::rename(&tmp, &dest).is_ok() {
+                log(&format!("modelo instalado: {}", dest.display()));
+            }
+        }
+        Ok(_) => {
+            err(&format!("el sha256 de {name} no coincide (continuo)."));
+            let _ = std::fs::remove_file(&tmp);
+        }
+        Err(message) => {
+            err(&format!(
+                "no se pudo verificar {name}: {message} (continuo)."
+            ));
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
+/// The sha256 of a file, in hex.
+pub(crate) fn sha256_of(path: &Path) -> Result<String, String> {
+    let output = Command::new("sha256sum")
+        .arg(path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err("sha256sum fallo".to_string());
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    Ok(text
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_string())
+}
+
+/// The architecture name that D2 uses in its releases.
+fn d2_arch() -> Option<&'static str> {
+    match std::env::consts::ARCH {
+        "x86_64" => Some("amd64"),
+        "aarch64" => Some("arm64"),
+        _ => None,
+    }
+}
+
+/// Mark a file as executable.
+pub(crate) fn set_executable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
 }
 
 /// Fetch a URL body as text (IPv4 forced).
@@ -127,21 +480,6 @@ fn curl_text(url: &str) -> Option<String> {
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-/// Pipe a script to sh.
-fn pipe_sh(script: &str) -> bool {
-    use std::io::Write as _;
-    use std::process::Stdio;
-    match Command::new("sh").stdin(Stdio::piped()).spawn() {
-        Ok(mut c) => {
-            if let Some(mut stdin) = c.stdin.take() {
-                let _ = stdin.write_all(script.as_bytes());
-            }
-            c.wait().map(|s| s.success()).unwrap_or(false)
-        }
-        Err(_) => false,
-    }
 }
 
 /// Ensure Node/npx is available (external skills install via `npx skills add`).
@@ -269,31 +607,34 @@ fn agents_skills_dir(home: &Path) -> PathBuf {
     home.join(".agents").join("skills")
 }
 
-/// Clone this repo to a temp dir and copy its `skills/*` into the destination.
-/// The clone is removed afterward so nothing lingers.
-fn install_own_skills(dest: &Path) -> io::Result<()> {
-    let tmp = std::env::temp_dir().join(format!("prim-skills-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    log("Clonando prim (skills propias, sparse)...");
-    if !sparse_clone(SKILLS_REPO, SKILLS_SUBPATH, &tmp) {
-        err("no se pudo clonar prim; se omiten las skills propias.");
-        return Ok(());
-    }
-    let from_root = tmp.join(SKILLS_SUBPATH);
+/// Copy the agent's own skills (the common ones and the ones of its role) from
+/// the cloned harness into the destination.
+fn install_own_skills(
+    dest: &Path,
+    manifest: &Manifest,
+    source: &Path,
+    installed: &[String],
+) -> io::Result<()> {
     let mut n = 0;
-    if let Ok(entries) = std::fs::read_dir(&from_root) {
-        for entry in entries.filter_map(|e| e.ok()) {
-            let p = entry.path();
-            if p.is_dir() {
-                let to = dest.join(entry.file_name());
-                let _ = std::fs::remove_dir_all(&to); // refresh, don't merge stale
-                if copy_dir(&p, &to).is_ok() {
-                    n += 1;
-                }
+    for id in installed {
+        let Some(agent) = manifest.agent(id) else {
+            err(&format!(
+                "el manifest no declara el agente {id} (continuo)."
+            ));
+            continue;
+        };
+        for (name, dir) in manifest.skill_names(agent) {
+            let from = source.join(&dir);
+            if !from.is_dir() {
+                continue;
+            }
+            let to = dest.join(name);
+            let _ = std::fs::remove_dir_all(&to); // refresh, don't merge stale
+            if copy_dir(&from, &to).is_ok() {
+                n += 1;
             }
         }
     }
-    let _ = std::fs::remove_dir_all(&tmp);
     log(&format!(
         "{n} skills propias instaladas en {}",
         dest.display()
@@ -352,7 +693,7 @@ fn run_npx(args: &[&str]) -> bool {
     cmd.status().map(|s| s.success()).unwrap_or(false)
 }
 
-fn run_ok(program: &str, args: &[&str]) -> bool {
+pub(crate) fn run_ok(program: &str, args: &[&str]) -> bool {
     Command::new(program)
         .args(args)
         .status()
@@ -412,7 +753,7 @@ fn which(bin: &str) -> bool {
 }
 
 /// Recursively copy a directory tree.
-fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
@@ -425,4 +766,177 @@ fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{asset_suffix, classify, parse_agents, split_agents_arg, Subcommand};
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    /// --agents se separa del resto, en las dos formas, y el resto sigue
+    /// intacto: el subcomando (update, uninstall, --skills-only) se conserva.
+    #[test]
+    fn split_agents_arg_matrix() {
+        let cases: Vec<(&str, Vec<&str>, Vec<&str>, Option<&str>)> = vec![
+            (
+                "split form after key",
+                vec!["--agents", "pi", "update"],
+                vec!["update"],
+                Some("pi"),
+            ),
+            (
+                "split form before keys",
+                vec!["--agents", "pi,zeroclaw"],
+                vec![],
+                Some("pi,zeroclaw"),
+            ),
+            ("equals form", vec!["--agents=pi"], vec![], Some("pi")),
+            (
+                "no agents at all",
+                vec!["--skills-only"],
+                vec!["--skills-only"],
+                None,
+            ),
+            ("dangling flag keeps rest", vec!["--agents"], vec![], None),
+        ];
+        for (name, input, rest, agents) in cases {
+            let (got_agents, got_rest) = split_agents_arg(&s(&input));
+            assert_eq!(got_rest, s(&rest), "{name}");
+            assert_eq!(got_agents.as_deref(), agents, "{name}");
+        }
+    }
+
+    /// La lista de agentes se parte por coma, sin espacios ni vacios.
+    #[test]
+    fn parse_agents_matrix() {
+        let cases: Vec<(&str, Vec<&str>)> = vec![
+            ("one", vec!["pi"]),
+            ("two", vec!["pi", "zeroclaw"]),
+            ("spaces", vec!["pi", "zeroclaw"]),
+            ("empty", vec![]),
+            ("trailing comma", vec!["pi"]),
+        ];
+        for (name, expected) in cases {
+            let list = match name {
+                "one" => "pi",
+                "two" => "pi,zeroclaw",
+                "spaces" => " pi , zeroclaw ",
+                "empty" => "",
+                _ => "pi,",
+            };
+            let got = parse_agents(list);
+            let expected: Vec<String> = expected.iter().map(|x| x.to_string()).collect();
+            assert_eq!(got, expected, "{name}");
+        }
+    }
+
+    /// El subcomando se reconhece por su verbo: el modo memoria no cae en la
+    /// instalacion por defecto.
+    #[test]
+    fn the_subcommand_is_classified() {
+        let cases: Vec<(&str, Subcommand)> = vec![
+            ("--memory-only", Subcommand::MemoryOnly),
+            ("memory-only", Subcommand::MemoryOnly),
+            ("--skills-only", Subcommand::SkillsOnly),
+            ("skills-only", Subcommand::SkillsOnly),
+            ("update", Subcommand::Update),
+            ("uninstall", Subcommand::Uninstall),
+            ("", Subcommand::Install),
+            ("--otra-cosa", Subcommand::Install),
+        ];
+        for (arg, expected) in cases {
+            let got = classify(&s(&[arg]));
+            assert_eq!(got, expected, "{arg}");
+        }
+    }
+
+    /// El sufijo del asset tiene que ser el de la plataforma: el release no
+    /// publica el otro.
+    #[test]
+    fn the_asset_suffix_matches_the_platform() {
+        let got = asset_suffix();
+        assert_eq!(
+            got.is_some(),
+            cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
+        );
+        if let Some(suffix) = got {
+            assert!(suffix.ends_with("-linux"), "{suffix}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod e2e {
+    //! El camino real de la descarga: red y release.
+    //!
+    //! Necesitan HOME temporal (el instalador muta el host) y el release
+    //! publicado. Se corren a mano (`cargo test -p harness-install -- --ignored`),
+    //! no en CI: atar la suite al release la volveria fragil.
+
+    use super::{install_tool, install_tools, Manifest};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    /// Un HOME temporal, limpio.
+    fn temp_home(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("harness_e2e_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("directorio");
+        dir
+    }
+
+    /// La descarga: baja el asset, verifica el sha256 y deja el binario
+    /// ejecutable en ~/.local/bin.
+    ///
+    /// Usa el asset del instalador, que es el que el release publica hoy.
+    #[test]
+    #[ignore]
+    fn la_descarga_se_verifica_y_deja_el_binario_ejecutable() {
+        let home = temp_home("descarga");
+        std::env::set_var("HOME", &home);
+        install_tool("harness-install", "harness-install");
+
+        let dest = home.join(".local/bin/harness-install");
+        assert!(dest.is_file(), "no se instalo el binario");
+        let mode = std::fs::metadata(&dest)
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o111, 0o111, "no es ejecutable");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// El reparto: el agente de codigo recibe el material visual y no el RAG
+    /// (el RAG se consulta por el OAS, S33).
+    ///
+    /// Necesita que el release publique las tools: hoy todavia no las publica
+    /// (se publican al mergear la rama). Si no estan, la verificacion no
+    /// aplica y se avisa.
+    #[test]
+    #[ignore]
+    fn el_agente_de_codigo_recibe_visual_y_no_el_rag() {
+        let home = temp_home("reparto");
+        std::env::set_var("HOME", &home);
+        let manifest = Manifest::load(Path::new("../manifest.toml")).expect("manifest");
+        install_tools(&manifest, &["pi".to_string()]);
+
+        let bin = home.join(".local/bin");
+        if !bin.join("visual").is_file() {
+            eprintln!("el release todavia no publica las tools: verificacion sin aplicar");
+            let _ = std::fs::remove_dir_all(&home);
+            return;
+        }
+        assert!(
+            !bin.join("docs").exists(),
+            "docs no le toca al agente de codigo"
+        );
+        assert!(
+            !bin.join("embed").exists(),
+            "embed no le toca al agente de codigo"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

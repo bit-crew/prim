@@ -18,7 +18,14 @@ path = "src/main.rs"
 dirs = "5.0"
 
 [workspace]
-members = ["harness/installer"]
+members = [
+    "harness/installer",
+    "harness/tools/check_skill",
+    "harness/tools/check_style",
+    "harness/tools/docs",
+    "harness/tools/embed",
+    "harness/tools/visual",
+]
 
 [profile.release]
 opt-level = "z"

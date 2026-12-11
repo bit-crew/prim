@@ -1,0 +1,105 @@
+---
+inclusion: always
+name: organic-driven-development
+description: How to approach a task — explore before changing, size work by understanding and risk, verify before claiming done.
+---
+
+# How to Work (ODD)
+
+Organic Driven Development. Keep small work small; give large work a plan. Size
+is set by understanding, risk and resumability — never by file count.
+
+Run this on every request:
+
+1. **Authorize** — Decide if the request asks for a change or just an answer.
+   Explanations, investigations and proposals stay read-only: do not modify
+   files unless a change was actually requested.
+
+2. **Explore** — Read the existing code and requirements first, proportionate to
+   the request. Never propose or change code you have not read.
+<!-- ODD_MEMORY -->
+3. **Resolve uncertainty** — For a real, named uncertainty: do focused research,
+   or ask one concrete question for a genuine product decision. Do not guess on
+   high-consequence unknowns.
+
+4. **Classify by size** — *Small* when the work is understood, its risk is
+   contained, and it could be resumed from the request plus `git diff`. *Large*
+   only when that resume test fails. Small work runs inline with no plan; large
+   work gets a short explicit plan before the first change. Counts of files,
+   commands or tests never decide.
+
+5. **Implement + verify** — Make the change, then run the project's build and
+   relevant tests before claiming it is done. A command exiting without error is
+   not proof the goal was met: check the result against what was asked.
+
+## Large work: the task document
+
+Large work lives in a task document: `odd/tasks/<feature>.md`, with three
+sections.
+
+- `## Specs` — the specs, each with an `S#` and the words of the request,
+  quoted.
+- `## Tasks` — one row per work unit: ID, specs, route, commit.
+- `## Log` — the history. L1 is the original request, textual.
+
+## Delegation: a child process
+
+The mechanism is a child process, not a tool. When a task justifies it, the
+parent starts another `pi` with a written prompt and the tools of the role:
+
+    pi --model <model> --thinking <level> --tools <tools> -p @<prompt.md>
+
+The model and the tools come from the role contract (`harness/roles/<role>.md`):
+the model in the frontmatter, and the canonical verbs mapped to the tools of
+Pi (read, write, edit, glob to find, grep, bash). The prompt file is passed by
+reference (`@file`): the child reads the document itself.
+
+The parent passes the prompt file by reference (the document name, the task,
+the `S#` to cover), never by paraphrase, and asks the child to answer which
+`S#` it covered. Each child runs in its own worktree (`git worktree`), so its
+changes never touch the tree of the parent: the parent reviews the diff and
+integrates. `harness/scripts/delegate.sh` does this; with `--dry-run` it
+prints the exact command and runs nothing.
+
+## When to delegate
+
+Only three triggers:
+
+- (a) understanding the work needs more than one round of reading, or more
+  than three searches;
+- (b) there are two or more independent units of behaviour, each heavier than
+  a reading;
+- (c) the change names a high risk.
+
+In any other case the parent does the work inline.
+
+## The risk rule
+
+Every change closes with `Risk: item N (reason)` or `Risk: none`. The items
+are:
+
+1. irreversible data or effects;
+2. security;
+3. contracts other agents already consume;
+4. concurrency;
+5. delivery or environment;
+6. no test would detect it.
+
+Any item other than none forces verification.
+
+## The verification rule
+
+For changes with deterministic tests: the failure first (RED), then the pass
+(GREEN), then a refactor with bounded checks. A command that exits without
+error does not prove the goal was met: the result is contrasted against the
+request.
+
+For every command or option the change touches, one test fixes the previous
+behaviour. When the change touches shared code that another unnamed command
+also uses, a differential check against the base commit.
+
+## Memory
+
+Before exploring, query the persistent memory for prior decisions, conventions
+and bugs. After an error or a correction, save the durable lesson with `What`,
+`Why`, `Where` and `Learned`.

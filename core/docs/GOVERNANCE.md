@@ -161,8 +161,10 @@ Eliminate polling and BI dashboards through push-based alerts in the EPE (functi
     collapse/expand/zoom). Source = `.md` (readable as-is in the repo). Published
     on Pages for full interactivity. Node required only in CI, never local.
   - **D2** → architecture diagrams / flows / containers. Renders to **SVG**
-    (static image). Go binary, no Node. Colors/typeface from `theme` in
-    `src/config.yaml` (brand: carbon `#2B2D29` + raw `#F3F0E7`, Courier Prime).
+    (static image). Go binary, no Node. Colors/typeface from the project
+    theme in `.harness/theme.yaml` (brand: carbon `#2B2D29` + raw `#F3F0E7`,
+    Courier Prime). D2 is installed by the **harness** (the tools its skills
+    need), not by the dev environment.
   - **Mermaid** → dropped (D2 cleaner, avoids Node locally).
 
 - **Automation (automatic + free):** on push, a GitHub Action

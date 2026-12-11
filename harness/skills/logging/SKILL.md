@@ -1,9 +1,6 @@
 ---
-id: "logging"
-name: "Logging"
+name: logging
 description: "HOW to implement structured logging. Use Wide Event pattern: one unit = one structured JSON event upon completion."
-scope: "Logging implementation"
-activation: "When implementing logs"
 tags: [logging, json, observability]
 allowed-tools: [Read, Write]
 ---
