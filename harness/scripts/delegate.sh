@@ -8,11 +8,17 @@
 # level and the tools. The tools are canonical verbs, mapped here to the tools
 # of Pi: read, write, edit, glob to find, grep, bash.
 #
+# The body of the contract IS the role: what it reads, what it does not do
+# and what it returns. The child only receives a prompt file, so the body is
+# composed in front of the prompt of the parent: the role first, the request
+# after, separated by a blank line.
+#
 # The child runs in its own worktree, so its changes never touch the tree of
 # the parent. The parent reviews the diff and integrates.
 #
 # With --dry-run the exact command is printed and nothing runs: no worktree is
-# created and no model is called.
+# created and no model is called. The composed prompt is printed too, and the
+# temporary file that holds it is removed when the script exits.
 #
 # Exit codes:
 #   0  ok
@@ -58,6 +64,20 @@ fm_get() {
                 exit
             }
         }
+    ' "$1"
+}
+
+# The body of the contract: the file without its frontmatter.
+#
+# The frontmatter is the first `---` line and everything up to the second one:
+# it carries the routing of the role (name, model, thinking, tools), not the
+# role itself. The body IS the role, so it is what the child reads.
+contract_body() {
+    awk '
+        NR == 1 && $0 ~ /^---[ \t]*$/ { fm = 1; next }
+        fm && $0 ~ /^---[ \t]*$/ { fm = 0; next }
+        fm { next }
+        { print }
     ' "$1"
 }
 
@@ -197,7 +217,7 @@ fi
 
 if [ ! -e "$prompt" ] || [ ! -r "$prompt" ]; then
     err "prompt file not readable: ${prompt}"
-    exit "$EXIT_PRECONDITION"
+    exit "$EXIT_USAGE"
 fi
 
 if ! command -v pi >/dev/null 2>&1; then
@@ -226,22 +246,45 @@ fi
 prompt_dir="$(CDPATH='' cd -- "$(dirname -- "$prompt")" && pwd)"
 prompt_abs="${prompt_dir}/$(basename -- "$prompt")"
 
+# The prompt of the child is the body of the contract and then the prompt of
+# the parent, separated by a blank line. The body comes first: the contract
+# defines the role, and the parent does not overwrite it.
+body="$(contract_body "$contract")"
+
+if [ "$dry_run" -eq 1 ]; then
+    # The dry run leaves nothing behind: the composed prompt is a temporary
+    # file that is removed when the script exits.
+    composed_prompt="$(mktemp "${TMPDIR:-/tmp}/prim-delegate-prompt-XXXXXX")"
+    trap 'rm -f -- "$composed_prompt"' EXIT INT TERM
+else
+    if [ -z "$worktree" ]; then
+        tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/prim-delegate-XXXXXX")"
+        worktree="${tmp_root}/worktree"
+    else
+        tmp_root="$(dirname -- "$worktree")"
+    fi
+    composed_prompt="${tmp_root}/prompt-${role}.md"
+fi
+
+if ! {
+    printf '%s\n\n' "$body"
+    cat -- "$prompt_abs"
+} >"$composed_prompt"; then
+    err "could not write the composed prompt: ${composed_prompt}"
+    exit "$EXIT_PRECONDITION"
+fi
+
 set -- --model "$model"
 if [ -n "$thinking" ]; then
     set -- "$@" --thinking "$thinking"
 fi
-set -- "$@" --tools "$tools" -p "@${prompt_abs}"
+set -- "$@" --tools "$tools" -p "@${composed_prompt}"
 
 if [ "$dry_run" -eq 1 ]; then
     print_cmd pi "$@"
+    printf 'composed prompt: %s\n' "$composed_prompt"
+    cat -- "$composed_prompt"
     exit "$EXIT_OK"
-fi
-
-if [ -z "$worktree" ]; then
-    tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/prim-delegate-XXXXXX")"
-    worktree="${tmp_root}/worktree"
-else
-    tmp_root="$(dirname -- "$worktree")"
 fi
 
 if ! git -C "$repo_root" worktree add --detach "$worktree" HEAD >/dev/null; then
@@ -256,5 +299,6 @@ status=0
 
 printf 'output: %s\n' "$output"
 printf 'worktree: %s\n' "$worktree"
+printf 'prompt: %s\n' "$composed_prompt"
 
 exit "$status"
