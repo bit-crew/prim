@@ -258,8 +258,12 @@ export default function engramEnsure(pi: ExtensionAPI): void {
 /// builtin `-builtin:codemode` de Pi (eso solo lo hace la instalacion
 /// completa, donde choca con el codemode de gentle-pi). NO toca el switch de
 /// RDD ni el review nativo.
+///
+/// El modo instala el contenido del repo: las instrucciones (el ODD propio,
+/// con el Memory Protocol ya adentro) y los contratos de rol. El agente se
+/// rige por las reglas del repo, no por las de gentle.
 pub fn install_memory_only() {
-    note("Modo memoria: solo Engram (sin gentle-ai, gentle-pi, skills ni theme).");
+    note("Modo memoria: Pi + Engram + el contenido del repo (sin gentle-ai, gentle-pi, skills externas ni theme).");
 
     // 1. Pi es el runtime: sin el no hay agente que use la memoria.
     install_pi();
@@ -282,13 +286,9 @@ pub fn install_memory_only() {
     // 5. El guard: si alguien apago el daemon a mano, la extension lo levanta.
     install_engram_guard(&home);
 
-    // 6. El protocolo de memoria en AGENTS.md (respaldo para los subagentes:
-    //    si Pi no reporta ninguna tool `mem_*` activa, el protocolo no se
-    //    inyecta en el prompt).
-    install_memory_protocol(&home);
-
-    // 7. Los contratos de rol, para que los roles existan como agentes de Pi.
-    install_role_contracts_from_repo(&pi_agent_dir(&home));
+    // 6. El contenido del repo: las instrucciones (el ODD propio, con el
+    //    Memory Protocol adentro) y los contratos de rol. Un solo clon.
+    install_repo_content(&pi_agent_dir(&home));
 
     note("Modo memoria listo.");
 }
@@ -572,41 +572,6 @@ fn install_engram_guard(home: &Path) {
     note(&format!("Guard de Engram instalado en {}", file.display()));
 }
 
-/// Escribe el protocolo de memoria en AGENTS.md.
-///
-/// En la region administrada va SOLO el Memory Protocol: este modo es memoria
-/// sin harness, sin las instrucciones de ODD ni el resto del instruction set.
-///
-/// Sirve como respaldo para los subagentes: el README de gentle-engram
-/// aclara que si Pi reporta que no hay ninguna tool `mem_*` activa, el
-/// protocolo NO se inyecta en el prompt; por eso la copia en AGENTS.md importa.
-fn install_memory_protocol(home: &Path) {
-    let dir = pi_agent_dir(home);
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("AGENTS.md");
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
-    let updated = upsert_region(&existing, memory_protocol_body());
-    if updated == existing {
-        note("AGENTS.md: el bloque de memoria ya esta al dia.");
-        return;
-    }
-    if std::fs::write(&path, &updated).is_ok() {
-        note(&format!(
-            "Protocolo de memoria escrito en {}",
-            path.display()
-        ));
-    } else {
-        note("fallo escribiendo AGENTS.md (continuo)");
-    }
-}
-
-/// El cuerpo de la region administrada en el modo memoria.
-///
-/// Solo el Memory Protocol: nada de ODD, nada del instruction set.
-fn memory_protocol_body() -> &'static str {
-    ODD_MEMORY_STEPS.trim_end()
-}
-
 // --- curation ---------------------------------------------------------------
 
 /// Pi's agent config dir, where AGENTS.md lives.
@@ -698,10 +663,15 @@ fn resolve_agents(manifest: &Manifest, wanted: &[String]) -> Vec<String> {
 /// The managed content lives in a marked region that is replaced on every
 /// install, so the file does not grow. Content outside the region is never
 /// touched.
-fn install_instructions(manifest: &Manifest, content: &Path, agent_dir: &Path) {
+/// El cuerpo del bloque administrado: las instrucciones del agente, con el
+/// placeholder del Memory Protocol ya reemplazado por su texto.
+///
+/// El Memory Protocol viaja con las instrucciones a proposito: es el respaldo
+/// para los subagentes, a los que el README de gentle-engram aclara que el
+/// protocolo NO se inyecta en el prompt.
+fn instruction_body(manifest: &Manifest, content: &Path) -> String {
     let Some(agent) = manifest.agent(PI_AGENT) else {
-        note("el manifest no declara el agente pi (continuo).");
-        return;
+        return String::new();
     };
     let mut body = String::new();
     for (id, file) in manifest.instruction_files(agent) {
@@ -714,6 +684,15 @@ fn install_instructions(manifest: &Manifest, content: &Path, agent_dir: &Path) {
         body.push_str(&text.replace("<!-- ODD_MEMORY -->\n", ODD_MEMORY_STEPS));
         body.push_str("\n\n");
     }
+    body
+}
+
+fn install_instructions(manifest: &Manifest, content: &Path, agent_dir: &Path) {
+    if manifest.agent(PI_AGENT).is_none() {
+        note("el manifest no declara el agente pi (continuo).");
+        return;
+    }
+    let body = instruction_body(manifest, content);
 
     let path = agent_dir.join("AGENTS.md");
     let _ = std::fs::create_dir_all(agent_dir);
@@ -880,15 +859,23 @@ fn copy_role_contracts(roles_dir: &Path, target: &Path) -> usize {
     copied
 }
 
-/// Copia los contratos de rol desde el repo clonado.
+/// Instala el contenido del repo en el home del agente: las instrucciones
+/// (el ODD propio, con el Memory Protocol adentro) y los contratos de rol.
 ///
-/// El modo memoria tambien deja los roles disponibles como agentes de Pi.
-fn install_role_contracts_from_repo(agent_dir: &Path) {
+/// Un solo clon. En el modo memoria el agente se rige por las reglas del
+/// repo, no por las de gentle.
+fn install_repo_content(agent_dir: &Path) {
     let Some(content) = clone_content() else {
-        note("no se pudo clonar prim para los contratos de rol (continuo).");
+        note("no se pudo clonar prim para las instrucciones y los contratos (continuo).");
         return;
     };
-    install_role_contracts(&content, agent_dir);
+    match Manifest::load(&content.join("manifest.toml")) {
+        Ok(manifest) => {
+            install_instructions(&manifest, &content, agent_dir);
+            install_role_contracts(&content, agent_dir);
+        }
+        Err(message) => note(&format!("{message} (continuo).")),
+    }
     let _ = std::fs::remove_dir_all(&content);
 }
 
@@ -1026,9 +1013,9 @@ fn pipe_to(program: &str, script: &str) -> bool {
 mod tests {
     use super::{
         copy_role_contracts, engram_asset_name, engram_asset_url, engram_checksums_url,
-        expected_sha256, memory_protocol_body, render_engram_unit, resolve_agents,
-        strip_frontmatter, tar_entry_in_listing, upsert_region, ENGRAM_GUARD_EXTENSION,
-        ENGRAM_VERSION, REGION_BEGIN, REGION_END,
+        expected_sha256, instruction_body, render_engram_unit, resolve_agents, strip_frontmatter,
+        tar_entry_in_listing, upsert_region, ENGRAM_GUARD_EXTENSION, ENGRAM_VERSION,
+        ODD_MEMORY_STEPS, REGION_BEGIN, REGION_END,
     };
     use crate::manifest::Manifest;
     use std::path::Path;
@@ -1216,15 +1203,36 @@ role = "oas"
         assert!(body.contains("disable_builtin_codemode"));
     }
 
-    /// La region del modo memoria es SOLO el Memory Protocol.
+    /// El cuerpo de las instrucciones lleva el Memory Protocol adentro: el
+    /// placeholder del documento se reemplaza al escribir, asi el ODD propio
+    /// viaja con su politica de memoria.
     #[test]
-    fn the_memory_region_is_only_the_protocol() {
-        let body = memory_protocol_body();
-        assert!(body.contains("persistent memory (Engram)"));
-        assert!(!body.contains("Principios"));
-        assert!(!body.contains("Organic Driven Development"));
-        assert!(!body.contains("Technology Stack"));
-        assert!(!body.contains("ODD"));
+    fn the_instruction_body_carries_the_memory_protocol() {
+        let base = scratch("instruction-body");
+        std::fs::create_dir_all(base.join("common/instructions")).expect("dir");
+        std::fs::write(
+            base.join("common/instructions/odd.md"),
+            "---\nname: odd\n---\n\nSteps.\n<!-- ODD_MEMORY -->\nMore.\n",
+        )
+        .expect("odd.md");
+        std::fs::write(
+            base.join("manifest.toml"),
+            "schema = \"v2\"\n\n[[agents]]\nid = \"pi\"\nrole = \"cag\"\ninstructions = [\"odd\"]\n\n[[instructions]]\nid = \"odd\"\nfile = \"common/instructions/odd.md\"\nscope = \"common\"\nalways = true\n",
+        )
+        .expect("manifest");
+
+        let manifest = Manifest::load(&base.join("manifest.toml")).expect("manifest");
+        let body = instruction_body(&manifest, &base);
+
+        assert!(
+            !body.contains("<!-- ODD_MEMORY -->"),
+            "el placeholder se reemplaza: {body}"
+        );
+        assert!(
+            body.contains(ODD_MEMORY_STEPS),
+            "el Memory Protocol va adentro del ODD"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// El binario del tarball se busca por nombre, entre los archivos de mas.
@@ -1395,7 +1403,10 @@ role = "oas"
             if path.extension().and_then(|e| e.to_str()) != Some("md") {
                 continue;
             }
-            let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+            let name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
             if name == "README" {
                 continue;
             }
