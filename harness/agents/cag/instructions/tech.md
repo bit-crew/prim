@@ -1,62 +1,38 @@
 ---
 inclusion: always
 name: technology-stack
-description: Frameworks, libraries, and development tools used in this workspace.
+description: Paradigmas, stack y herramientas usadas en este workspace.
 ---
 
 # Technology Stack
 
-## Primary Tools
+## Paradigmas Recomendados
 
-- **Polars** — Fast DataFrame library for Python
-- **Apache Spark** — Distributed processing (via PySpark)
-- **DuckDB** — SQL on Parquet files
+| Lenguaje   | Primera eleccion | Segunda eleccion | Tercera eleccion | Evitar como enfoque principal                   |
+| ---------- | ---------------- | ---------------- | ---------------- | ----------------------------------------------- |
+| **Rust**   | Funcional        | Data-Oriented    | Imperativo       | OOP tradicional, abstracciones innecesarias     |
+| **Go**     | Procedimental    | Event-Driven     | Data-Oriented    | OOP jerarquico, abstracciones excesivas         |
+| **Python** | Funcional        | Vectorial        | Data-Oriented    | OOP excesivo, procesamiento elemento a elemento |
 
-## Python 3.12+
+- **Rust**: Funcional + Data-Oriented. Zero-copy, Borrowing en lugar de clonar,
+  Streaming, SIMD, Async para I/O.
+- **Go**: Procedimental + Event-Driven. Goroutines limitadas, Channels cuando
+  aporten valor, Backpressure, Streaming.
+- **Python**: Funcional + Vectorial (NumPy, Polars, PyArrow). Evitar loops Python
+  para procesamiento masivo, usar Arrow, Generadores para streaming, AsyncIO.
 
-- ruff (linting)
-- mypy (type checking)
-- pytest (testing)
-- pre-commit (hooks)
+## Modelos de Procesamiento transversales
 
-## Tool Patterns
+- Streaming / Pipeline: Grandes volumenes sin cargar todo en memoria.
+- Event-Driven: APIs, workers y procesamiento asincrono.
+- Vectorized / Array Programming: Procesamiento masivo de datos.
+- Functional Core, Imperative Shell: Logica sencilla, testeable y pocos efectos
+  secundarios.
 
-### Polars
-```python
-# Schema en read
-pl.read_csv("file.csv", schema={"a": pl.Int64})
+## Conclusion
 
-# Conditional
-pl.when(cond).then(val).otherwise(null)
-
-# Lazy execution
-df.lazy().filter(...).select(...).collect()
-```
-
-### Spark
-```python
-# Use DataFrame API only
-from pyspark.sql.functions import broadcast
-result = big_df.join(broadcast(small_df), "key")
-```
-
-### DuckDB
-```python
-# Reusable logic
-CREATE VIEW name AS ...
-
-# Export
-COPY table TO 'output.parquet' (FORMAT PARQUET)
-```
-
-## Quality Commands
-
-```bash
-ruff check .
-ruff format .
-mypy .
-```
-
-## No Services
-
-Prefer packages over running services unless strictly required.
+Functional Programming + Data-Oriented Design + Streaming + Event-Driven, con
+programacion imperativa unicamente donde los efectos secundarios y el control de
+ejecucion lo requieran. No necesitas una arquitectura sofisticada. Necesitas una
+arquitectura pequena, eficiente, predecible y que un agente pueda entender y
+modificar sin reconstruir diez capas.

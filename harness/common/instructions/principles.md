@@ -7,14 +7,31 @@ inclusion: always
 
 Valen para cualquier agente: el que programa y el asistente.
 
-## Minimalismo
+## Minimalist Engineering
 
-- Short is better. Menos líneas es menos mantenimiento.
-- YAGNI: no implementes hasta que haga falta de verdad.
-- KISS: sin ingenierismo.
-- DRY (regla del 3): no abstraigas hasta que la lógica se repita 3 veces.
-- No abstracciones de abstracciones.
-- No modularices lo que no lo necesita: un archivo, no cinco.
+1. **KISS:** la solucion mas sencilla que resuelva el problema.
+2. **YAGNI:** no implementar funcionalidades hipoteticas.
+3. **DRY:** evitar duplicaciones reales, sin crear abstracciones prematuras.
+4. **Functional First:** minimizar estado mutable y efectos secundarios.
+5. **Data-Oriented:** optimizar estructuras y movimientos de datos.
+6. **Resource Efficiency:** memoria, CPU, I/O y allocations.
+7. **Explicit over Abstract:** flujo explicito antes que capas innecesarias.
+8. **Composition over Inheritance:** composicion sencilla, sin jerarquias.
+9. **Streaming over Buffering:** procesar progresivamente cuando sea posible.
+10. **Measure before Optimize:** medir antes de introducir complejidad.
+
+## Desarrollo impulsado por agentes
+
+- Evitar imponer SOLID como una lista de reglas obligatorias. En su lugar,
+  establecer restricciones concretas:
+- Menos modulos, no mas modulos por defecto.
+- Menos archivos y dependencias.
+- Funciones pequenas, pero no fragmentacion artificial.
+- Tipos explicitos donde aporten garantias.
+- Sin interfaces de una sola implementacion salvo necesidad real.
+- Sin factories, managers, adapters o wrappers innecesarios.
+- Sin capas de abstraccion que solamente deleguen llamadas.
+- Sin patrones de diseño por obligación.
 
 ## Recursos
 
