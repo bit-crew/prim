@@ -1,0 +1,33 @@
+#!/bin/sh
+# Hook de git: Valida que el mensaje siga Conventional Commits.
+# Se activa una vez por clon con: git config core.hooksPath .githooks
+
+set -eu
+
+commit_msg_file="$1"
+
+# Ignorar commits de merge generados por git.
+if grep -q "^Merge branch" "$commit_msg_file"; then
+    exit 0
+fi
+
+# Leer la primera línea sin comentarios
+subject=$(grep -v '^#' "$commit_msg_file" | head -n 1 || true)
+
+# Si esta vacio (abortando commit), dejarlo pasar (git ya lo aborta solo)
+if [ -z "$subject" ]; then
+    exit 0
+fi
+
+# Regex: tipo, scope opcional en minusculas/guiones, dos puntos, espacio,
+# primera letra alfanumerica. Cero emojis.
+pattern="^(feat|fix|docs|style|refactor|perf|test|chore|ci|build|revert)(\([a-z0-9_-]+\))?: [a-zA-Z0-9].*"
+
+if ! printf "%s\n" "$subject" | grep -qE "$pattern"; then
+    echo "ERROR: El mensaje de commit no sigue Conventional Commits." >&2
+    echo "Formato: tipo(scope): descripcion (sin emojis)" >&2
+    echo "Actual:  $subject" >&2
+    exit 1
+fi
+
+exit 0
