@@ -18,6 +18,10 @@
 # Install only the skills (no agent runtime):
 #   curl -fsSL .../harness/install.sh | sh -s -- --skills-only
 #
+# Install only Engram (memory), with Pi as the runtime (no gentle-ai, no
+# gentle-pi, no skills, no theme):
+#   curl -fsSL .../harness/install.sh | sh -s -- --memory-only
+#
 # Install for a given agent (the default is every agent in the manifest):
 #   curl -fsSL .../harness/install.sh | sh -s -- --agents pi
 #

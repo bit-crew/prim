@@ -12,6 +12,7 @@
 //! Subcommands:
 //!   (none)        install the agent runtime + skills + curation
 //!   --skills-only install only the skills (no runtime), for lighter setups
+//!   --memory-only install only Engram (memory), with Pi as runtime
 //!   update        update external skills to latest (`skills update`)
 //!   uninstall     remove managed skills
 //!
@@ -59,15 +60,39 @@ fn err(msg: &str) {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (agents, rest) = split_agents_arg(&args);
-    let result = match rest.first().map(String::as_str) {
-        Some("update") => run_update(),
-        Some("uninstall") => run_uninstall(),
-        Some("--skills-only") | Some("skills-only") => run_skills_only(),
-        _ => run_install(agents.as_deref()),
+    let result = match classify(&rest) {
+        Subcommand::Update => run_update(),
+        Subcommand::Uninstall => run_uninstall(),
+        Subcommand::SkillsOnly => run_skills_only(),
+        Subcommand::MemoryOnly => run_memory_only(),
+        Subcommand::Install => run_install(agents.as_deref()),
     };
     if let Err(e) = result {
         err(&format!("fallo: {e}"));
         std::process::exit(1);
+    }
+}
+
+/// El subcomando que pide la linea de argumentos.
+#[derive(Debug, PartialEq, Eq)]
+enum Subcommand {
+    Install,
+    Update,
+    Uninstall,
+    SkillsOnly,
+    MemoryOnly,
+}
+
+/// Que subcomando es: el primero de los argumentos que no son `--agents`.
+///
+/// Sin subcomando, la instalacion completa (runtime + skills + curaduria).
+fn classify(rest: &[String]) -> Subcommand {
+    match rest.first().map(String::as_str) {
+        Some("update") => Subcommand::Update,
+        Some("uninstall") => Subcommand::Uninstall,
+        Some("--skills-only") | Some("skills-only") => Subcommand::SkillsOnly,
+        Some("--memory-only") | Some("memory-only") => Subcommand::MemoryOnly,
+        _ => Subcommand::Install,
     }
 }
 
@@ -126,6 +151,15 @@ fn run_skills_only() -> io::Result<()> {
         None => err("no se pudo clonar prim (continuo)."),
     }
     ok("Skills instaladas/actualizadas en ~/.agents/skills (solo skills).");
+    Ok(())
+}
+
+/// Install only Engram (the memory), with Pi as the runtime.
+///
+/// Memory without harness: no gentle-ai, no gentle-pi, no skills, no theme.
+fn run_memory_only() -> io::Result<()> {
+    agent::install_memory_only();
+    ok("Engram instalado y configurado (solo memoria).");
     Ok(())
 }
 
@@ -406,7 +440,7 @@ fn download_model(dir: &Path, name: &str, url: &str, sha256: &str) {
 }
 
 /// The sha256 of a file, in hex.
-fn sha256_of(path: &Path) -> Result<String, String> {
+pub(crate) fn sha256_of(path: &Path) -> Result<String, String> {
     let output = Command::new("sha256sum")
         .arg(path)
         .output()
@@ -432,7 +466,7 @@ fn d2_arch() -> Option<&'static str> {
 }
 
 /// Mark a file as executable.
-fn set_executable(path: &Path) {
+pub(crate) fn set_executable(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
 }
@@ -659,7 +693,7 @@ fn run_npx(args: &[&str]) -> bool {
     cmd.status().map(|s| s.success()).unwrap_or(false)
 }
 
-fn run_ok(program: &str, args: &[&str]) -> bool {
+pub(crate) fn run_ok(program: &str, args: &[&str]) -> bool {
     Command::new(program)
         .args(args)
         .status()
@@ -736,7 +770,7 @@ pub(crate) fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{asset_suffix, parse_agents, split_agents_arg};
+    use super::{asset_suffix, classify, parse_agents, split_agents_arg, Subcommand};
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
@@ -796,6 +830,26 @@ mod tests {
             let got = parse_agents(list);
             let expected: Vec<String> = expected.iter().map(|x| x.to_string()).collect();
             assert_eq!(got, expected, "{name}");
+        }
+    }
+
+    /// El subcomando se reconhece por su verbo: el modo memoria no cae en la
+    /// instalacion por defecto.
+    #[test]
+    fn the_subcommand_is_classified() {
+        let cases: Vec<(&str, Subcommand)> = vec![
+            ("--memory-only", Subcommand::MemoryOnly),
+            ("memory-only", Subcommand::MemoryOnly),
+            ("--skills-only", Subcommand::SkillsOnly),
+            ("skills-only", Subcommand::SkillsOnly),
+            ("update", Subcommand::Update),
+            ("uninstall", Subcommand::Uninstall),
+            ("", Subcommand::Install),
+            ("--otra-cosa", Subcommand::Install),
+        ];
+        for (arg, expected) in cases {
+            let got = classify(&s(&[arg]));
+            assert_eq!(got, expected, "{arg}");
         }
     }
 
