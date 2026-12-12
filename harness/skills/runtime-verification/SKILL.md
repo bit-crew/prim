@@ -42,3 +42,10 @@ In the conversation, state ONLY:
 2. The exit code.
 3. The first 10 and last 10 lines of the output.
 4. The path to the full log.
+
+## Visual Artifacts
+When the output of the work is visual (a diagram, a chart, a rendered page, a screenshot), looking at it is part of the verification.
+1. Generate the artifact with the `visual` tool.
+2. Read the resulting image file with `read`, so the model actually LOOKS at it.
+3. Fix what the image shows and regenerate. Do not describe an artifact you have not seen.
+4. The receipt names the image file that was inspected.

@@ -22,7 +22,23 @@ Run this on every request:
    or ask one concrete question for a genuine product decision. Do not guess on
    high-consequence unknowns.
 
-4. **Classify by size** — *Small* when the work is understood, its risk is
+3. **Resolve uncertainty** — For a real, named uncertainty: do focused research,
+   or ask one concrete question for a genuine product decision. Do not guess on
+   high-consequence unknowns. When the uncertainty spans several decisions, use
+   the `grilling` skill: it interviews in rounds, each round asks the whole
+   frontier of open decisions with a recommended answer, and the facts are the
+   agent's job while the decisions are the human's.
+
+4. **Design gate** — Before implementing a change that is not trivial (it
+   touches more than one module, or the design has more than one valid shape),
+   the agent presents the design: the shape of the change, the files it will
+   touch, the checks it will pass, and the alternatives it discarded. Then it
+   stops and waits. The human answers "approved" or names the change. Only after
+   the approval the agent writes the plan and starts to implement. If the
+   design turns out to be wrong, the agent returns to the gate with the new
+   evidence. Small changes do not pass through the gate.
+
+5. **Classify by size** — *Small* when the work is understood, its risk is
    contained, and it could be resumed from the request plus `git diff`. *Large*
    only when that resume test fails. Small work runs inline with no plan; large
    work gets a short explicit plan before the first change. Counts of files,
@@ -39,7 +55,9 @@ sections.
 
 - `## Specs` — the specs, each with an `S#` and the words of the request,
   quoted.
-- `## Tasks` — one row per work unit: ID, specs, route, commit.
+- `## Tasks` — one row per work unit: ID, specs, route, commit, and the
+  verification command the unit must pass. The command is what the unit is
+  judged by, so it is written before the work starts.
 - `## Log` — the history. L1 is the original request, textual.
 
 ## Delegation: a child process
@@ -49,10 +67,11 @@ parent starts another `pi` with a written prompt and the tools of the role:
 
     pi --model <model> --thinking <level> --tools <tools> -p @<prompt.md>
 
-The model and the tools come from the role contract (`harness/roles/<role>.md`):
-the model in the frontmatter, and the canonical verbs mapped to the tools of
-Pi (read, write, edit, glob to find, grep, bash). The prompt file is passed by
-reference (`@file`): the child reads the document itself.
+The model and the tools come from the task class (`harness/manifest.toml`,
+`[[classes]]`): `low`, `code` and `high` map to a model and a thinking level,
+and the canonical verbs are mapped to the tools of Pi (read, write, edit, glob to
+find, grep, bash). The prompt file is passed by reference (`@file`): the child
+reads the document itself.
 
 The parent passes the prompt file by reference (the document name, the task,
 the `S#` to cover), never by paraphrase, and asks the child to answer which

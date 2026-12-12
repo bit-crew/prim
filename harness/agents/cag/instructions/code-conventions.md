@@ -22,6 +22,7 @@ apply to every agent live in `common/instructions/principles.md`.
 - No abstractions of abstractions.
 - No interfaces, factories, or deep inheritance.
 - No premature abstractions.
+- The smallest complete change is the rule of the `ponytail` skill: it lives there, not here.
 
 ## 1. Vectorized > Functional
 - Always prefer vectorized/columnar operations over iteration.
@@ -94,6 +95,8 @@ result = df.with_columns(
 - Limits: <500 lines per module, <50 lines per function.
 - Private helpers at beginning or end of file.
 - Flat is better than nested.
+- The smallest complete change is the rule of the `ponytail` skill. The tree
+  below shows the shape; the skill says when the split is worth it.
 
 ```
 # BAD: Unnecessary separation
