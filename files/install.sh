@@ -278,9 +278,11 @@ rotate_smb_password() {
     fi
     SMB_PASSWORD_SET=true
     log "clave SMB generada para '$SMB_USER' (48 chars, aleatoria, 192 bits)."
-    log "  $pw"
+    # The secret is NOT printed here: it would land in the scrollback and in any
+    # log that captures the install output (S5). The human reads it with
+    # `prim files password`.
     log "  guardada en $CRED_FILE (permiso 600). Volvela a ver con: prim files password"
-    log "  Copiala al keychain del iPhone; despues no hace falta volver a escribirla."
+    log "  Copiala al keychain del iPhone con: prim files password"
 }
 
 write_receipt() {
