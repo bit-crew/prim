@@ -208,3 +208,8 @@ scope = "cag"
 id = "code-navigation"
 dir = "skills/code-navigation"
 scope = "cag"
+
+[[skills]]
+id = "groma"
+dir = "skills/groma"
+scope = "cag"
