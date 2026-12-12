@@ -18,11 +18,17 @@
 # With --dry-run the plan is printed and nothing runs: no worktree is created
 # and no model is called.
 #
+# The two judges are two classes of the manifest, not two roles: the manifest
+# says which model each class takes, and delegate.sh resolves it. The two
+# classes must land on two different models, otherwise the second judge is
+# not a second opinion.
+#
 # Exit codes:
 #   0  both judges produced a report
 #   1  a judge failed or produced no report
 #   2  usage error (bad option, bad base, unreadable request)
-#   3  precondition not met (a judge contract is missing)
+#   3  precondition not met (a class does not resolve, or both resolve to the
+#      same model)
 
 set -eu
 
@@ -32,6 +38,13 @@ EXIT_USAGE=2
 EXIT_PRECONDITION=3
 
 PROG="$(basename "$0")"
+
+# The class of each judge.
+JUDGE_A_CLASS="high"
+JUDGE_B_CLASS="code"
+
+# The tools of a judge: it reads the frozen tree and writes the report.
+JUDGE_TOOLS="read,glob,grep,bash"
 
 err() {
     printf '%s: %s\n' "$PROG" "$1" >&2
@@ -47,15 +60,6 @@ Usage: judgment.sh [--base <ref>] [--request <file>] [--out <dir>] [--dry-run]
                    (default: a temporary directory outside the repository)
   --dry-run        print what would run and run nothing
 EOF
-}
-
-# The body of a role contract: the frontmatter is dropped.
-contract_body() {
-    awk '
-        NR == 1 && $0 ~ /^---[ \t]*$/ { fm = 1; next }
-        fm && $0 ~ /^---[ \t]*$/ { fm = 0; body = 1; next }
-        body { print }
-    ' "$1"
 }
 
 # The value the delegate script prints for a key: "output: <path>".
@@ -156,21 +160,6 @@ if [ ! -f "$delegate_script" ]; then
     exit "$EXIT_PRECONDITION"
 fi
 
-for contract in "$contract_a" "$contract_b"; do
-    if [ ! -f "$contract" ]; then
-        err "judge contract not found: ${contract}"
-        exit "$EXIT_PRECONDITION"
-    fi
-done
-
-# The two judges are the same judgment. Their bodies must be identical.
-body_a="$(contract_body "$contract_a")"
-body_b="$(contract_body "$contract_b")"
-if [ "$body_a" != "$body_b" ]; then
-    err "the judge contracts do not share the same body: ${contract_a}, ${contract_b}"
-    exit "$EXIT_PRECONDITION"
-fi
-
 # The output directory holds the frozen tree, the prompt and the reports.
 if [ "$out_is_set" -eq 1 ]; then
     if [ -z "$out" ]; then
@@ -208,8 +197,8 @@ if [ -z "$frozen_hash" ]; then
 fi
 
 # 2. One prompt for both judges: the frozen tree, its hash and the request.
-# The body of the contract is NOT here: delegate.sh composes it in front of
-# this prompt, so the role reaches the child.
+# Both judges read the SAME prompt, so the criteria are the same: the
+# difference between them is the model, not the question.
 {
     printf '# Judgment\n\n'
     printf 'You are the judge of one frozen change.\n\n'
@@ -226,19 +215,44 @@ fi
     fi
 } >"$prompt_file"
 
+# The model of a class, as delegate.sh resolves it.
+#
+# The delegate script is the one that reads the manifest, so the route is
+# resolved there and not parsed a second time here.
+class_model() {
+    rendered="$("$delegate_script" --class "$1" --tools "$JUDGE_TOOLS" -p "$prompt_file" --dry-run)" || return 1
+    printf '%s\n' "$rendered" | sed -n '1s/^pi --model \([^ ]*\).*/\1/p'
+}
+
+model_a="$(class_model "$JUDGE_A_CLASS")" || model_a=""
+model_b="$(class_model "$JUDGE_B_CLASS")" || model_b=""
+
+if [ -z "$model_a" ] || [ -z "$model_b" ]; then
+    err "a judge class does not resolve to a model: ${JUDGE_A_CLASS}, ${JUDGE_B_CLASS}"
+    exit "$EXIT_PRECONDITION"
+fi
+
+# The two judges are the same judgment, run by two different minds. If both
+# classes take the same model, the second judge is the first one again.
+if [ "$model_a" = "$model_b" ]; then
+    err "both judges resolve to the same model (${model_a}); the judgment would not be independent"
+    exit "$EXIT_PRECONDITION"
+fi
+
 if [ "$dry_run" -eq 1 ]; then
     printf 'judgment: base %s\n' "$base"
     printf 'judgment: frozen tree %s\n' "$frozen_file"
     printf 'judgment: sha256 %s\n' "$frozen_hash"
     printf 'judgment: prompt %s\n' "$prompt_file"
-    for role in judge-a judge-b; do
-        printf 'judgment: %s\n' "$role"
-        printf '  %s --class <class> --tools ... -p %s\n' "$delegate_script" "$prompt_file"
+    for judge in "judge-a:${JUDGE_A_CLASS}" "judge-b:${JUDGE_B_CLASS}"; do
+        name="${judge%%:*}"
+        class="${judge#*:}"
+        printf 'judgment: %s (class %s)\n' "$name" "$class"
         cmd=""
-        if cmd="$("$delegate_script" --class high --tools read,glob,grep,bash -p "$prompt_file" --dry-run 2>&1)"; then
+        if cmd="$("$delegate_script" --class "$class" --tools "$JUDGE_TOOLS" -p "$prompt_file" --dry-run 2>&1)"; then
             printf '%s\n' "$cmd"
         else
-            err "could not render the command of ${role}: ${cmd}"
+            err "could not render the command of ${name}: ${cmd}"
             exit "$EXIT_PRECONDITION"
         fi
     done
@@ -247,10 +261,10 @@ if [ "$dry_run" -eq 1 ]; then
 fi
 
 # 3. Both judges, in parallel, over the same frozen file.
-  "$delegate_script" --class high --tools read,glob,grep,bash -p "$prompt_file" \
+  "$delegate_script" --class "$JUDGE_A_CLASS" --tools "$JUDGE_TOOLS" -p "$prompt_file" \
     >"${out_dir}/judge-a.delegate.out" 2>"${out_dir}/judge-a.delegate.err" &
 pid_a=$!
-  "$delegate_script" --class code --tools read,glob,grep,bash -p "$prompt_file" \
+  "$delegate_script" --class "$JUDGE_B_CLASS" --tools "$JUDGE_TOOLS" -p "$prompt_file" \
     >"${out_dir}/judge-b.delegate.out" 2>"${out_dir}/judge-b.delegate.err" &
 pid_b=$!
 
