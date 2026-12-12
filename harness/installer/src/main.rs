@@ -21,16 +21,13 @@ use std::process::Command;
 
 mod agent;
 mod manifest;
+mod receipt;
 
 const BLUE: &str = "\x1b[1;34m";
 const GREEN: &str = "\x1b[1;32m";
 const RED: &str = "\x1b[1;31m";
 const RESET: &str = "\x1b[0m";
 
-/// The monorepo, cloned (sparse) to learn the names of the own skills.
-const SKILLS_REPO: &str = "https://github.com/bit-crew/prim.git";
-/// Subpath inside the monorepo holding this component's skills.
-const SKILLS_SUBPATH: &str = "harness/skills";
 /// Where the release publishes the tools (the binaries the agents need).
 const RELEASE_BASE: &str = "https://github.com/bit-crew/prim/releases/download/latest";
 
@@ -124,6 +121,7 @@ fn run_skills_only() -> io::Result<()> {
     let home = dirs::home_dir().ok_or_else(|| io::Error::other("sin HOME"))?;
     let dest = agents_skills_dir(&home);
     std::fs::create_dir_all(&dest)?;
+    receipt::begin(&home);
     ensure_node();
     match agent::clone_content() {
         Some(content) => {
@@ -142,6 +140,7 @@ fn run_skills_only() -> io::Result<()> {
         }
         None => err("no se pudo clonar prim (continuo)."),
     }
+    receipt::save(&home)?;
     ok("Skills instaladas/actualizadas en ~/.agents/skills (solo skills).");
     Ok(())
 }
@@ -159,6 +158,7 @@ fn run_install(agents: Option<&str>) -> io::Result<()> {
         Some(list) => parse_agents(list),
         None => Vec::new(),
     };
+    receipt::begin(&home);
     ensure_d2();
 
     // The curation installs the skills in-process (no curl|sh recursion).
@@ -172,6 +172,7 @@ fn run_install(agents: Option<&str>) -> io::Result<()> {
             "instalacion abortada: una tool requerida no se pudo bajar o verificar",
         ));
     }
+    receipt::save(&home)?;
     ok("Agente instalado y configurado (runtime + skills + curaduria).");
     Ok(())
 }
@@ -294,6 +295,7 @@ fn install_asset(id: &str, asset: &str, suffix: Option<&str>) -> Result<(), Stri
     }
     if std::fs::copy(&tmp, &dest).is_ok() {
         set_executable(&dest);
+        receipt::record_file(&dest);
         log(&format!("{id} instalado en {}", dest.display()));
     } else {
         let _ = std::fs::remove_file(&tmp);
@@ -431,6 +433,7 @@ fn ensure_d2() {
     let dest = dest_dir.join("d2");
     if std::fs::copy(&binary, &dest).is_ok() {
         set_executable(&dest);
+        receipt::record_file(&dest);
         log("D2 instalado en ~/.local/bin/d2");
     } else {
         err("no se pudo instalar D2 (continuo).");
@@ -491,6 +494,7 @@ fn download_model(dir: &Path, name: &str, url: &str, sha256: &str) {
     match sha256_of(&tmp) {
         Ok(actual) if actual == sha256 => {
             if std::fs::rename(&tmp, &dest).is_ok() {
+                receipt::record_file(&dest);
                 log(&format!("modelo instalado: {}", dest.display()));
             }
         }
@@ -673,35 +677,15 @@ fn run_update() -> io::Result<()> {
     Ok(())
 }
 
-/// Uninstalls every skill this installer manages from ~/.agents/skills.
+/// Uninstalls everything this installer wrote.
 ///
-/// Own skills: remove the dirs that match this repo's `skills/*` (cloned to
-/// learn their names). External skills: `skills remove` by name. Non-fatal.
+/// The receipt says what was written and the hash of each file: the uninstall
+/// removes exactly that, and leaves alone what changed since the install.
+///
+/// The external skills go through the skills CLI: they are installed from
+/// their own source, so their own command removes them.
 fn run_uninstall() -> io::Result<()> {
     let home = dirs::home_dir().ok_or_else(|| io::Error::other("sin HOME"))?;
-    let dest = agents_skills_dir(&home);
-
-    // Own skills: discover names from a sparse clone, remove matching dirs.
-    let tmp = std::env::temp_dir().join(format!("prim-skills-rm-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    if sparse_clone(SKILLS_REPO, SKILLS_SUBPATH, &tmp) {
-        if let Ok(entries) = std::fs::read_dir(tmp.join(SKILLS_SUBPATH)) {
-            for entry in entries.filter_map(|e| e.ok()) {
-                if entry.path().is_dir() {
-                    let target = dest.join(entry.file_name());
-                    if target.exists() && std::fs::remove_dir_all(&target).is_ok() {
-                        log(&format!(
-                            "skill propia eliminada: {}",
-                            entry.file_name().to_string_lossy()
-                        ));
-                    }
-                }
-            }
-        }
-        let _ = std::fs::remove_dir_all(&tmp);
-    } else {
-        err("no se pudo clonar prim-skills; se omite la limpieza de skills propias.");
-    }
 
     // External skills: remove by name via the skills CLI.
     if has_npx() {
@@ -712,7 +696,16 @@ fn run_uninstall() -> io::Result<()> {
     } else {
         err("npx no disponible; no se pueden quitar las skills externas.");
     }
-    ok("Skills desinstaladas de ~/.agents/skills.");
+
+    let skipped = receipt::remove_all(&home);
+    for skip in &skipped {
+        err(&skip.message());
+    }
+    if skipped.is_empty() {
+        ok("Desinstalado: el harness quito lo que habia instalado.");
+    } else {
+        ok("Desinstalado: quedo algo que no era del harness (arriba).");
+    }
     Ok(())
 }
 
@@ -745,6 +738,7 @@ fn install_own_skills(
             let to = dest.join(name);
             let _ = std::fs::remove_dir_all(&to); // refresh, don't merge stale
             if copy_dir(&from, &to).is_ok() {
+                receipt::record_tree(&to);
                 n += 1;
             }
         }
@@ -810,38 +804,6 @@ fn run_npx(args: &[&str]) -> bool {
 pub(crate) fn run_ok(program: &str, args: &[&str]) -> bool {
     Command::new(program)
         .args(args)
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
-/// Sparse-clones only `subpath` of the monorepo into `tmp`. Avoids downloading
-/// the whole repo to read one subdirectory. Returns true on success; on success
-/// the subdir is at `tmp/<subpath>`.
-fn sparse_clone(repo: &str, subpath: &str, tmp: &Path) -> bool {
-    let tmp_s = match tmp.to_str() {
-        Some(s) => s,
-        None => return false,
-    };
-    run_ok(
-        "git",
-        &[
-            "clone",
-            "--depth",
-            "1",
-            "--filter=blob:none",
-            "--sparse",
-            repo,
-            tmp_s,
-        ],
-    ) && run_ok_in(tmp, "git", &["sparse-checkout", "set", subpath])
-}
-
-/// Runs a command with a given working directory.
-fn run_ok_in(cwd: &Path, program: &str, args: &[&str]) -> bool {
-    Command::new(program)
-        .args(args)
-        .current_dir(cwd)
         .status()
         .map(|s| s.success())
         .unwrap_or(false)

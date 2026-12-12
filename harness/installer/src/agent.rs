@@ -308,6 +308,7 @@ fn install_engram_binary(
         return Err("no se pudo instalar el binario de Engram (continuo).".to_string());
     }
     crate::set_executable(&dest);
+    crate::receipt::record_file(&dest);
     Ok(dest)
 }
 
@@ -441,6 +442,7 @@ fn install_engram_service(home: &Path, core: Option<&Path>) {
         note("no se pudo escribir la unidad de Engram (continuo).");
         return;
     }
+    crate::receipt::record_file(&unit);
     note(&format!("Unidad de Engram escrita en {}", unit.display()));
 
     if crate::run_ok("systemctl", &["--user", "daemon-reload"])
@@ -474,6 +476,7 @@ fn install_engram_guard(home: &Path) {
         note("no se pudo escribir el guard de Engram (continuo).");
         return;
     }
+    crate::receipt::record_file(&file);
     note(&format!("Guard de Engram instalado en {}", file.display()));
 }
 
@@ -618,6 +621,9 @@ fn install_instructions(manifest: &Manifest, content: &Path, agent_dir: &Path) {
         return;
     }
     if std::fs::write(&path, &updated).is_ok() {
+        // Only the managed region is the harness': the file belongs to the
+        // user, so the uninstall takes the region out instead of the file.
+        crate::receipt::record_region(&path);
         note(&format!(
             "instrucciones propias actualizadas en {}",
             path.display()
@@ -673,6 +679,33 @@ fn is_only_legacy(text: &str) -> bool {
     LEGACY_MARKERS.iter().any(|marker| text.contains(marker))
 }
 
+/// Takes the managed block out of a file, leaving the rest.
+///
+/// The file belongs to the user: the uninstall removes the block the harness
+/// put in it, not the file. A file that only had the block is removed.
+///
+/// It is the symmetric operation of `upsert_region`.
+pub(crate) fn remove_region(path: &Path) {
+    let Ok(existing) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let without = match region_span(&existing) {
+        Some((begin, end)) => format!("{}{}", &existing[..begin], &existing[end..]),
+        None => existing.clone(),
+    };
+    let cleaned = without.trim();
+    if cleaned.is_empty() {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    if cleaned != without.trim_end() {
+        // Only whitespace is left: the file was the harness block.
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    let _ = std::fs::write(path, without);
+}
+
 /// Leaves the theme and the fonts where the tools look for them.
 ///
 /// The theme is the default of the harness; a project overrides it with its own
@@ -697,6 +730,7 @@ fn install_theme(content: &Path) {
             let _ = std::fs::copy(&from, &to);
         }
     }
+    crate::receipt::record_tree(&target);
     note("theme del harness en ~/.local/share/prim/harness");
 }
 
@@ -869,6 +903,42 @@ role = "oas"
         assert!(got.contains("nuevo"));
         assert!(!got.contains("viejo"));
         assert_eq!(got.matches(REGION_BEGIN).count(), 1);
+    }
+
+    /// The uninstall takes the managed block out of the file and leaves the
+    /// rest: the file belongs to the user.
+    #[test]
+    fn the_uninstall_takes_the_region_out_and_keeps_the_rest() {
+        let base = scratch("region");
+        let file = base.join("AGENTS.md");
+        std::fs::write(&file, "lo del usuario\n").expect("write");
+        let with_region = upsert_region(
+            &std::fs::read_to_string(&file).expect("read"),
+            "cuerpo del harness",
+        );
+        std::fs::write(&file, &with_region).expect("write");
+
+        remove_region(&file);
+
+        let left = std::fs::read_to_string(&file).expect("read");
+        assert!(left.contains("lo del usuario"), "{left}");
+        assert!(!left.contains("cuerpo del harness"), "{left}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A file that only had the managed block is removed: it was the
+    /// harness' file.
+    #[test]
+    fn a_file_with_only_the_region_is_removed() {
+        let base = scratch("region-only");
+        let file = base.join("AGENTS.md");
+        let with_region = upsert_region("", "cuerpo del harness");
+        std::fs::write(&file, &with_region).expect("write");
+
+        remove_region(&file);
+
+        assert!(!file.exists(), "the file is gone");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
