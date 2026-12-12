@@ -193,3 +193,8 @@ asset = "embed"
 id = "ci-cd"
 dir = "skills/ci-cd"
 scope = "oas"
+
+[[skills]]
+id = "runtime-verification"
+dir = "skills/runtime-verification"
+scope = "cag"
