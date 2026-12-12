@@ -73,59 +73,27 @@ id = "zeroclaw"
 role = "oas"
 instructions = ["principles", "odd", "style", "communication", "oas"]
 
-# --- Roles / subagents. tools are canonical verbs; each adapter maps them to its
+# --- Classes of difficulty. The parent routes a task by class, not by role:
+# the class says how hard the task is and which model and thinking level take
+# it. delegate.sh reads this to pick the model of the child. ---
+
+[[classes]]
+id = "low"
+model = "google/gemini-3.8-flash"
+thinking_level = "medium"
+
+[[classes]]
+id = "code"
+model = "minimax/MiniMax-M3.1-Flash"
+thinking_level = "medium"
+
+[[classes]]
+id = "high"
+model = "qwen-token-plan/deepseek-v4-pro"
+thinking_level = "high"
+
+# --- Skills. tools are canonical verbs; each adapter maps them to its
 # own permission/tools model. ---
-
-[[roles]]
-id = "architect"
-name = "Architect"
-description = "Understands complete need, generates specs, designs system (technologies, standards)"
-tools = ["read", "write", "glob", "grep"]
-skills = ["architect-decisions"]
-instructions = ["principles", "odd", "tech", "code-conventions"]
-
-[[roles]]
-id = "developer"
-name = "Developer"
-description = "Implements code following architect specs (TDD/SDD implicit)"
-tools = ["read", "write", "edit", "glob", "grep", "bash"]
-skills = ["project-setup", "migration", "logging", "testing"]
-instructions = ["principles", "odd", "tech", "code-conventions"]
-
-[[roles]]
-id = "devops"
-name = "DevOps"
-description = "Handles CI/CD, hooks, boilerplates and best practices"
-tools = ["read", "write", "glob", "bash"]
-skills = ["project-setup"]
-instructions = ["principles", "odd", "tech", "code-conventions"]
-
-# --- Skills are copied as-is (SKILL.md format is near-universal across agents).
-# The scope says who gets them: the common ones and the ones of its role. ---
-
-[[roles]]
-id = "reviewer"
-name = "Reviewer"
-description = "Verifies the change independently: read-only, reports findings, never fixes them"
-tools = ["read", "glob", "grep", "bash"]
-skills = ["review"]
-instructions = ["principles", "odd", "tech", "code-conventions"]
-
-[[roles]]
-id = "judge-a"
-name = "Judge A"
-description = "Adversarial judge of one change. Read-only: reports findings, never fixes them"
-tools = ["read", "glob", "grep", "bash"]
-skills = ["judgment"]
-instructions = ["principles", "odd", "tech", "code-conventions"]
-
-[[roles]]
-id = "judge-b"
-name = "Judge B"
-description = "Adversarial judge of one change. Read-only: reports findings, never fixes them"
-tools = ["read", "glob", "grep", "bash"]
-skills = ["judgment"]
-instructions = ["principles", "odd", "tech", "code-conventions"]
 
 [[skills]]
 id = "architect-decisions"
@@ -220,3 +188,28 @@ asset = "docs"
 id = "embed"
 scope = "oas"
 asset = "embed"
+
+[[skills]]
+id = "ci-cd"
+dir = "skills/ci-cd"
+scope = "oas"
+
+[[skills]]
+id = "runtime-verification"
+dir = "skills/runtime-verification"
+scope = "cag"
+
+[[skills]]
+id = "fix-forward"
+dir = "skills/fix-forward"
+scope = "cag"
+
+[[skills]]
+id = "code-navigation"
+dir = "skills/code-navigation"
+scope = "cag"
+
+[[skills]]
+id = "groma"
+dir = "skills/groma"
+scope = "cag"

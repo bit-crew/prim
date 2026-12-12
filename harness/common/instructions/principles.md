@@ -7,7 +7,12 @@ inclusion: always
 
 Valen para cualquier agente: el que programa y el asistente.
 
-## Minimalismo
+## Minimalism
+
+The rule of the smallest complete change lives in the `ponytail` skill. Do not
+restate it here: one rule, one place. What it means in practice: the smallest
+change that fully solves the task, no abstraction, wrapper, option or boilerplate
+that nobody asked for, and the code the codebase already has.
 
 - Short is better. Menos líneas es menos mantenimiento.
 - YAGNI: no implementes hasta que haga falta de verdad.
@@ -15,6 +20,9 @@ Valen para cualquier agente: el que programa y el asistente.
 - DRY (regla del 3): no abstraigas hasta que la lógica se repita 3 veces.
 - No abstracciones de abstracciones.
 - No modularices lo que no lo necesita: un archivo, no cinco.
+- Sin factories, managers, adapters ni wrappers que solo delegan.
+- Sin interfaces de una sola implementación, salvo necesidad real.
+- Tipos explícitos donde aporten garantías.
 
 ## Recursos
 

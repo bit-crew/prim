@@ -37,7 +37,6 @@ const RELEASE_BASE: &str = "https://github.com/bit-crew/prim/releases/download/l
 /// External skills installed from source via the `skills` CLI.
 /// (repo, skill-name-or-"*")
 const EXTERNAL_SKILLS: &[(&str, &str)] = &[
-    ("tt-a1i/archify", "archify"),
     ("mattpocock/skills", "grilling"),
     ("DietrichGebert/ponytail", "ponytail"),
 ];
