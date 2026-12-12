@@ -3,8 +3,8 @@ name: fix-forward
 description: >-
   Automates the correction of deterministic failures (compilation, linting,
   tests) with a local loop: delegate, gate, feed the receipt back, repeat.
-  Use when a task writes or modifies code in the repository that the
-  deterministic gate verifies, instead of calling delegate.sh by hand.
+  Use during execution, when a task writes or modifies code in the repository
+  that the deterministic gate verifies, instead of calling delegate.sh by hand.
 tags: [gate, loop, delegation, quality]
 allowed-tools: [Read, Glob, Grep, Bash, Write, Edit]
 ---

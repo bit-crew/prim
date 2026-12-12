@@ -1,6 +1,6 @@
 ---
 name: groma
-description: "How to map and curate a project's living C4 architecture using groma.md."
+description: "How to map and curate a project's living C4 architecture using groma.md. Use during exploration and design, to keep the architecture map alive."
 tags: [architecture, c4, groma, okf, documentation]
 allowed-tools: [Read, Write, Bash]
 ---

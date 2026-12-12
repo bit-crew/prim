@@ -1,6 +1,6 @@
 ---
 name: code-navigation
-description: "How to navigate codebases efficiently using grep/find or AST-based tools."
+description: "How to navigate codebases efficiently using grep/find or AST-based tools. Use during exploration, instead of reading whole files."
 tags: [navigation, grep, ast, codes]
 allowed-tools: [Read, Grep, Glob, Bash]
 ---

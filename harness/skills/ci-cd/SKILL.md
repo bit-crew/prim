@@ -1,6 +1,6 @@
 ---
 name: ci-cd
-description: How to detect the environment and bootstrap CI pipelines with the universal gate.
+description: "How to detect the environment and bootstrap CI pipelines with the universal gate. Use during delivery, when a project is bootstrapped or the delivery path changes."
 ---
 
 # CI/CD and Project Bootstrapping

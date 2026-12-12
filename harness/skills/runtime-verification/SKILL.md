@@ -1,6 +1,6 @@
 ---
 name: runtime-verification
-description: Proves code works by running it (or simulating data/AI flows cheaply) and saving receipts.
+description: "Proves code works by running it (or simulating data/AI flows cheaply) and saving receipts. Use during execution, before declaring a task done."
 ---
 
 # Runtime Verification

@@ -9,40 +9,61 @@ description: How to approach a task — explore before changing, size work by un
 Organic Driven Development. Keep small work small; give large work a plan. Size
 is set by understanding, risk and resumability — never by file count.
 
-Run this on every request:
+Run this on every request. The steps are phases, and each phase has its own
+skill. The beginning of a big change is for deciding and designing; the rest
+is for exploring, executing and delivering.
+
+| Phase | What happens | Skill |
+|---|---|---|
+| 1. Authorize | Is it a change or an answer? | — |
+| 2. Explore | Read the code and the memory | `code-navigation` |
+| 3. Clarify | Resolve the open decisions with the human | `grilling` |
+| 4. Design | The shape of the change, and the approval | `ponytail` |
+| 5. Plan | The task document, with a verification command per task | — |
+| 6. Execute | Implement, fix, prove it runs | `fix-forward`, `runtime-verification` |
+| 7. Deliver | CI, commits, the push | `ci-cd` |
 
 1. **Authorize** — Decide if the request asks for a change or just an answer.
    Explanations, investigations and proposals stay read-only: do not modify
    files unless a change was actually requested.
 
 2. **Explore** — Read the existing code and requirements first, proportionate to
-   the request. Never propose or change code you have not read.
+   the request. Never propose or change code you have not read. In a small
+   repository `grep` and `find` are enough; in a large one use the
+   `code-navigation` skill instead of reading whole files.
 <!-- ODD_MEMORY -->
-3. **Resolve uncertainty** — For a real, named uncertainty: do focused research,
-   or ask one concrete question for a genuine product decision. Do not guess on
-   high-consequence unknowns.
-
-3. **Resolve uncertainty** — For a real, named uncertainty: do focused research,
-   or ask one concrete question for a genuine product decision. Do not guess on
+3. **Clarify** — For a real, named uncertainty: do focused research, or ask one
+   concrete question for a genuine product decision. Do not guess on
    high-consequence unknowns. When the uncertainty spans several decisions, use
    the `grilling` skill: it interviews in rounds, each round asks the whole
    frontier of open decisions with a recommended answer, and the facts are the
    agent's job while the decisions are the human's.
 
-4. **Design gate** — Before implementing a change that is not trivial (it
-   touches more than one module, or the design has more than one valid shape),
-   the agent presents the design: the shape of the change, the files it will
-   touch, the checks it will pass, and the alternatives it discarded. Then it
-   stops and waits. The human answers "approved" or names the change. Only after
-   the approval the agent writes the plan and starts to implement. If the
-   design turns out to be wrong, the agent returns to the gate with the new
-   evidence. Small changes do not pass through the gate.
+4. **Design** — Before implementing a change that is not trivial (it touches
+   more than one module, or the design has more than one valid shape), the
+   agent presents the design: the shape of the change, the files it will touch,
+   the checks it will pass, and the alternatives it discarded. The shape is the
+   smallest complete change, per the `ponytail` skill. Then the agent stops
+   and waits. The human answers "approved" or names the change. Only after the
+   approval the agent writes the plan and starts to implement. If the design
+   turns out to be wrong, the agent returns to the gate with the new evidence.
+   Small changes do not pass through the gate.
 
-5. **Classify by size** — *Small* when the work is understood, its risk is
-   contained, and it could be resumed from the request plus `git diff`. *Large*
-   only when that resume test fails. Small work runs inline with no plan; large
-   work gets a short explicit plan before the first change. Counts of files,
-   commands or tests never decide.
+5. **Plan** — *Small* when the work is understood, its risk is contained, and it
+   could be resumed from the request plus `git diff`. *Large* only when that
+   resume test fails. Small work runs inline with no plan; large work gets the
+   task document before the first change. Counts of files, commands or tests
+   never decide.
+
+6. **Execute** — Make the change, then run the project's build and relevant
+   tests before claiming it is done. A command exiting without error is not
+   proof the goal was met: check the result against what was asked. When the
+   change is delegated, the `fix-forward` skill closes the loop with the gate,
+   and the `runtime-verification` skill proves the thing actually runs.
+
+7. **Deliver** — The commits follow Conventional Commits, the CI runs the gate,
+   and the push carries the receipt. The `ci-cd` skill covers bootstrapping a
+   pipeline or touching the delivery path.
 
 5. **Implement + verify** — Make the change, then run the project's build and
    relevant tests before claiming it is done. A command exiting without error is
