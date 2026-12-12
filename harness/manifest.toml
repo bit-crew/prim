@@ -198,3 +198,13 @@ scope = "oas"
 id = "runtime-verification"
 dir = "skills/runtime-verification"
 scope = "cag"
+
+[[skills]]
+id = "fix-forward"
+dir = "skills/fix-forward"
+scope = "cag"
+
+[[skills]]
+id = "code-navigation"
+dir = "skills/code-navigation"
+scope = "cag"
