@@ -356,7 +356,8 @@ const D2_VERSION: &str = "0.9.0";
 /// Ensures D2 is available: the engine behind the diagrams skill.
 ///
 /// The official release is a static binary, so there is nothing to install
-/// besides the file itself.
+/// besides the file itself. The tarball is verified against the SHA256SUMS
+/// the release publishes: a checksum that does not match installs nothing.
 fn ensure_d2() {
     if which("d2") {
         return;
@@ -365,9 +366,10 @@ fn ensure_d2() {
         err("arquitectura sin soporte para D2 (continuo).");
         return;
     };
-    let url = format!(
-        "https://github.com/terrastruct/d2/releases/download/v{D2_VERSION}/d2-v{D2_VERSION}-linux-{arch}.tar.gz"
-    );
+    let asset = format!("d2-v{D2_VERSION}-linux-{arch}.tar.gz");
+    let url = format!("https://github.com/terrastruct/d2/releases/download/v{D2_VERSION}/{asset}");
+    let sums_url =
+        format!("https://github.com/terrastruct/d2/releases/download/v{D2_VERSION}/SHA256SUMS");
     let tmp = std::env::temp_dir().join(format!("harness-d2-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let _ = std::fs::create_dir_all(&tmp);
@@ -379,6 +381,37 @@ fn ensure_d2() {
         err("no se pudo descargar D2 (continuo).");
         let _ = std::fs::remove_dir_all(&tmp);
         return;
+    }
+    // The release publishes the sums of its assets: the tarball is checked
+    // against them before it is opened.
+    let Some(sums) = curl_text(&sums_url) else {
+        err("no se pudo descargar SHA256SUMS de D2 (continuo sin verificar).");
+        let _ = std::fs::remove_dir_all(&tmp);
+        return;
+    };
+    let Some(expected) = expected_sha256(&sums, &asset) else {
+        err(&format!(
+            "D2 no publica la suma de {asset} (continuo sin verificar)."
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        return;
+    };
+    match sha256_of(&tar) {
+        Ok(actual) if actual == expected => {}
+        Ok(actual) => {
+            err(&format!(
+                "el sha256 de {asset} no coincide ({actual} != {expected}); no se instala (continuo)."
+            ));
+            let _ = std::fs::remove_dir_all(&tmp);
+            return;
+        }
+        Err(message) => {
+            err(&format!(
+                "no se pudo verificar {asset}: {message} (continuo)."
+            ));
+            let _ = std::fs::remove_dir_all(&tmp);
+            return;
+        }
     }
     let _ = run_ok(
         "tar",
@@ -491,6 +524,20 @@ pub(crate) fn sha256_of(path: &Path) -> Result<String, String> {
         .to_string())
 }
 
+/// The sha256 that a sums file gives to an asset.
+///
+/// The sums files of the upstream releases have one line per asset:
+/// `<sha256>  <filename>`. The name is the lookup key, so the line of the
+/// asset is found even when the file lists many of them.
+pub(crate) fn expected_sha256(sums: &str, asset: &str) -> Option<String> {
+    sums.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        let sum = parts.next()?;
+        let name = parts.next()?;
+        (name.trim_start_matches('*') == asset).then(|| sum.to_string())
+    })
+}
+
 /// The architecture name that D2 uses in its releases.
 fn d2_arch() -> Option<&'static str> {
     match std::env::consts::ARCH {
@@ -520,7 +567,9 @@ fn curl_text(url: &str) -> Option<String> {
 /// Ensures Node/npx is available (external skills install via `npx skills add`).
 ///
 /// Installs the official Node tarball into ~/.local/node if missing, so the
-/// harness can install external skills standalone (without rig).
+/// harness can install external skills standalone (without rig). The tarball
+/// is verified against the SHASUMS256.txt the release publishes: a checksum
+/// that does not match installs nothing.
 fn ensure_node() {
     if has_npx() {
         return;
@@ -543,29 +592,63 @@ fn ensure_node() {
     log(&format!(
         "Instalando Node.js {ver} (requerido por skills externas)..."
     ));
+    let asset = format!("node-{ver}-linux-{arch}.tar.xz");
+    let node_dir = home.join(".local").join("node");
     let tmp = std::env::temp_dir().join(format!("harness-node-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&tmp);
     let tar = tmp.join("node.tar.xz");
-    let url = format!("https://nodejs.org/dist/{ver}/node-{ver}-linux-{arch}.tar.xz");
-    let node_dir = home.join(".local").join("node");
-    if run_ok(
+    let url = format!("https://nodejs.org/dist/{ver}/{asset}");
+    // Node publishes the sums of every asset of the release: the tarball is
+    // checked against them before it is opened.
+    let sums_url = format!("https://nodejs.org/dist/{ver}/SHASUMS256.txt");
+    let Some(sums) = curl_text(&sums_url) else {
+        err("no se pudo descargar SHASUMS256.txt de Node (continuo sin externas)");
+        let _ = std::fs::remove_dir_all(&tmp);
+        return;
+    };
+    let Some(expected) = expected_sha256(&sums, &asset) else {
+        err(&format!(
+            "Node no publica la suma de {asset} (continuo sin externas)"
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        return;
+    };
+    if !run_ok(
         "curl",
         &["-4", "-fsSL", "-o", tar.to_str().unwrap_or(""), &url],
     ) {
-        let _ = std::fs::create_dir_all(&node_dir);
-        let _ = run_ok(
-            "tar",
-            &[
-                "-xf",
-                tar.to_str().unwrap_or(""),
-                "-C",
-                node_dir.to_str().unwrap_or(""),
-                "--strip-components=1",
-            ],
-        );
-    } else {
         err("no se pudo descargar Node.js (continuo sin externas)");
+        let _ = std::fs::remove_dir_all(&tmp);
+        return;
     }
+    match sha256_of(&tar) {
+        Ok(actual) if actual == expected => {}
+        Ok(actual) => {
+            err(&format!(
+                "el sha256 de {asset} no coincide ({actual} != {expected}); no se instala (continuo sin externas)."
+            ));
+            let _ = std::fs::remove_dir_all(&tmp);
+            return;
+        }
+        Err(message) => {
+            err(&format!(
+                "no se pudo verificar {asset}: {message} (continuo sin externas)"
+            ));
+            let _ = std::fs::remove_dir_all(&tmp);
+            return;
+        }
+    }
+    let _ = std::fs::create_dir_all(&node_dir);
+    let _ = run_ok(
+        "tar",
+        &[
+            "-xf",
+            tar.to_str().unwrap_or(""),
+            "-C",
+            node_dir.to_str().unwrap_or(""),
+            "--strip-components=1",
+        ],
+    );
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
@@ -944,6 +1027,46 @@ mod tests {
             Ok("abc".to_string()),
         );
         assert!(got.is_ok(), "{got:?}");
+    }
+
+    /// The sums file of a release has one line per asset: the sum and the
+    /// name. The name is the lookup key, so the line of the asset is found
+    /// even when the file lists many of them.
+    #[test]
+    fn the_expected_sha256_is_found_by_name() {
+        let sums = "aaa  d2-v0.9.0-linux-amd64.tar.gz\n\
+                    bbb  d2-v0.9.0-linux-arm64.tar.gz\n";
+        assert_eq!(
+            expected_sha256(sums, "d2-v0.9.0-linux-amd64.tar.gz"),
+            Some("aaa".to_string())
+        );
+        assert_eq!(
+            expected_sha256(sums, "d2-v0.9.0-linux-arm64.tar.gz"),
+            Some("bbb".to_string())
+        );
+        assert_eq!(expected_sha256(sums, "d2-v0.9.0-linux-s390x.tar.gz"), None);
+    }
+
+    /// The sums of Node use the same shape, with the name of the tarball.
+    #[test]
+    fn the_node_sums_are_found_by_name() {
+        let sums = "aaa  node-v22.14.0-linux-x64.tar.xz\n\
+                    bbb  node-v22.14.0-linux-arm64.tar.xz\n";
+        assert_eq!(
+            expected_sha256(sums, "node-v22.14.0-linux-x64.tar.xz"),
+            Some("aaa".to_string())
+        );
+    }
+
+    /// The sums of a binary release mark the file with an asterisk: the
+    /// lookup ignores it.
+    #[test]
+    fn the_expected_sha256_ignores_the_binary_marker() {
+        let sums = "aaa *d2-v0.9.0-linux-amd64.tar.gz\n";
+        assert_eq!(
+            expected_sha256(sums, "d2-v0.9.0-linux-amd64.tar.gz"),
+            Some("aaa".to_string())
+        );
     }
 }
 
