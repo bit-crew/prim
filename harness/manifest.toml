@@ -56,6 +56,12 @@ scope = "cag"
 always = true
 
 [[instructions]]
+id = "commits"
+file = "common/instructions/commits.md"
+scope = "common"
+always = true
+
+[[instructions]]
 id = "oas"
 file = "agents/oas/instructions/oas.md"
 scope = "oas"
@@ -66,31 +72,35 @@ always = true
 [[agents]]
 id = "pi"
 role = "cag"
-instructions = ["principles", "odd", "style", "communication", "tech", "code-conventions"]
+instructions = ["principles", "odd", "style", "communication", "commits", "tech", "code-conventions"]
 
 [[agents]]
 id = "zeroclaw"
 role = "oas"
-instructions = ["principles", "odd", "style", "communication", "oas"]
+instructions = ["principles", "odd", "style", "communication", "commits", "oas"]
 
 # --- Classes of difficulty. The parent routes a task by class, not by role:
-# the class says how hard the task is and which model and thinking level take
-# it. delegate.sh reads this to pick the model of the child. ---
+# the class says how hard the task is, and it carries everything the child
+# needs: the model, the thinking level and the canonical tools it may use.
+# delegate.sh reads this to launch the child. ---
 
 [[classes]]
 id = "low"
 model = "google/gemini-3.8-flash"
 thinking_level = "medium"
+tools = "read,glob,grep"
 
 [[classes]]
 id = "code"
 model = "minimax/MiniMax-M3.1-Flash"
 thinking_level = "medium"
+tools = "read,glob,grep,write,edit,bash"
 
 [[classes]]
 id = "high"
 model = "qwen-token-plan/deepseek-v4-pro"
 thinking_level = "high"
+tools = "read,glob,grep,write,edit,bash"
 
 # --- Skills. tools are canonical verbs; each adapter maps them to its
 # own permission/tools model. ---

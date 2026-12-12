@@ -37,7 +37,6 @@ fn content_repo() -> String {
 /// The harness subpath inside the monorepo.
 const CONTENT_SUBPATH: &str = "harness";
 /// The role contracts, relative to the harness root.
-const ROLES_SUBDIR: &str = "roles";
 /// The theme, relative to the harness root.
 const THEME_SUBPATH: &str = "theme";
 
@@ -60,8 +59,21 @@ pub fn install_runtime() {
     install_engram_guard(&home);
 }
 
+/// The sha256 of the official Pi installer script.
+///
+/// Pinned: the script runs as the user, so the harness only executes the one
+/// it reviewed. Pi publishes no checksum for it, so the pin lives here.
+///
+/// When Pi ships a new installer, the hash stops matching and the install
+/// skips Pi with a note that says both hashes: reviewing the new script and
+/// bumping this constant is a deliberate act, not a silent upgrade.
+const PI_INSTALL_SHA256: &str = "002b54681059b7e0b0d6581d96bfe6502128ba84835d7fc3bfa2a8b63088a137";
+
 /// Pi installs before Engram: the official installer drops `pi` into
 /// ~/.local/bin.
+///
+/// The script is downloaded to a file and checked against the pin before it
+/// runs: a script that does not match is not executed.
 fn install_pi() {
     if which_path("pi").is_some() {
         return;
@@ -71,10 +83,41 @@ fn install_pi() {
         note("no se pudo descargar install.sh de Pi (continuo)");
         return;
     };
-    if pipe_to("sh", &script) {
-        note("Pi instalado.");
-    } else {
-        note("fallo instalacion de Pi (continuo)");
+    let Some(home) = dirs::home_dir() else {
+        note("sin HOME; se omite la instalacion de Pi.");
+        return;
+    };
+    let tmp = std::env::temp_dir().join(format!("harness-pi-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp);
+    let path = tmp.join("install.sh");
+    if std::fs::write(&path, script.as_bytes()).is_err() {
+        note("no se pudo escribir install.sh de Pi (continuo)");
+        let _ = std::fs::remove_dir_all(&tmp);
+        return;
+    }
+    match crate::sha256_of(&path) {
+        Ok(actual) if actual == PI_INSTALL_SHA256 => {}
+        Ok(actual) => {
+            note(&format!(
+                "el install.sh de Pi no coincide con el pin ({actual} != {PI_INSTALL_SHA256}); no se ejecuta (continuo)."
+            ));
+            let _ = std::fs::remove_dir_all(&tmp);
+            return;
+        }
+        Err(message) => {
+            note(&format!(
+                "no se pudo verificar el install.sh de Pi: {message} (continuo)"
+            ));
+            let _ = std::fs::remove_dir_all(&tmp);
+            return;
+        }
+    }
+    let status = Command::new("sh").arg(&path).status();
+    let _ = std::fs::remove_dir_all(&tmp);
+    let _ = home;
+    match status {
+        Ok(status) if status.success() => note("Pi instalado."),
+        _ => note("fallo instalacion de Pi (continuo)"),
     }
 }
 
@@ -265,6 +308,7 @@ fn install_engram_binary(
         return Err("no se pudo instalar el binario de Engram (continuo).".to_string());
     }
     crate::set_executable(&dest);
+    crate::receipt::record_file(&dest);
     Ok(dest)
 }
 
@@ -296,13 +340,11 @@ fn engram_arch() -> Option<&'static str> {
 }
 
 /// The sha256 that `checksums.txt` gives to an asset.
+///
+/// The helper is the one of the crate root: the sums files of every release
+/// have the same shape.
 fn expected_sha256(checksums: &str, asset: &str) -> Option<String> {
-    checksums.lines().find_map(|line| {
-        let mut parts = line.split_whitespace();
-        let sum = parts.next()?;
-        let name = parts.next()?;
-        (name.trim_start_matches('*') == asset).then(|| sum.to_string())
-    })
+    crate::expected_sha256(checksums, asset)
 }
 
 /// The tarball entry that is the binary.
@@ -400,6 +442,7 @@ fn install_engram_service(home: &Path, core: Option<&Path>) {
         note("no se pudo escribir la unidad de Engram (continuo).");
         return;
     }
+    crate::receipt::record_file(&unit);
     note(&format!("Unidad de Engram escrita en {}", unit.display()));
 
     if crate::run_ok("systemctl", &["--user", "daemon-reload"])
@@ -433,6 +476,7 @@ fn install_engram_guard(home: &Path) {
         note("no se pudo escribir el guard de Engram (continuo).");
         return;
     }
+    crate::receipt::record_file(&file);
     note(&format!("Guard de Engram instalado en {}", file.display()));
 }
 
@@ -481,8 +525,18 @@ pub fn curate(agents: &[String], dest: &Path) -> Result<(), String> {
     };
 
     install_instructions(&manifest, &content, &pi_agent_dir(&home));
-    install_role_contracts(&content, &pi_agent_dir(&home));
     install_theme(&content);
+
+    // The classes are the routing: the parent picks one and delegate.sh
+    // reads the model, the thinking level and the tools from it. A class
+    // without them is a manifest that cannot delegate.
+    for (class, missing) in manifest.incomplete_classes() {
+        note(&format!(
+            "la clase {} no declara {} (continuo).",
+            class.id,
+            missing.join(", ")
+        ));
+    }
 
     // Who gets installed: the asked ones, or the ones the manifest declares.
     let wanted = resolve_agents(&manifest, agents);
@@ -567,6 +621,9 @@ fn install_instructions(manifest: &Manifest, content: &Path, agent_dir: &Path) {
         return;
     }
     if std::fs::write(&path, &updated).is_ok() {
+        // Only the managed region is the harness': the file belongs to the
+        // user, so the uninstall takes the region out instead of the file.
+        crate::receipt::record_region(&path);
         note(&format!(
             "instrucciones propias actualizadas en {}",
             path.display()
@@ -622,6 +679,33 @@ fn is_only_legacy(text: &str) -> bool {
     LEGACY_MARKERS.iter().any(|marker| text.contains(marker))
 }
 
+/// Takes the managed block out of a file, leaving the rest.
+///
+/// The file belongs to the user: the uninstall removes the block the harness
+/// put in it, not the file. A file that only had the block is removed.
+///
+/// It is the symmetric operation of `upsert_region`.
+pub(crate) fn remove_region(path: &Path) {
+    let Ok(existing) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let without = match region_span(&existing) {
+        Some((begin, end)) => format!("{}{}", &existing[..begin], &existing[end..]),
+        None => existing.clone(),
+    };
+    let cleaned = without.trim();
+    if cleaned.is_empty() {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    if cleaned != without.trim_end() {
+        // Only whitespace is left: the file was the harness block.
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    let _ = std::fs::write(path, without);
+}
+
 /// Leaves the theme and the fonts where the tools look for them.
 ///
 /// The theme is the default of the harness; a project overrides it with its own
@@ -646,55 +730,8 @@ fn install_theme(content: &Path) {
             let _ = std::fs::copy(&from, &to);
         }
     }
+    crate::receipt::record_tree(&target);
     note("theme del harness en ~/.local/share/prim/harness");
-}
-
-/// Copies the role contracts to the Pi agents directory.
-///
-/// Pi autodetects `~/.pi/agent/agents/*.md`: there every role is an agent.
-/// The content comes from the cloned repo (`harness/roles/*.md`), like the
-/// instructions.
-fn install_role_contracts(content: &Path, agent_dir: &Path) {
-    let target = agent_dir.join("agents");
-    let copied = copy_role_contracts(&content.join(ROLES_SUBDIR), &target);
-    note(&format!(
-        "{copied} contratos de rol copiados a {}",
-        target.display()
-    ));
-}
-
-/// Copies the role contracts to the destination.
-///
-/// The `.md` files of the roles folder are contracts; the README is not and is
-/// skipped. Returns how many were copied. A missing or unreadable contract
-/// does not stop the install: it warns and goes on.
-fn copy_role_contracts(roles_dir: &Path, target: &Path) -> usize {
-    let Ok(entries) = std::fs::read_dir(roles_dir) else {
-        note("no se encontraron contratos de rol (continuo).");
-        return 0;
-    };
-    if std::fs::create_dir_all(target).is_err() {
-        note("no se pudo crear el directorio de agentes (continuo).");
-        return 0;
-    };
-    let mut copied = 0;
-    for entry in entries.filter_map(|entry| entry.ok()) {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("md") {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if name.eq_ignore_ascii_case("README.md") {
-            continue;
-        }
-        match std::fs::copy(&path, target.join(name)) {
-            Ok(_) => copied += 1,
-            Err(_) => note(&format!("no se pudo copiar el contrato {name} (continuo).")),
-        }
-    }
-    copied
 }
 
 /// Sparse-clones the harness (manifest, instructions, skills, theme) into a
@@ -802,21 +839,6 @@ fn curl_text(url: &str) -> Option<String> {
     }
 }
 
-/// Runs a program with the script on its stdin.
-fn pipe_to(program: &str, script: &str) -> bool {
-    use std::io::Write as _;
-    use std::process::Stdio;
-    match Command::new(program).stdin(Stdio::piped()).spawn() {
-        Ok(mut c) => {
-            if let Some(mut stdin) = c.stdin.take() {
-                let _ = stdin.write_all(script.as_bytes());
-            }
-            c.wait().map(|s| s.success()).unwrap_or(false)
-        }
-        Err(_) => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -881,6 +903,42 @@ role = "oas"
         assert!(got.contains("nuevo"));
         assert!(!got.contains("viejo"));
         assert_eq!(got.matches(REGION_BEGIN).count(), 1);
+    }
+
+    /// The uninstall takes the managed block out of the file and leaves the
+    /// rest: the file belongs to the user.
+    #[test]
+    fn the_uninstall_takes_the_region_out_and_keeps_the_rest() {
+        let base = scratch("region");
+        let file = base.join("AGENTS.md");
+        std::fs::write(&file, "lo del usuario\n").expect("write");
+        let with_region = upsert_region(
+            &std::fs::read_to_string(&file).expect("read"),
+            "cuerpo del harness",
+        );
+        std::fs::write(&file, &with_region).expect("write");
+
+        remove_region(&file);
+
+        let left = std::fs::read_to_string(&file).expect("read");
+        assert!(left.contains("lo del usuario"), "{left}");
+        assert!(!left.contains("cuerpo del harness"), "{left}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A file that only had the managed block is removed: it was the
+    /// harness' file.
+    #[test]
+    fn a_file_with_only_the_region_is_removed() {
+        let base = scratch("region-only");
+        let file = base.join("AGENTS.md");
+        let with_region = upsert_region("", "cuerpo del harness");
+        std::fs::write(&file, &with_region).expect("write");
+
+        remove_region(&file);
+
+        assert!(!file.exists(), "the file is gone");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -1037,53 +1095,57 @@ role = "oas"
     fn scratch(name: &str) -> std::path::PathBuf {
         let base = std::env::temp_dir().join(format!("prim-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("scratch dir");
         base
     }
 
-    /// The role contracts are copied to the Pi agents directory, with the file
-    /// name. The README is not a contract: it is not copied.
+    /// The classes replace the role contracts: the manifest declares the
+    /// model, the thinking level and the tools of each one.
     #[test]
-    fn the_role_contracts_are_copied_to_the_agents_dir() {
-        let base = scratch("roles");
-        let roles = base.join("roles");
-        let agents = base.join("agents");
-        std::fs::create_dir_all(&roles).expect("roles dir");
-        std::fs::write(
-            roles.join("architect.md"),
-            "---\nname: architect\n---\nbody\n",
-        )
-        .expect("write architect");
-        std::fs::write(
-            roles.join("developer.md"),
-            "---\nname: developer\n---\nbody\n",
-        )
-        .expect("write developer");
-        std::fs::write(roles.join("README.md"), "not a contract\n").expect("write readme");
+    fn the_manifest_declares_the_classes_with_their_tools() {
+        let text = "schema = \"v2\"\n\
+            [[classes]]\n\
+            id = \"code\"\n\
+            model = \"some/model\"\n\
+            thinking_level = \"medium\"\n\
+            tools = \"read,glob,grep\"\n";
+        let manifest = Manifest::parse(text).expect("manifest");
 
-        let copied = copy_role_contracts(&roles, &agents);
-
-        assert_eq!(copied, 2);
-        let architect = agents.join("architect.md");
-        assert!(architect.is_file());
-        assert!(std::fs::read_to_string(&architect)
-            .expect("read architect")
-            .contains("name: architect"));
-        assert!(agents.join("developer.md").is_file());
-        assert!(!agents.join("README.md").exists());
-        let _ = std::fs::remove_dir_all(&base);
+        let class = manifest.classes.first().expect("the class");
+        assert_eq!(class.id, "code");
+        assert_eq!(class.model, "some/model");
+        assert_eq!(class.thinking_level, "medium");
+        assert_eq!(class.tools, "read,glob,grep");
+        assert!(manifest.incomplete_classes().is_empty());
     }
 
-    /// A contract that does not exist does not break the install: it goes on.
+    /// A class without a model, without a thinking level or without tools
+    /// cannot run: the manifest is incomplete and the parent has to know
+    /// before it delegates.
     #[test]
-    fn a_missing_role_contract_does_not_break_the_install() {
-        let base = scratch("roles-missing");
-        let roles = base.join("roles");
-        let agents = base.join("agents");
-        std::fs::create_dir_all(&roles).expect("roles dir");
+    fn a_class_without_the_three_values_is_incomplete() {
+        let text = "schema = \"v2\"\n\
+            [[classes]]\n\
+            id = \"code\"\n\
+            model = \"some/model\"\n\
+            thinking_level = \"medium\"\n\
+            [[classes]]\n\
+            id = \"high\"\n\
+            model = \"other/model\"\n\
+            tools = \"read\"\n";
+        let manifest = Manifest::parse(text).expect("manifest");
 
-        let copied = copy_role_contracts(&roles, &agents);
-
-        assert_eq!(copied, 0);
-        let _ = std::fs::remove_dir_all(&base);
+        let incomplete = manifest.incomplete_classes();
+        // `code` has no tools and `high` has no thinking level.
+        let code = incomplete
+            .iter()
+            .find(|(class, _)| class.id == "code")
+            .expect("code is incomplete");
+        assert_eq!(code.1, vec!["tools"]);
+        let high = incomplete
+            .iter()
+            .find(|(class, _)| class.id == "high")
+            .expect("high is incomplete");
+        assert_eq!(high.1, vec!["thinking_level"]);
     }
 }

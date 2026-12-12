@@ -46,8 +46,8 @@ At most two fix rounds and two scoped re-judgments. A round that does not fix
 the confirmed finding ends the cycle with `ESCALATED`. An exhausted budget is
 never extended.
 
-The fix actor is the `developer` role of the repo. There is no new role for
-it.
+The fix actor is the `code` class of the manifest: the parent delegates it
+through `harness/scripts/delegate.sh`. There is no new class for it.
 
 ## What this protocol does not do
 

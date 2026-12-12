@@ -131,13 +131,7 @@ If ANY condition is NO → keep inline. Copy-paste is better than wrong abstract
 - NEVER: manual `try-except` in tests (use `pytest.raises`).
 - See [Testing Skill](../../../skills/testing/SKILL.md) for implementation.
 
-## 8. Commits
-
-- Format: `<type>(<scope>): <description>`
-- Types: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `chore`
-- NEVER emojis in commits, code, or responses.
-
-## 9. Python Stack
+## 8. Python Stack
 
 | Use Case | Tool |
 |----------|------|

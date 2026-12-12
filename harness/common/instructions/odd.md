@@ -65,10 +65,6 @@ is for exploring, executing and delivering.
    and the push carries the receipt. The `ci-cd` skill covers bootstrapping a
    pipeline or touching the delivery path.
 
-5. **Implement + verify** — Make the change, then run the project's build and
-   relevant tests before claiming it is done. A command exiting without error is
-   not proof the goal was met: check the result against what was asked.
-
 ## Large work: the task document
 
 Large work lives in a task document: `odd/tasks/<feature>.md`, with three

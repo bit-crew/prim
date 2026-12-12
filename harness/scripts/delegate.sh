@@ -2,15 +2,17 @@
 # delegate.sh - run a child Pi process for a class of difficulty.
 #
 # Usage:
-#   delegate.sh --class <class> --tools <verb,verb...> -p <prompt.md>
+#   delegate.sh --class <class> [-p <prompt.md>] [--tools <verb,verb...>]
 #               [--dry-run] [--worktree <path>]
 #
 # There are no roles anymore: the parent picks the class of the task and the
-# manifest says which model and thinking level that class routes to. The class
-# is the difficulty: `low` goes to a cheap model, `high` to a strong one.
+# manifest says which model, thinking level and tools that class routes to.
+# The class is the difficulty: `low` goes to a cheap model, `high` to a
+# strong one.
 #
-# The tools are canonical verbs, given by argument and mapped here to the
-# tools of Pi: read, write, edit, glob to find, grep, bash.
+# The tools are canonical verbs, mapped here to the tools of Pi: read, write,
+# edit, glob to find, grep, bash. The class declares them; `--tools` narrows
+# them when the caller wants less.
 #
 # The prompt of the child is the prompt of the parent, as it is: nothing is
 # composed in front of it.
@@ -40,23 +42,26 @@ err() {
 
 usage() {
     cat <<'EOF'
-Usage: delegate.sh --class <class> --tools <verb,verb...> -p <prompt.md> [--dry-run] [--worktree <path>]
+Usage: delegate.sh --class <class> -p <prompt.md> [--tools <verb,verb...>] [--dry-run] [--worktree <path>]
 
   --class CLASS     class of difficulty declared in harness/manifest.toml
                     (low, code, high)
   --tools VERBS     canonical verbs, comma separated: read, write, edit,
-                    glob, find, grep, bash
+                    glob, find, grep, bash. Default: the ones the class
+                    declares.
   -p PROMPT         prompt handed to the child (must exist and be readable)
   --dry-run         print the exact command and run nothing
   --worktree PATH   worktree path (default: a temporary directory)
 EOF
 }
 
-# The model and the thinking level of a class, as read from the manifest.
+# The model, the thinking level and the tools of a class, as read from the
+# manifest.
 #
-# The manifest declares one [[classes]] block per class, with id, model and
-# thinking_level. The block is read whole and matched by id, so the order of
-# the keys inside the block does not matter.
+# The manifest declares one [[classes]] block per class, with id, model,
+# thinking_level and tools. The block is read whole and matched by id, so the
+# order of the keys inside the block does not matter. The three values come
+# back separated by a tab.
 class_route() {
     awk -v want="$1" '
         function clean(value) {
@@ -75,13 +80,14 @@ class_route() {
         }
         function flush_block() {
             if (id == want && model != "") {
-                printf "%s\t%s\n", model, thinking
+                printf "%s\t%s\t%s\n", model, thinking, tools
                 found = 1
                 exit
             }
             id = ""
             model = ""
             thinking = ""
+            tools = ""
         }
         /^\[\[classes\]\]/ {
             flush_block()
@@ -101,6 +107,7 @@ class_route() {
             else if (value_of(line, "model") != "") model = value_of(line, "model")
             else if (value_of(line, "thinking_level") != "") thinking = value_of(line, "thinking_level")
             else if (value_of(line, "thinking") != "") thinking = value_of(line, "thinking")
+            else if (value_of(line, "tools") != "") tools = value_of(line, "tools")
         }
         END {
             if (!found) flush_block()
@@ -236,12 +243,6 @@ if [ -z "$class" ]; then
     exit "$EXIT_USAGE"
 fi
 
-if [ -z "$tools_arg" ]; then
-    err "missing --tools"
-    usage
-    exit "$EXIT_USAGE"
-fi
-
 if [ -z "$prompt" ]; then
     err "missing prompt file"
     usage
@@ -267,11 +268,6 @@ if ! tools="$(map_tools "$tools_arg")"; then
     exit "$EXIT_USAGE"
 fi
 
-if [ -z "$tools" ]; then
-    err "the canonical tools are empty"
-    exit "$EXIT_USAGE"
-fi
-
 route="$(class_route "$class" "$manifest")"
 
 if [ -z "$route" ]; then
@@ -280,11 +276,28 @@ if [ -z "$route" ]; then
 fi
 
 model="${route%%	*}"
-thinking="${route#*	}"
+route_rest="${route#*	}"
+thinking="${route_rest%%	*}"
+class_tools="${route_rest#*	}"
 
 if [ -z "$model" ]; then
     err "the class declares no model: ${class}"
     exit "$EXIT_PRECONDITION"
+fi
+
+# The tools come from the class, unless the caller narrows them. The class is
+# the declaration: the caller only restricts.
+if [ -z "$tools_arg" ]; then
+    tools_arg="$class_tools"
+    if ! tools="$(map_tools "$tools_arg")"; then
+        err "the canonical tools of the class are not valid: ${class}"
+        exit "$EXIT_USAGE"
+    fi
+fi
+
+if [ -z "$tools" ]; then
+    err "the canonical tools are empty"
+    exit "$EXIT_USAGE"
 fi
 
 if [ "$dry_run" -eq 0 ]; then

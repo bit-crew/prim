@@ -26,6 +26,49 @@ pub struct Manifest {
     /// Los agentes (los adaptadores de tecnologia).
     #[serde(default)]
     pub agents: Vec<Agent>,
+    /// Las clases de dificultad: como el padre enruta una tarea.
+    #[serde(default)]
+    pub classes: Vec<Class>,
+}
+
+/// A class of difficulty: the model, the thinking level and the tools that a
+/// task of that difficulty takes.
+///
+/// The class replaced the role contracts: the manifest declares in one place
+/// everything the child needs to run.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Class {
+    /// El identificador (`low`, `code`, `high`).
+    pub id: String,
+    /// El modelo que toma la clase.
+    #[serde(default)]
+    pub model: String,
+    /// El nivel de pensamiento del modelo.
+    #[serde(default)]
+    pub thinking_level: String,
+    /// Los verbos canonicos que el hijo puede usar.
+    #[serde(default)]
+    pub tools: String,
+}
+
+impl Class {
+    /// The fields the class lacks to run.
+    ///
+    /// `delegate.sh` reads the three: a class without one of them cannot
+    /// launch the child.
+    pub fn missing(&self) -> Vec<&'static str> {
+        let mut missing = Vec::new();
+        if self.model.is_empty() {
+            missing.push("model");
+        }
+        if self.thinking_level.is_empty() {
+            missing.push("thinking_level");
+        }
+        if self.tools.is_empty() {
+            missing.push("tools");
+        }
+        missing
+    }
 }
 
 /// Una instruccion: un archivo que el agente lee.
@@ -110,6 +153,20 @@ impl Manifest {
     /// El agente de ese identificador.
     pub fn agent(&self, id: &str) -> Option<&Agent> {
         self.agents.iter().find(|agent| agent.id == id)
+    }
+
+    /// The classes that cannot run, with what they lack.
+    ///
+    /// An incomplete class is a manifest that cannot delegate: the failure
+    /// has to show at install time, not when the parent delegates.
+    pub fn incomplete_classes(&self) -> Vec<(&Class, Vec<&'static str>)> {
+        self.classes
+            .iter()
+            .filter_map(|class| {
+                let missing = class.missing();
+                (!missing.is_empty()).then_some((class, missing))
+            })
+            .collect()
     }
 
     /// Los archivos de instruccion de un agente, en el orden que declara.
