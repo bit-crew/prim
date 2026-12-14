@@ -1,7 +1,3 @@
----
-inclusion: always
----
-
 # Code conventions
 
 These are the rules of the coding agent (CAG). The ones that
@@ -38,7 +34,7 @@ df.select(udf_multiply("x"))
 ```
 
 ## 2. Wide Logs
-- Use [Logging Skill](../../../skills/logging/SKILL.md).
+- Use [Logging Skill](../logging/SKILL.md).
 - One unit = One structured JSON event upon completion.
 - Accumulate metadata in memory and flush once.
 
@@ -129,7 +125,7 @@ If ANY condition is NO → keep inline. Copy-paste is better than wrong abstract
 - NEVER: `test_case_a`, `test_case_b`, `test_case_c` for the same function.
 - NEVER: hardcoded data inside test functions.
 - NEVER: manual `try-except` in tests (use `pytest.raises`).
-- See [Testing Skill](../../../skills/testing/SKILL.md) for implementation.
+- See [Testing Skill](../testing/SKILL.md) for implementation.
 
 ## 8. Python Stack
 

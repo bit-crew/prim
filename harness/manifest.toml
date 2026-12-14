@@ -44,14 +44,8 @@ scope = "common"
 always = true
 
 [[instructions]]
-id = "tech"
-file = "agents/cag/instructions/tech.md"
-scope = "cag"
-always = true
-
-[[instructions]]
-id = "code-conventions"
-file = "agents/cag/instructions/code-conventions.md"
+id = "estandar"
+file = "agents/cag/instructions/estandar.md"
 scope = "cag"
 always = true
 
@@ -72,7 +66,7 @@ always = true
 [[agents]]
 id = "pi"
 role = "cag"
-instructions = ["principles", "odd", "style", "communication", "commits", "tech", "code-conventions"]
+instructions = ["principles", "odd", "style", "communication", "commits", "estandar"]
 
 [[agents]]
 id = "zeroclaw"
@@ -104,6 +98,11 @@ tools = "read,glob,grep,write,edit,bash"
 
 # --- Skills. tools are canonical verbs; each adapter maps them to its
 # own permission/tools model. ---
+
+[[skills]]
+id = "estandar-codigo"
+dir = "skills/estandar-codigo"
+scope = "cag"
 
 [[skills]]
 id = "architect-decisions"

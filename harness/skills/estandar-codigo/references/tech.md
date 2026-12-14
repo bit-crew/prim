@@ -1,9 +1,3 @@
----
-inclusion: always
-name: technology-stack
-description: Paradigmas, stack y herramientas usadas en este workspace.
----
-
 # Technology Stack
 
 ## Paradigmas Recomendados

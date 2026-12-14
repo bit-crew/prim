@@ -237,6 +237,12 @@ scope = "cag"
 always = true
 
 [[instructions]]
+id = "estandar"
+file = "agents/cag/instructions/estandar.md"
+scope = "cag"
+always = false
+
+[[instructions]]
 id = "oas"
 file = "agents/oas/instructions/oas.md"
 scope = "oas"
@@ -245,7 +251,7 @@ always = true
 [[agents]]
 id = "pi"
 role = "cag"
-instructions = ["principles", "tech"]
+instructions = ["principles", "tech", "estandar"]
 
 [[agents]]
 id = "zeroclaw"
@@ -282,7 +288,7 @@ asset = "docs"
     fn reads_the_manifest() {
         let manifest = Manifest::parse(SAMPLE).expect("manifest");
         assert_eq!(manifest.schema, "v2");
-        assert_eq!(manifest.instructions.len(), 3);
+        assert_eq!(manifest.instructions.len(), 4);
         assert_eq!(manifest.agents.len(), 2);
     }
 
@@ -297,6 +303,23 @@ asset = "docs"
         let skills = manifest.skill_names(agent);
         assert_eq!(skills[0].0, "diagrams");
         assert_eq!(skills[1].0, "logging");
+    }
+
+    /// An instruction that is not `always` does not go into the block that
+    /// every prompt carries: it is loaded when the task asks for it. That is
+    /// how the coding standard stays out of the context of a task that is not
+    /// about code.
+    #[test]
+    fn an_instruction_that_is_not_always_stays_out_of_the_block() {
+        let manifest = Manifest::parse(SAMPLE).expect("manifest");
+        let agent = manifest.agent("pi").expect("pi");
+        let files = manifest.instruction_files(agent);
+        assert!(
+            !files
+                .iter()
+                .any(|(_, file)| file == "agents/cag/instructions/estandar.md"),
+            "the contextual instruction is in the always-on block: {files:?}"
+        );
     }
 
     #[test]

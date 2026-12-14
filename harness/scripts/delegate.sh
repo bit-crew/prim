@@ -285,8 +285,7 @@ if [ -z "$model" ]; then
     exit "$EXIT_PRECONDITION"
 fi
 
-# The tools come from the class, unless the caller narrows them. The class is
-# the declaration: the caller only restricts.
+# The class is the declaration: the caller only restricts.
 if [ -z "$tools_arg" ]; then
     tools_arg="$class_tools"
     if ! tools="$(map_tools "$tools_arg")"; then
@@ -300,6 +299,19 @@ if [ -z "$tools" ]; then
     exit "$EXIT_USAGE"
 fi
 
+# The coding standard travels with the prompt.
+#
+# The child runs in a worktree: it reads the AGENTS.md of the repo, but the
+# standard is a skill and a skill is loaded when the task asks for it. So the
+# parent says it in the prompt: the child then loads it, and the child that
+# does not write code does not pay for it.
+standard_note=""
+if [ "$tools" != "${tools#*write*}" ] || [ "$tools" != "${tools#*edit*}" ]; then
+    standard_note="Before you write or change code, load the skill \`estandar-codigo\`: it is the coding standard of this repo (the stack in references/tech.md, the conventions in references/code-conventions.md).
+
+"
+fi
+
 if [ "$dry_run" -eq 0 ]; then
     if ! command -v pi >/dev/null 2>&1; then
         err "pi is not in PATH"
@@ -309,6 +321,19 @@ fi
 
 prompt_dir="$(CDPATH='' cd -- "$(dirname -- "$prompt")" && pwd)"
 prompt_abs="${prompt_dir}/$(basename -- "$prompt")"
+
+# The prompt the child reads: the parent's prompt, with the standard note in
+# front when the child can write code.
+child_prompt="$prompt_abs"
+if [ -n "$standard_note" ]; then
+    composed="$(mktemp "${TMPDIR:-/tmp}/prim-delegate-prompt-XXXXXX.md")"
+    {
+        printf '%s' "$standard_note"
+        cat -- "$prompt_abs"
+    } >"$composed"
+    child_prompt="$composed"
+    trap 'rm -f "$composed"' EXIT
+fi
 
 if [ "$dry_run" -eq 0 ]; then
     if [ -z "$worktree" ]; then
@@ -323,12 +348,12 @@ set -- --model "$model"
 if [ -n "$thinking" ]; then
     set -- "$@" --thinking "$thinking"
 fi
-set -- "$@" --tools "$tools" -p "@${prompt_abs}"
+set -- "$@" --tools "$tools" -p "@${child_prompt}"
 
 if [ "$dry_run" -eq 1 ]; then
     print_cmd pi "$@"
-    printf 'prompt: %s\n' "$prompt_abs"
-    cat -- "$prompt_abs"
+    printf 'prompt: %s\n' "$child_prompt"
+    cat -- "$child_prompt"
     exit "$EXIT_OK"
 fi
 
@@ -344,6 +369,6 @@ status=0
 
 printf 'output: %s\n' "$output"
 printf 'worktree: %s\n' "$worktree"
-printf 'prompt: %s\n' "$prompt_abs"
+printf 'prompt: %s\n' "$child_prompt"
 
 exit "$status"
