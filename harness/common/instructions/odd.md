@@ -20,7 +20,7 @@ is for exploring, executing and delivering.
 | 3. Clarify | Resolve the open decisions with the human | `grilling` |
 | 4. Design | The shape of the change, and the approval | `ponytail` |
 | 5. Plan | The task document, with a verification command per task | — |
-| 6. Execute | Implement, fix, prove it runs | `fix-forward`, `runtime-verification` |
+| 6. Execute | Implement, fix, prove it runs | `fix-forward`, `runtime-verification`, `crear-tool` |
 | 7. Deliver | CI, commits, the push | `ci-cd` |
 
 1. **Authorize** — Decide if the request asks for a change or just an answer.
@@ -39,6 +39,20 @@ is for exploring, executing and delivering.
    frontier of open decisions with a recommended answer, and the facts are the
    agent's job while the decisions are the human's.
 
+   **What is the human's decision.** A decision belongs to the human when it
+   changes the shape of the result and there is more than one valid answer:
+   the product, the price, access to a third party, **and the architecture**:
+   whether something is one thing shared or one thing per consumer, where it
+   lives, who owns it, what it is called. Guessing there is the failure that
+   costs the most: the work gets done and then it has to be undone.
+
+   **What is the agent's decision.** How the code is written, the internal
+   structure, the names of local variables, which library does the job, the
+   order of the steps. Those do not need a question: they are the agent's job.
+
+   The test: if the person would want to have been asked, ask. If two people
+   would build it differently and the difference matters, it is theirs.
+
 4. **Design** — Before implementing a change that is not trivial (it touches
    more than one module, or the design has more than one valid shape), the
    agent presents the design: the shape of the change, the files it will touch,
@@ -48,6 +62,20 @@ is for exploring, executing and delivering.
    approval the agent writes the plan and starts to implement. If the design
    turns out to be wrong, the agent returns to the gate with the new evidence.
    Small changes do not pass through the gate.
+
+   **What counts as "the shape".** The gate exists for the decisions that
+   change what gets built, not for the ones that change how it is written:
+   one shared thing or one per consumer; a new artifact or an existing one
+   extended; this repo or the harness; a new tool or a skill that does the
+   same. Those are the questions the agent asks, in the phase before it writes
+   anything.
+
+   **The gate is not optional for a shape.** "It is not trivial" is the
+   agent's judgment and the agent is biased toward finishing. When the work
+   touches more than one module, or when the person asked for something whose
+   shape is not written down anywhere, the gate is mandatory. The cost of
+   asking one question is a minute; the cost of building the wrong shape is
+   the whole work.
 
 5. **Plan** — *Small* when the work is understood, its risk is contained, and it
    could be resumed from the request plus `git diff`. *Large* only when that
@@ -59,7 +87,9 @@ is for exploring, executing and delivering.
    tests before claiming it is done. A command exiting without error is not
    proof the goal was met: check the result against what was asked. When the
    change is delegated, the `fix-forward` skill closes the loop with the gate,
-   and the `runtime-verification` skill proves the thing actually runs.
+   and the `runtime-verification` skill proves the thing actually runs. When
+   the change is a new tool, the `crear-tool` skill says how a tool of this
+   harness is made.
 
 7. **Deliver** — The commits follow Conventional Commits, the CI runs the gate,
    and the push carries the receipt. The `ci-cd` skill covers bootstrapping a

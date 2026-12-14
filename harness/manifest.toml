@@ -105,6 +105,11 @@ dir = "skills/estandar-codigo"
 scope = "cag"
 
 [[skills]]
+id = "crear-tool"
+dir = "skills/crear-tool"
+scope = "cag"
+
+[[skills]]
 id = "architect-decisions"
 dir = "skills/architect-decisions"
 scope = "cag"
