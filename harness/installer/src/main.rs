@@ -309,10 +309,19 @@ fn install_asset(id: &str, asset: &str, suffix: Option<&str>) -> Result<(), Stri
 }
 
 /// The suffix of the asset in the release of prim.
+///
+/// The release publishes the tools for x86_64-linux only. The aarch64 entry
+/// comes back with its own assets when the tools can build there: until then
+/// that platform has none, and a platform without assets is None, so the tool
+/// is tolerated instead of demanded.
 fn asset_suffix() -> Option<&'static str> {
-    match std::env::consts::ARCH {
+    asset_suffix_for(std::env::consts::ARCH)
+}
+
+/// The suffix of the release for an architecture.
+fn asset_suffix_for(arch: &str) -> Option<&'static str> {
+    match arch {
         "x86_64" => Some("x86_64-linux"),
-        "aarch64" => Some("aarch64-linux"),
         _ => None,
     }
 }
@@ -931,13 +940,20 @@ mod tests {
     #[test]
     fn the_asset_suffix_matches_the_platform() {
         let got = asset_suffix();
-        assert_eq!(
-            got.is_some(),
-            cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
-        );
+        assert_eq!(got.is_some(), cfg!(target_arch = "x86_64"));
         if let Some(suffix) = got {
             assert!(suffix.ends_with("-linux"), "{suffix}");
         }
+    }
+
+    /// A platform without assets in the release is tolerated: the tool does
+    /// not exist there, it is not an incomplete release. The release builds
+    /// the tools for x86_64-linux only.
+    #[test]
+    fn a_platform_without_assets_has_no_suffix() {
+        assert_eq!(asset_suffix_for("x86_64"), Some("x86_64-linux"));
+        assert_eq!(asset_suffix_for("aarch64"), None);
+        assert_eq!(asset_suffix_for("riscv64"), None);
     }
 
     /// A declared and asked asset that cannot be downloaded or verified is
