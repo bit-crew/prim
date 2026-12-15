@@ -176,6 +176,27 @@ skills.
 Left for the owner: C9 to C12 (`knowledge-base`, `architect-decisions`,
 `skill-design`, and the distribution of `check_skill`).
 
+### 3.3 Independent verification (2026-12-15)
+
+An independent verifier (item 3: the manifest is a contract the installer
+consumes) confirmed seven of the eight points and found two defects:
+
+- **A platform without assets was fatal.** `asset_suffix()` returned
+  `aarch64-linux` while the release publishes no aarch64 asset (the matrix
+  entry is commented out), so an ARM host demanded an asset that does not
+  exist and the install aborted. Fixed in `e88f137`: the suffix exists only
+  for `x86_64`, and a platform without assets is tolerated, which is what the
+  code already documented.
+- **The window between the merge and the release build.** A declared tool
+  that cannot be downloaded is fatal, by the rule that a release never
+  carries half a set. The release only rebuilds on a push to `main`, so the
+  install fails for the minutes the build takes. Documented in the delivery
+  cut: wait for the build before installing.
+
+The verifier also confirmed that nothing was lost in the move, that the two
+new skills are reachable, that no broken citation is left, and that the word
+counts in this report match the code.
+
 ## 4. Order of execution
 
 C3 depends on C2: trimming the prose while the tool is not distributed would
