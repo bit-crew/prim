@@ -19,8 +19,8 @@ is for exploring, executing and delivering.
 | 2. Explore | Read the code and the memory | `code-navigation` |
 | 3. Clarify | Resolve the open decisions with the human | `grilling` |
 | 4. Design | The shape of the change, and the approval | `ponytail` |
-| 5. Plan | The task document, with a verification command per task | — |
-| 6. Execute | Implement, fix, prove it runs | `fix-forward`, `runtime-verification`, `crear-tool` |
+| 5. Plan | The task document, with a verification command per task | `task-doc` |
+| 6. Execute | Implement, fix, prove it runs | `fix-forward`, `runtime-verification`, `crear-tool`, `delegar` |
 | 7. Deliver | CI, commits, the push | `ci-cd` (the OAS only) |
 
 1. **Authorize** — Decide if the request asks for a change or just an answer.
@@ -81,7 +81,9 @@ is for exploring, executing and delivering.
    could be resumed from the request plus `git diff`. *Large* only when that
    resume test fails. Small work runs inline with no plan; large work gets the
    task document before the first change. Counts of files, commands or tests
-   never decide.
+   never decide. The `task-doc` skill has the format of that document: specs
+   with an `S#`, one row per work unit with its verification command, and the
+   log.
 
 6. **Execute** — Make the change, then run the project's build and relevant
    tests before claiming it is done. A command exiting without error is not
@@ -89,55 +91,16 @@ is for exploring, executing and delivering.
    change is delegated, the `fix-forward` skill closes the loop with the gate,
    and the `runtime-verification` skill proves the thing actually runs. When
    the change is a new tool, the `crear-tool` skill says how a tool of this
-   harness is made.
+   harness is made. The child is a process, not a tool: the `delegar` skill has
+   the command, the classes and the worktree. Delegate only when (a)
+   understanding the work needs more than one round of reading, or more than
+   three searches; (b) there are two or more independent units of behaviour,
+   each heavier than a reading; or (c) the change names a high risk. In any
+   other case the parent does the work inline.
 
 7. **Deliver** — The commits follow Conventional Commits, the CI runs the gate,
    and the push carries the receipt. The `ci-cd` skill covers bootstrapping a
    pipeline or touching the delivery path; it is installed for the OAS only.
-
-## Large work: the task document
-
-Large work lives in a task document: `odd/tasks/<feature>.md`, with three
-sections.
-
-- `## Specs` — the specs, each with an `S#` and the words of the request,
-  quoted.
-- `## Tasks` — one row per work unit: ID, specs, route, commit, and the
-  verification command the unit must pass. The command is what the unit is
-  judged by, so it is written before the work starts.
-- `## Log` — the history. L1 is the original request, textual.
-
-## Delegation: a child process
-
-The mechanism is a child process, not a tool. When a task justifies it, the
-parent starts another `pi` with a written prompt and the tools of the role:
-
-    pi --model <model> --thinking <level> --tools <tools> -p @<prompt.md>
-
-The model and the tools come from the task class (`harness/manifest.toml`,
-`[[classes]]`): `low`, `code` and `high` map to a model and a thinking level,
-and the canonical verbs are mapped to the tools of Pi (read, write, edit, glob to
-find, grep, bash). The prompt file is passed by reference (`@file`): the child
-reads the document itself.
-
-The parent passes the prompt file by reference (the document name, the task,
-the `S#` to cover), never by paraphrase, and asks the child to answer which
-`S#` it covered. Each child runs in its own worktree (`git worktree`), so its
-changes never touch the tree of the parent: the parent reviews the diff and
-integrates. `harness/scripts/delegate.sh` does this; with `--dry-run` it
-prints the exact command and runs nothing.
-
-## When to delegate
-
-Only three triggers:
-
-- (a) understanding the work needs more than one round of reading, or more
-  than three searches;
-- (b) there are two or more independent units of behaviour, each heavier than
-  a reading;
-- (c) the change names a high risk.
-
-In any other case the parent does the work inline.
 
 ## The risk rule
 

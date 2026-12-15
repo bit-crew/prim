@@ -235,3 +235,13 @@ scope = "cag"
 id = "groma"
 dir = "skills/groma"
 scope = "cag"
+
+[[skills]]
+id = "task-doc"
+dir = "skills/task-doc"
+scope = "common"
+
+[[skills]]
+id = "delegar"
+dir = "skills/delegar"
+scope = "cag"
