@@ -158,13 +158,32 @@ style rules stay in the prompt.
 Not decided yet: C4 (the `grilling` and `ponytail` citations: they are
 external skills, left as they are by the decision of 2026-12-12), C9 to C12.
 
+### 3.2 Applied (2026-12-15)
+
+| Cut | Commit | What it did |
+|---|---|---|
+| C1 | `6b6f409` | the verifier instruction points at `check_style`, the binary the harness installs in `~/.local/bin` |
+| C2 | `6b6f409` | the release publishes `check_style` and the manifest declares it (scope common) |
+| C5 | `72190db` | phase 7 says the `ci-cd` skill is installed for the OAS only |
+| C7 | `422142b` | the task document and the delegation procedure live in two skills; the triggers stay inline |
+| C8 | `72190db` | the empty `harness/instructions/` directory is gone |
+| F8 | `72190db` | `style.md` points at `groma` instead of the `archify` that no longer exists |
+
+The always-loaded block went from 2600 to 2411 words (CAG) and from 2944 to
+2755 (OAS). The gate passes (7 of 7) and `check_skill` accepts the two new
+skills.
+
+Left for the owner: C9 to C12 (`knowledge-base`, `architect-decisions`,
+`skill-design`, and the distribution of `check_skill`).
+
 ## 4. Order of execution
 
 C3 depends on C2: trimming the prose while the tool is not distributed would
 leave the agent with neither. The release only rebuilds on a push to `main`
 (`.github/workflows/build-harness.yml:11`), and the installer treats a
 declared tool that cannot be downloaded as fatal, so the manifest declaration
-and the release asset must land together.
+and the release asset must land together. C3 was not approved; C2 landed, so
+the dependency is ready if it comes back.
 
 ## 5. Not touched
 
