@@ -24,8 +24,8 @@ scope = "common"
 always = true
 
 [[instructions]]
-id = "odd"
-file = "common/instructions/odd.md"
+id = "router"
+file = "common/instructions/router.md"
 scope = "common"
 always = true
 
@@ -66,12 +66,12 @@ always = true
 [[agents]]
 id = "pi"
 role = "cag"
-instructions = ["principles", "odd", "style", "communication", "commits", "estandar"]
+instructions = ["principles", "router", "style", "communication", "commits", "estandar"]
 
 [[agents]]
 id = "zeroclaw"
 role = "oas"
-instructions = ["principles", "odd", "style", "communication", "commits", "oas"]
+instructions = ["principles", "router", "style", "communication", "commits", "oas"]
 
 # --- Classes of difficulty. The parent routes a task by class, not by role:
 # the class says how hard the task is, and it carries everything the child
@@ -239,6 +239,11 @@ scope = "cag"
 [[skills]]
 id = "task-doc"
 dir = "skills/task-doc"
+scope = "common"
+
+[[skills]]
+id = "odd"
+dir = "skills/odd"
 scope = "common"
 
 [[skills]]

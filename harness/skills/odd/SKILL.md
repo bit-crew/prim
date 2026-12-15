@@ -1,8 +1,8 @@
 ---
-inclusion: always
-name: organic-driven-development
-description: How to approach a task — explore before changing, size work by understanding and risk, verify before claiming done.
+name: odd
+description: "The method for work that changes code: authorize, explore, clarify, design, plan, execute, deliver. Load it when the route says the work is a change."
 ---
+
 
 # How to Work (ODD)
 
@@ -31,7 +31,6 @@ is for exploring, executing and delivering.
    the request. Never propose or change code you have not read. In a small
    repository `grep` and `find` are enough; in a large one use the
    `code-navigation` skill instead of reading whole files.
-<!-- ODD_MEMORY -->
 3. **Clarify** — For a real, named uncertainty: do focused research, or ask one
    concrete question for a genuine product decision. Do not guess on
    high-consequence unknowns. When the uncertainty spans several decisions, use
@@ -126,9 +125,3 @@ request.
 For every command or option the change touches, one test fixes the previous
 behaviour. When the change touches shared code that another unnamed command
 also uses, a differential check against the base commit.
-
-## Memory
-
-Before exploring, query the persistent memory for prior decisions, conventions
-and bugs. After an error or a correction, save the durable lesson with `What`,
-`Why`, `Where` and `Learned`.

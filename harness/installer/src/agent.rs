@@ -1052,13 +1052,13 @@ role = "oas"
         let base = scratch("instruction-body");
         std::fs::create_dir_all(base.join("common/instructions")).expect("dir");
         std::fs::write(
-            base.join("common/instructions/odd.md"),
-            "---\nname: odd\n---\n\nSteps.\n<!-- ODD_MEMORY -->\nMore.\n",
+            base.join("common/instructions/router.md"),
+            "---\nname: router\n---\n\nSteps.\n<!-- ODD_MEMORY -->\nMore.\n",
         )
-        .expect("odd.md");
+        .expect("router.md");
         std::fs::write(
             base.join("manifest.toml"),
-            "schema = \"v2\"\n\n[[agents]]\nid = \"pi\"\nrole = \"cag\"\ninstructions = [\"odd\"]\n\n[[instructions]]\nid = \"odd\"\nfile = \"common/instructions/odd.md\"\nscope = \"common\"\nalways = true\n",
+            "schema = \"v2\"\n\n[[agents]]\nid = \"pi\"\nrole = \"cag\"\ninstructions = [\"router\"]\n\n[[instructions]]\nid = \"router\"\nfile = \"common/instructions/router.md\"\nscope = \"common\"\nalways = true\n",
         )
         .expect("manifest");
 
