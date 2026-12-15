@@ -79,11 +79,12 @@ Bien:
 
 Verifica solo si la respuesta tiene más de 5 líneas o incluye una tabla.
 
-Binarios: `bin/check_style-linux-amd64` y `bin/check_style-linux-arm64` (Android/Termux).
+El verificador es el binario `check_style`: el harness lo instala en
+`~/.local/bin`, que ya esta en el PATH.
 
 Antes de enviar, pasa el borrador por stdin:
 
-    bin/check_style-<plataforma> <<'EOF'
+    check_style <<'EOF'
     <borrador>
     EOF
 

@@ -39,6 +39,7 @@ jobs:
             asset_visual: visual-x86_64-linux
             asset_docs: docs-x86_64-linux
             asset_embed: embed-x86_64-linux
+            asset_check_style: check_style-x86_64-linux
             apt_musl: ""
     runs-on: ${{ matrix.runner }}
     steps:
@@ -54,7 +55,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ${{ matrix.apt_musl }}
 
       - name: Build release (${{ matrix.target }})
-        run: cargo build --release -p harness-install -p visual -p docs -p embed --target ${{ matrix.target }}
+        run: cargo build --release -p harness-install -p visual -p docs -p embed -p check_style --target ${{ matrix.target }}
 
       - name: Smoke test (binaries execute and link)
         run: |
@@ -62,13 +63,16 @@ jobs:
           VISUAL="$(pwd)/target/${{ matrix.target }}/release/visual"
           DOCS="$(pwd)/target/${{ matrix.target }}/release/docs"
           EMBED="$(pwd)/target/${{ matrix.target }}/release/embed"
+          CHECK_STYLE="$(pwd)/target/${{ matrix.target }}/release/check_style"
           test -x "$BIN"
           test -x "$VISUAL"
           test -x "$DOCS"
           test -x "$EMBED"
+          test -x "$CHECK_STYLE"
           "$VISUAL" --help
           "$DOCS" --help
           "$EMBED" --help
+          "$CHECK_STYLE" --help
 
       - name: Stage artifacts + checksums
         run: |
@@ -88,6 +92,10 @@ jobs:
           cp "$OUT" "${{ matrix.asset_embed }}"
           sha256sum "${{ matrix.asset_embed }}" > "${{ matrix.asset_embed }}.sha256"
           cat "${{ matrix.asset_embed }}.sha256"
+          OUT="target/${{ matrix.target }}/release/check_style"
+          cp "$OUT" "${{ matrix.asset_check_style }}"
+          sha256sum "${{ matrix.asset_check_style }}" > "${{ matrix.asset_check_style }}.sha256"
+          cat "${{ matrix.asset_check_style }}.sha256"
 
       - name: Publish "latest" prerelease
         uses: softprops/action-gh-release@v2
@@ -104,3 +112,5 @@ jobs:
             ${{ matrix.asset_docs }}.sha256
             ${{ matrix.asset_embed }}
             ${{ matrix.asset_embed }}.sha256
+            ${{ matrix.asset_check_style }}
+            ${{ matrix.asset_check_style }}.sha256

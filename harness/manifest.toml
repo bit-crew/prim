@@ -203,6 +203,14 @@ id = "embed"
 scope = "oas"
 asset = "embed"
 
+# The style verifier travels with the harness: the rules that live in
+# communication.md are checked by it, and an agent that does not have the
+# binary can only hope to follow them.
+[[tools]]
+id = "check_style"
+scope = "common"
+asset = "check_style"
+
 [[skills]]
 id = "ci-cd"
 dir = "skills/ci-cd"
