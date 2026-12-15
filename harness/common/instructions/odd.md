@@ -21,7 +21,7 @@ is for exploring, executing and delivering.
 | 4. Design | The shape of the change, and the approval | `ponytail` |
 | 5. Plan | The task document, with a verification command per task | — |
 | 6. Execute | Implement, fix, prove it runs | `fix-forward`, `runtime-verification`, `crear-tool` |
-| 7. Deliver | CI, commits, the push | `ci-cd` |
+| 7. Deliver | CI, commits, the push | `ci-cd` (the OAS only) |
 
 1. **Authorize** — Decide if the request asks for a change or just an answer.
    Explanations, investigations and proposals stay read-only: do not modify
@@ -93,7 +93,7 @@ is for exploring, executing and delivering.
 
 7. **Deliver** — The commits follow Conventional Commits, the CI runs the gate,
    and the push carries the receipt. The `ci-cd` skill covers bootstrapping a
-   pipeline or touching the delivery path.
+   pipeline or touching the delivery path; it is installed for the OAS only.
 
 ## Large work: the task document
 
