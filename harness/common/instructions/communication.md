@@ -80,7 +80,7 @@ Bien:
 Verifica solo si la respuesta tiene más de 5 líneas o incluye una tabla.
 
 El verificador es el binario `check_style`: el harness lo instala en
-`~/.local/bin`, que ya esta en el PATH.
+`~/.local/bin`, que ya está en el PATH.
 
 Antes de enviar, pasa el borrador por stdin:
 
