@@ -55,13 +55,13 @@ in
         # (e.g. WezTerm: config.clipboard_control = { 'ClipboardWrite' })
         default-yank-register = "+";
         clipboard-provider = "termcode";
-        # Dotfiles visible everywhere: file picker (space+f) and the file
-        # explorer (space+e). The explorer option exists from helix 25.07 and
-        # the rig always installs the most recent one (nixos-unstable), so it
-        # is always available: on an older helix this option makes the whole
-        # config fail to load.
+        # Dotfiles visibles en el picker (space+f / space+F).
+        # OJO: helix 25.07 NO tiene seccion [editor.file-explorer] (el
+        # explorador de archivos no se configura) y el editor rechaza los
+        # campos desconocidos: dejar esa seccion hace que helix 25.07+ tire
+        # la config ENTERA y arranque con los defaults (verificado con
+        # `hx --config ... --health`).
         "file-picker".hidden = false;
-        "file-explorer".hidden = false;
         cursor-shape = {
           insert = "bar";
           normal = "block";
@@ -291,14 +291,6 @@ in
   };
 
   # prim-view: el dispatcher de visores (jq/chafa/mlr)
-  home.file.".local/bin/prim-view" = lib.mkIf (profile == "vps") {
-    source = "${../../vps}/prim-view";
-    executable = true;
-  };
-
-  # prim-copy: envia texto al portapapeles del cliente via OSC 52 (solo escritura)
-  # para evitar bucles de portapapeles al copiar desde helix.
-  # para que helix lo encuentre y tambien para usarlo desde la shell.
   home.file.".local/bin/prim-view" = lib.mkIf (profile == "vps") {
     source = "${../../vps}/prim-view";
     executable = true;
