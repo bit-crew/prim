@@ -115,6 +115,17 @@ in
         # prim-view devuelve texto plano (sin ANSI) porque helix no
         # interpreta los escapes: con color se veria basura.
         A-v = ":run-shell-command prim-view \"%{buffer_name}\"";
+        # Explorador de archivos (arbol), el par de space+f / space+F:
+        # space+e abre en la raiz del workspace, space+E en el directorio del
+        # buffer actual. A diferencia del picker, el explorador NO aplica el
+        # filtro de .gitignore: se ven tambien los archivos ignorados
+        # (target/, .venv/, logs). El picker (space+f / space+F) si lo
+        # aplica: muestra solo lo que git tracks.
+        # Requiere helix >= 25.07 (comandos file_explorer*).
+        space = {
+          e = "file_explorer";
+          E = "file_explorer_in_current_buffer_directory";
+        };
       };
     };
 

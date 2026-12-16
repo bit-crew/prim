@@ -67,3 +67,12 @@ prim-view notas.md | grep -i error
 | `Esc` | cerrar el popup y volver a editar |
 | `Alt-g` | lazygit en un popup (integrado, recarga al volver) |
 | `Ctrl-r` | recargar los buffers desde disco |
+| `space+e` | explorador de archivos (árbol) en la raíz del workspace |
+| `space+E` | explorador de archivos en el directorio del buffer actual |
+
+## Explorer vs picker
+
+El picker (`space+f` / `space+F`) respeta el filtro de `.gitignore`: muestra
+lo que git tracks. El explorador (`space+e` / `space+E`, helix 25.07+) **no**
+lo aplica: se ven también los archivos ignorados (`target/`, `.venv/`, logs).
+
