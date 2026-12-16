@@ -1,15 +1,17 @@
 # Hardening del VPS — qué aplica el host y por qué
 
-El script `rig/vps/harden-vps.sh` deja el host con tres piezas de base. Es
+El script `rig/vps/harden-vps.sh` deja el host con cuatro piezas de base. Es
 idempotente: se puede re-correr cuando cambia el repo.
 
 **Aplicación automática**: `prim install rig` encadena el hardening después de
 activar el perfil (igual que encadena `files/install.sh`), así que cada
-actualización del rig re-aplica el firewall y el drop-in de sshd. A mano:
+actualización del rig re-aplica el firewall, el drop-in de sshd y el exit node
+de tailscale. A mano:
 
 ```
 sudo ./rig/vps/harden-vps.sh              # aplica y arma auto-revert de 120s
 sudo ./rig/vps/harden-vps.sh --confirm    # verificado: cancela el revert
+sudo ./rig/vps/harden-vps.sh --exit-node  # solo el exit node de tailscale
 sudo ./rig/vps/harden-vps.sh --status     # estado actual
 ```
 
@@ -30,7 +32,7 @@ El puerto 22 se mantiene público a propósito: desde la red del usuario (ISP
 móvil en Chile) los logins entran por la IP pública, no por el tailnet.
 Moviéndolo a `tailscale0` el VPS quedaría inalcanzable fuera de la VPN.
 
-## Las tres piezas
+## Las cuatro piezas
 
 1. **Swap de emergencia** — `/swapfile` de 2G con `vm.swappiness=10`. El VPS
    tiene 3.7G de RAM y ~1.3G libres con los agentes corriendo; sin swap el OOM
@@ -51,6 +53,11 @@ Moviéndolo a `tailscale0` el VPS quedaría inalcanzable fuera de la VPN.
      conexión**, ni otro método de autenticación ni otra cuenta;
    - `LoginGraceTime 20`, `MaxAuthTries 5`, `MaxStartups 10:30:30` → el
      fuerza bruta que ve el puerto se topa con los topes de sshd.
+4. **Exit node de tailscale** — el VPS enruta el tráfico de internet del
+   tailnet: activa el IP forwarding (`/etc/sysctl.d/99-tailscale.conf`) y
+   anuncia el nodo (`tailscale set --advertise-exit-node`). Ver
+   `rig/vps/exit-node.md` para los dos pasos que quedan en la consola de
+   tailscale (aprobar el nodo y el grant de la ACL).
 
 ## El detalle de cloud-init (no lo borres)
 

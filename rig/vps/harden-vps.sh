@@ -1,7 +1,7 @@
 #!/bin/sh
 # harden-vps - general host hardening owned by prim (the VPS-wide config).
 #
-# Idempotent. Applies and owns two host-level baseline pieces:
+# Idempotent. Applies and owns four host-level baseline pieces:
 #   1. A 2G emergency swapfile (/swapfile, vm.swappiness=10). The VPS has
 #      3.7G RAM and ~1.3G free with agents running; without swap the OOM
 #      killer shoots random processes during login peaks.
@@ -28,11 +28,18 @@
 #      on purpose: OpenSSH keeps the first value it obtains for a keyword
 #      and the Include sits at the top of sshd_config, so cloud-init's
 #      "PasswordAuthentication yes" would otherwise win.
+#   4. The tailscale exit node: IP forwarding (/etc/sysctl.d/99-tailscale.conf)
+#      plus the advertisement (`tailscale set --advertise-exit-node`), so the
+#      tailnet can route its traffic through this host. The forwarding file
+#      survives reboots (systemd-sysctl reads it at boot); the advertisement
+#      is a preference tailscale keeps. The auto-revert does NOT touch this
+#      piece: an exit node cannot lock the owner out of the host.
 #
 # Usage (root):
-#   harden-vps              swap + firewall with a 120s auto-revert timer
+#   harden-vps              swap + firewall + exit node with a 120s auto-revert timer
 #   harden-vps --confirm    verify passed: cancel the revert timer and keep
 #                           the ruleset applied (re-applying is idempotent)
+#   harden-vps --exit-node  only the exit node (no firewall, no sshd)
 #   harden-vps --status     show current state
 set -eu
 
@@ -56,6 +63,7 @@ MOSH_UDP_RANGE="60000-60010"
 SSHD_DROPIN_SRC="$(dirname "$0")/sshd-hardening.conf"
 SSHD_DROPIN_URL="https://raw.githubusercontent.com/bit-crew/prim/main/rig/vps/sshd-hardening.conf"
 SSHD_DROPIN_DST="/etc/ssh/sshd_config.d/00-prim-hardening.conf"
+SYSCTL_TAILSCALE_FILE=/etc/sysctl.d/99-tailscale.conf
 
 # The drop-in content, from wherever this script can reach it: the repo
 # copy when it runs from a checkout, the rig's own source of truth when it
@@ -168,6 +176,59 @@ ensure_sshd() {
     say "sshd: puerto 22 con clave publica o usuario+password; sin root, sin teclado-interactivo, solo 'debian'"
 }
 
+ensure_exit_node() {
+    # IP forwarding is the prerequisite to advertise this host as a tailscale
+    # exit node: the tailnet's traffic is routed through it. The file in
+    # /etc/sysctl.d survives reboots (systemd-sysctl reads it at boot).
+    mkdir -p /etc/sysctl.d
+    cat > "${SYSCTL_TAILSCALE_FILE}" <<'EOF'
+net.ipv4.ip_forward = 1
+net.ipv6.conf.all.forwarding = 1
+EOF
+    # Apply it now. The `sysctl` binary belongs to procps, which this host
+    # does not have: writing /proc/sys is exactly what `sysctl -p` does.
+    if command -v sysctl >/dev/null 2>&1; then
+        sysctl -p "${SYSCTL_TAILSCALE_FILE}" >/dev/null
+    else
+        printf '1' > /proc/sys/net/ipv4/ip_forward
+        printf '1' > /proc/sys/net/ipv6/conf/all/forwarding
+    fi
+    say "exit node: forwarding habilitado (${SYSCTL_TAILSCALE_FILE})"
+
+    if ! command -v tailscale >/dev/null 2>&1; then
+        say "exit node: tailscale no esta instalado; se omite el anuncio"
+        return 0
+    fi
+    # `tailscale up` resets the preferences it does not receive, so the
+    # advertisement goes AFTER the (re)connection.
+    if ! tailscale status >/dev/null 2>&1; then
+        if tailscale up >/dev/null 2>&1; then
+            say "exit node: tailscale reconectado"
+        else
+            say "exit node: tailscale no se pudo conectar; se omite el anuncio"
+            return 0
+        fi
+    fi
+    if tailscale set --advertise-exit-node >/dev/null 2>&1; then
+        say "exit node: anunciado (tailscale set --advertise-exit-node)"
+    else
+        say "exit node: no se pudo anunciar (el nodo tiene que estar conectado)"
+    fi
+}
+
+exit_node_status() {
+    printf 'ip_forward=%s ipv6_forwarding=%s\n' \
+        "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo '?')" \
+        "$(cat /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null || echo '?')"
+    if command -v tailscale >/dev/null 2>&1 && \
+        tailscale debug prefs 2>/dev/null | grep -q '"0\.0\.0\.0/0"'
+    then
+        say "exit node: anunciado (0.0.0.0/0 + ::/0)"
+    else
+        say "exit node: no anunciado"
+    fi
+}
+
 schedule_revert() {
     systemctl stop "${REVERT_UNIT}" 2>/dev/null || true
     systemd-run --unit="${REVERT_UNIT%.timer}" --on-active=120 \
@@ -185,16 +246,22 @@ case "${1:-}" in
         ensure_swap
         ensure_firewall
         ensure_sshd
+        ensure_exit_node
         say "confirmed: state is persistent across reboots"
         ;;
     --status)
         swapon --show 2>/dev/null || echo "swap: none"
         nft list table inet "${NFT_TABLE}" 2>/dev/null || echo "firewall: table absent"
+        exit_node_status
+        ;;
+    --exit-node)
+        ensure_exit_node
         ;;
     *)
         ensure_swap
         ensure_firewall
         ensure_sshd
+        ensure_exit_node
         schedule_revert
         say "VERIFY NOW (new ssh login + allowed ports), then run: $0 --confirm"
         ;;
