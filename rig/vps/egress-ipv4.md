@@ -79,6 +79,15 @@ Un 400 con `@2001:4860:...` significa que volvió a salir por IPv6: mirá la
 ruta por defecto (`ip -6 route show default`) y que el servicio esté vivo
 (`systemctl is-active ipv4-egress.service`).
 
+## Riesgos que quedan
+
+| Riesgo | Qué pasa | Cómo se maneja |
+|---|---|---|
+| Ventana de hasta 30 s | Si systemd-networkd reaplica la ruta IPv6 (flap de `ens3`, `netplan apply`, renovación de lease), hay una ventana de hasta 30 s en la que una llamada sale por IPv6 y vuelve a fallar con 400 | El servicio borra la ruta en el ciclo siguiente. Para cerrar la ventana del todo hay que sacar las rutas IPv6 de `/etc/netplan/50-cloud-init.yaml`, que es el cambio más limpio y el más riesgoso (ver arriba) |
+| Borra cualquier ruta IPv6 por defecto | `ip -6 route del default` borra todas las rutas IPv6 por defecto, no solo la de `ens3`: si aparece otra interfaz o un túnel con su propia salida IPv6, también se cae | Hoy no hay otra interfaz con salida IPv6. Si se agrega una, el comando tiene que apuntar a la gateway de `ens3` |
+| Desactivar el servicio no alcanza | Con `systemctl disable --now ipv4-egress.service` la ruta IPv6 vuelve en el próximo evento de red, porque netplan sigue definiéndola | La reversión completa es la de arriba: borrar la unidad y restaurar la ruta a mano |
+| Dependencias en runtime | El bucle usa `/bin/sh`, `/usr/sbin/ip` y `sleep`. Si `sleep` falla, el bucle puede quedar girando al 100% de CPU; `Restart=always` cubre la caída del proceso, no un bucle vivo | `sleep` es parte de coreutils y está en el host |
+
 ## Lo que NO era
 
 - **No era la clave**: `GET /v1beta/models` responde 200.
