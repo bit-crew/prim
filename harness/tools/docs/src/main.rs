@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
+mod requests;
 mod ticket_store;
 mod tickets;
 
@@ -38,6 +39,7 @@ fn run(args: &[String]) -> u8 {
         Some("job") => command_job(&args[1..]),
         Some("ticket") => tickets::command_ticket(&args[1..]),
         Some("tickets") => tickets::command_tickets(&args[1..]),
+        Some("requests") => requests::command_requests(&args[1..]),
         Some("dsn") => command_dsn(),
         Some("-h") | Some("--help") | None => {
             print_usage();
@@ -618,6 +620,8 @@ Uso:
   docs ticket <id> --block --actor <a> --note \"...\" [--total]
   docs ticket <id> --resolve-block <n> --actor <a>
   docs ticket <id> --verify [--hash <h>]
+  docs requests --add --kind <tipo> [--slug \"...\"] [--actor <a>]
+  docs requests --top n [--kind <tipo>]
   docs dsn
 
 La base: SQLite local por defecto, Turso con PRIM_DOCS_DSN. El destino
@@ -719,7 +723,11 @@ impl Store {
 
     /// Crea la tabla si no esta y agrega las columnas nuevas.
     fn migrate(&self) -> Result<(), String> {
-        for statement in SCHEMA.iter().chain(ticket_store::SCHEMA_TICKETS.iter()) {
+        for statement in SCHEMA
+            .iter()
+            .chain(ticket_store::SCHEMA_TICKETS.iter())
+            .chain(requests::SCHEMA_REQUESTS.iter())
+        {
             self.execute(statement, &[])
                 .map_err(|e| format!("no se pudo crear el esquema: {e}"))?;
         }
