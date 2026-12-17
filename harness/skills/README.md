@@ -10,7 +10,7 @@ se rechaza y quién manda.
 | | Instrucciones | Skills |
 |---|---|---|
 | Cuándo se cargan | siempre, con el prompt | bajo demanda, cuando la tarea las pide |
-| Dónde viven | `harness/instructions/` | `harness/skills/<id>/` |
+| Dónde viven | `harness/common/instructions/` y `harness/agents/<id>/instructions/` | `harness/skills/<id>/` |
 | Ejemplos | estilo, evaluación, método | logging, testing, research |
 
 El contenido que debe estar **siempre** es instrucción, no skill: cada agente

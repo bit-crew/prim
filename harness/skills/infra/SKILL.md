@@ -67,7 +67,8 @@ respuesta válida:
 ## Las skills
 
 - `runtime-verification`: probar que el servicio corre, con su recibo.
-- `ci-cd`: cuando el cambio llega por el pipeline y su gate.
+- `ci-cd`: es del OAS (el bootstrap de pipelines y el camino de entrega). Acá
+  el gate es `prim check --strict`.
 - `logging`: log estructurado del servicio, y para leer su estado.
 - `code-navigation` y `estandar-codigo`: cuando el cambio toca código del
   repo además del host.

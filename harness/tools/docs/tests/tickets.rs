@@ -116,7 +116,7 @@ fn el_ticket_nace_draft_y_el_codigo_lo_aprueba_una_persona() {
     assert_eq!(codigo, 0, "{error}");
 
     // De APPROVED a READY lo pasa el OAS.
-    let (codigo, _, error) = correr(
+    let (codigo, _, _) = correr(
         &dsn,
         &["ticket", &id, "--transition", "READY", "--actor", "persona"],
     );

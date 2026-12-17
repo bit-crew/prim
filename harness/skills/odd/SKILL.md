@@ -17,7 +17,7 @@ is for exploring, executing and delivering.
 |---|---|---|
 | 1. Authorize | Is it a change or an answer? | — |
 | 2. Explore | Read the code and the memory | `code-navigation` |
-| 3. Clarify | Resolve the open decisions with the human | `grilling` |
+| 3. Clarify | Resolve the open decisions with the human | `grilling` (the OAS only) |
 | 4. Design | The shape of the change, and the approval | `ponytail` |
 | 5. Plan | The task document, with a verification command per task | `task-doc` |
 | 6. Execute | Implement, fix, prove it runs | `fix-forward`, `runtime-verification`, `crear-tool`, `delegar` |
@@ -33,10 +33,12 @@ is for exploring, executing and delivering.
    `code-navigation` skill instead of reading whole files.
 3. **Clarify** — For a real, named uncertainty: do focused research, or ask one
    concrete question for a genuine product decision. Do not guess on
-   high-consequence unknowns. When the uncertainty spans several decisions, use
-   the `grilling` skill: it interviews in rounds, each round asks the whole
-   frontier of open decisions with a recommended answer, and the facts are the
-   agent's job while the decisions are the human's.
+   high-consequence unknowns. When the uncertainty spans several decisions, the
+   **OAS** interviews the person with the `grilling` skill: it interviews in
+   rounds, each round asks the whole frontier of open decisions with a
+   recommended answer, and the facts are the agent's job while the decisions
+   are the human's. The code agent does not interview the person: it asks one
+   concrete question, or it escalates through the ticket.
 
    **What is the human's decision.** A decision belongs to the human when it
    changes the shape of the result and there is more than one valid answer:
