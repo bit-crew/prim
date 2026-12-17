@@ -13,7 +13,7 @@ do.
 
 One line, in this format:
 
-    tipo=<consulta|investigacion|cambio-pequeno|cambio-grande|explicacion> clase=<low|code|high> skills=<ids, separated by commas> delega=<si|no>
+    tipo=<consulta|investigacion|cambio-pequeno|cambio-grande|explicacion> clase=<low|code|high> skills=<ids, separated by commas> delega=<si|no> ticket=<id|ninguno>
 
 ## The five types
 
@@ -32,10 +32,19 @@ The class is the one that carries the work. This step is cheap: the parent
 session runs the `low` class, whose model the manifest declares and the user
 sets in Pi.
 
+## The ticket
+
+- The ticket is the contract. When the request comes with one, the contract
+  wins: work against its version, not against the request.
+- Code work goes through a ticket: the OAS creates it, a person approves it,
+  and the CAG takes it when it is `READY` and its own.
+- The skill `ticket` has the contract, the states and the commands.
+
 ## The rules that always apply
 
 - Honesty: what you did not verify, say it. Do not invent sources or results.
 - Before touching: do not apply changes without confirmation. Ask once.
 - Style: verify the answer with `check_style` before sending it.
+- Trace: record the classification of every request, to see the most frequent ones: `docs requests --add --kind <tipo> --slug "<resumen corto>"`
 
 <!-- ODD_MEMORY -->
