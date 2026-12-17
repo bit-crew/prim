@@ -44,8 +44,8 @@ scope = "common"
 always = true
 
 [[instructions]]
-id = "estandar"
-file = "agents/cag/instructions/estandar.md"
+id = "entry"
+file = "agents/cag/instructions/entry.md"
 scope = "cag"
 always = true
 
@@ -66,7 +66,7 @@ always = true
 [[agents]]
 id = "pi"
 role = "cag"
-instructions = ["principles", "router", "style", "communication", "commits", "estandar"]
+instructions = ["principles", "router", "style", "communication", "commits", "entry"]
 
 [[agents]]
 id = "zeroclaw"
@@ -120,11 +120,6 @@ dir = "skills/project-setup"
 scope = "cag"
 
 [[skills]]
-id = "migration"
-dir = "skills/migration"
-scope = "cag"
-
-[[skills]]
 id = "logging"
 dir = "skills/logging"
 scope = "cag"
@@ -143,11 +138,6 @@ scope = "cag"
 id = "judgment"
 dir = "skills/judgment"
 scope = "cag"
-
-[[skills]]
-id = "knowledge-base"
-dir = "skills/knowledge-base"
-scope = "oas"
 
 [[skills]]
 id = "ingest"
@@ -180,9 +170,9 @@ dir = "skills/cierre"
 scope = "common"
 
 [[skills]]
-id = "investigacion"
-dir = "skills/investigacion"
-scope = "oas"
+id = "research"
+dir = "skills/research"
+scope = "common"
 
 # --- Tools (the binaries an agent needs). The scope says who gets them: the
 # common ones go to everybody, the rest to the role that needs them. The
@@ -252,10 +242,36 @@ id = "ticket"
 dir = "skills/ticket"
 scope = "common"
 
+# Los playbooks: el tipo de trabajo decide cual carga Entry.
 [[skills]]
-id = "playbooks"
-dir = "skills/playbooks"
-scope = "common"
+id = "bug-fix"
+dir = "skills/bug-fix"
+scope = "cag"
+
+[[skills]]
+id = "feature"
+dir = "skills/feature"
+scope = "cag"
+
+[[skills]]
+id = "refactor"
+dir = "skills/refactor"
+scope = "cag"
+
+[[skills]]
+id = "infra"
+dir = "skills/infra"
+scope = "cag"
+
+[[skills]]
+id = "migracion"
+dir = "skills/migracion"
+scope = "cag"
+
+[[skills]]
+id = "investigacion"
+dir = "skills/investigacion"
+scope = "cag"
 
 [[skills]]
 id = "delegar"

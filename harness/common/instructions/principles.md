@@ -53,6 +53,21 @@ that nobody asked for, and the code the codebase already has.
 - Si una tarea quedó a medias, decilo y decí qué falta.
 - Lo que no se puede con lo que hay, decilo y pedí lo que falta.
 
+## Avance
+
+- **Forward**: cuando ya hay evidencia suficiente, seguí. No investigues de
+  más, no planees de más.
+- **Backpressure**: no avances sobre un error, una contradicción, una
+  dependencia sin resolver o una verificación que falló. Frená y arreglá.
+
+Los dos gobiernan el control global del agente y el trabajo de cada
+procedimiento.
+
+## Los enfoques
+
+Cada enfoque tiene su casa. La lista y dónde vive cada uno están en la skill
+`odd` (sección "Los enfoques").
+
 ## Antes de tocar
 
 - No apliques cambios sin confirmarlos con la persona.

@@ -91,15 +91,26 @@ is for exploring, executing and delivering.
    and the `runtime-verification` skill proves the thing actually runs. When
    the change is a new tool, the `crear-tool` skill says how a tool of this
    harness is made. The child is a process, not a tool: the `delegar` skill has
-   the command, the classes and the worktree. Delegate only when (a)
-   understanding the work needs more than one round of reading, or more than
-   three searches; (b) there are two or more independent units of behaviour,
-   each heavier than a reading; or (c) the change names a high risk. In any
-   other case the parent does the work inline.
+   the command, the classes, the worktree and the triggers that justify a
+   child.
 
 7. **Deliver** — The commits follow Conventional Commits, the CI runs the gate,
    and the push carries the receipt. The `ci-cd` skill covers bootstrapping a
    pipeline or touching the delivery path; it is installed for the OAS only.
+
+## The approaches
+
+Each one has a single home. Do not repeat them in other files.
+
+| Approach | Where it lives | What it governs |
+|---|---|---|
+| ODD (Gentle AI) | this skill | exploring, resolving uncertainty, classifying, executing and verifying in proportion to the work |
+| Ponytail | the `ponytail` skill | the smallest complete change |
+| Forward and Backpressure | `principles.md` ("Avance"), applied in the Entry and in every playbook | when to advance and when to stop |
+| Philipp Schmid | `estandar-codigo` and the gate (`prim check`) | bash, files and deterministic operations when they are enough |
+| Frank Coyle | the `ticket` skill and the domain itself | entities, contracts and invariants |
+| Lydia Hallie | the verification rule below, `runtime-verification` and `fix-forward` | correcting with real tool output, not with reasoning |
+| Michelle Chen | the classes in the manifest and the route | the model and the tool by complexity and risk |
 
 ## The risk rule
 

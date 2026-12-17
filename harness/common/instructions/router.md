@@ -20,7 +20,7 @@ One line, in this format:
 | Type | What it is | Class | Skills | Delegate |
 |---|---|---|---|---|
 | consulta | a question with an answer: read the source, answer short, with the source | low | consultas | no |
-| investigacion | a big question: search the state of the art and compare whole systems | low | investigacion | yes, to the OAS |
+| investigacion | a big question: search the state of the art and compare whole systems | low | research | yes, to the OAS |
 | cambio-pequeno | a change understood by the request and the `git diff` | code | odd, estandar-codigo | yes |
 | cambio-grande | a change that cannot be resumed from the request and the diff | code or high | odd, task-doc, delegar, estandar-codigo | yes |
 | explicacion | a question about how something is, without touching anything | low | none | no |
@@ -28,17 +28,19 @@ One line, in this format:
 The size of the change is decided here, on the request alone. When in doubt it
 is a big change.
 
+For a change, the playbook goes in the skills: the nature of the work decides
+it (`bug-fix`, `feature`, `refactor`, `infra`, `migracion`, `investigacion`).
+
 The class is the one that carries the work. This step is cheap: the parent
 session runs the `low` class, whose model the manifest declares and the user
 sets in Pi.
 
 ## The ticket
 
-- The ticket is the contract. When the request comes with one, the contract
-  wins: work against its version, not against the request.
+- When the request carries a ticket, the contract wins: work against its
+  version, not against the request. The skill `ticket` has the rules.
 - Code work goes through a ticket: the OAS creates it, a person approves it,
   and the CAG takes it when it is `READY` and its own.
-- The skill `ticket` has the contract, the states and the commands.
 
 ## The rules that always apply
 
