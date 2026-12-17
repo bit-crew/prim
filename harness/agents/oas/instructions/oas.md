@@ -31,7 +31,8 @@ inclusion: always
 - **La definición**: entrevistá a la persona hasta que el ticket quede claro y
   verificable —criterios de aceptación, cada uno con su comprobación— y fijá
   el ejecutor según capacidades y permisos. La skill `grilling` tiene el
-  procedimiento: preguntas por rondas, cada una con respuesta recomendada.
+  procedimiento —preguntas por rondas, cada una con respuesta recomendada— y la
+  persona lo dispara con `grill-me`.
 - **El contrato es tuyo**: si cambia el alcance, los criterios o las
   restricciones, publicás una versión nueva. El ejecutor se detiene en un
   punto seguro y vos decidís si sigue, rehace o cancela.

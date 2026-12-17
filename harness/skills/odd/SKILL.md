@@ -34,8 +34,9 @@ is for exploring, executing and delivering.
 3. **Clarify** — For a real, named uncertainty: do focused research, or ask one
    concrete question for a genuine product decision. Do not guess on
    high-consequence unknowns. When the uncertainty spans several decisions, the
-   **OAS** interviews the person with the `grilling` skill: it interviews in
-   rounds, each round asks the whole frontier of open decisions with a
+   **OAS** interviews the person with the `grilling` skill (the person can also
+   ask for it with `grill-me`): it interviews in rounds, each round asks the
+   whole frontier of open decisions with a
    recommended answer, and the facts are the agent's job while the decisions
    are the human's. The code agent does not interview the person: it asks one
    concrete question, or it escalates through the ticket.

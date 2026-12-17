@@ -33,16 +33,16 @@ const RELEASE_BASE: &str = "https://github.com/bit-crew/prim/releases/download/l
 
 /// External skills installed from source via the `skills` CLI.
 /// (repo, skill-name-or-"*")
-/// Las skills externas que el harness instala para el agente de codigo.
+/// Las skills externas que el harness instala en la maquina.
 ///
-/// `grilling` no esta entre ellas: es del OAS, que entrevista a las personas
-/// para aclarar requisitos. El agente de codigo escala por el ticket.
-const EXTERNAL_SKILLS: &[(&str, &str)] = &[("DietrichGebert/ponytail", "ponytail")];
-
-/// Todas las skills externas que el harness conoce.
+/// `grill-me` y `grilling` son la pareja: `grill-me` es la entrada que dispara
+/// la persona y `grilling` el procedimiento que llama. Instalar solo el
+/// procedimiento dejaba la entrada colgada.
 ///
-/// Se usan para limpiarlas al desinstalar, incluidas las que ya no instala.
-const EXTERNAL_SKILLS_TODAS: &[(&str, &str)] = &[
+/// Quien las usa lo deciden las instrucciones: la entrevista es del OAS, y el
+/// agente de codigo no entrevista (pregunta una vez o escala por el ticket).
+const EXTERNAL_SKILLS: &[(&str, &str)] = &[
+    ("mattpocock/skills", "grill-me"),
     ("mattpocock/skills", "grilling"),
     ("DietrichGebert/ponytail", "ponytail"),
 ];
@@ -707,7 +707,7 @@ fn run_uninstall() -> io::Result<()> {
 
     // External skills: remove by name via the skills CLI.
     if has_npx() {
-        for (_, skill) in EXTERNAL_SKILLS_TODAS {
+        for (_, skill) in EXTERNAL_SKILLS {
             log(&format!("Quitando skill externa {skill}..."));
             let _ = run_npx(&["-y", "skills", "remove", skill, "--yes"]);
         }
