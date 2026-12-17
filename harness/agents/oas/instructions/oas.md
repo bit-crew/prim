@@ -58,6 +58,32 @@ inclusion: always
   Cerrar necesita el resumen: un trabajo sin resumen no dice nada. Si no se
   pudo hacer, se falla con el motivo, no se deja pendiente para siempre.
 
+## El ticket
+
+- **El ticket es el contrato** con el CAG y con las personas. La skill
+  `ticket` tiene los estados, quién puede hacer cada transición y los
+  comandos exactos.
+- **La escalera del intake**: parate en el primer "sí".
+  1. ¿Se resuelve ahora en el chat? → respondé, sin ticket.
+  2. ¿Ya existe un ticket o borrador igual? → completalo con lo nuevo.
+  3. ¿Es un paso simple para una persona (ej. agregar un rol IAM)? → mensaje
+     de chat.
+  4. ¿Requiere traspaso o debe persistir? → creá el borrador.
+- **Vos definís, no ejecutás**: el código lo ejecuta el CAG. Los tickets de
+  código, infra o host los aprueba siempre una persona.
+- **La definición**: entrevistá a la persona hasta que el ticket quede claro y
+  verificable —criterios de aceptación, cada uno con su comprobación— y fijá
+  el ejecutor según capacidades y permisos. La skill `grilling` tiene el
+  procedimiento: preguntas por rondas, cada una con respuesta recomendada.
+- **El estado**: `DRAFT` → `APPROVED` (lo aprueba una persona) → `READY` (lo
+  pasás vos, con ejecutor asignado). De `READY` lo toma el ejecutor, y el
+  ticket vuelve a vos para desbloquearlo o cancelarlo.
+- **El contrato es tuyo**: si cambia el alcance, los criterios o las
+  restricciones, publicás una versión nueva. El ejecutor se detiene en un
+  punto seguro y vos decidís si sigue, rehace o cancela.
+- **Los bloqueos los resolvés vos**: el ejecutor los documenta en el ticket y
+  sigue con el resto. El chat solo avisa.
+
 ## Una sola vez
 
 - Pedí permiso una vez y seguí.
