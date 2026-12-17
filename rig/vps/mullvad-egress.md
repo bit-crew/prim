@@ -12,6 +12,12 @@ Medido en el VPS (2026-12-17) con `GEMINI_API_KEY`:
 | `GET https://generativelanguage.googleapis.com/v1beta/models` | 200 (la clave sirve) |
 | `POST .../models/gemini-2.5-flash:generateContent` | 400 `User location is not supported for the API use` |
 
+El bloqueo es **intermitente**: cuatro POST seguidos desde el mismo host, con
+la misma clave y el mismo cuerpo, dieron 400, 400, 400, 200. La clave y el
+request no son el problema; la salida sí, y queda poco confiable para un
+agente: cada turno es una llamada, así que una sesión sobre Gemini desde acá
+se cae a media tarea.
+
 La salida del VPS es `149.56.110.211` (OVH, datacenter en CA). Por eso fallan
 `agy` (Antigravity CLI, corre en el VPS) y cualquier sesión de Pi con el
 provider `google`.
@@ -62,7 +68,9 @@ Revertir: `sudo tailscale set --exit-node=` (vuelve la IP de OVH).
 
 ## Verificar (este es el check que decide)
 
-Un 200 significa que a Google le sirve esa salida; un 400, que no:
+Un 200 significa que a Google le sirve esa salida; un 400, que no. Correrlo
+varias veces: con el egress del VPS alterna 400 y 200, y un 200 aislado no
+prueba que la salida sea estable:
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' \
