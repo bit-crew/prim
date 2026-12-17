@@ -45,10 +45,10 @@ Base: `task.md` (guía del dueno, sin trackear) y las respuestas de la sesión d
 | T2 | S9,S10,S11,S12,S21 | Parent: `harness/tools/docs/src/tickets.rs` y `src/ticket_store.rs` — la máquina de estados: los nueve estados, las transiciones con quién puede hacer cada una, la política de aprobación, el hash de versión, el schema (`tickets`, `ticket_versions`, `ticket_events`, `ticket_blockers`) y los comandos (`create`, `tickets`, `ticket`, `--transition`, `--version`, `--comment`, `--block`, `--resolve-block`, `--verify`) + tests | `b7f447a` |
 | T3 | S6,S7,S8,S21 | Parent: la skill `ticket` (scope common) — el contrato, los estados y quién hace qué, con la plantilla del ticket en `assets/plantilla.md`; el manifest la registra, `docs` pasa a scope common y un test falla si la skill y el código se desincronizan | `8e45c80` |
 | T4 | S9,S19,S20 | Parent: el test de integración por binario — el flujo completo contra el binario real, con su contrato de salida | `b8938d4` |
-| T5 | S25 | Parent: la traza de peticiones — tabla `requests`, `docs requests --add` y `--top`, y la línea del router que la escribe | commit |
-| T6 | S1,S2,S3,S5,S10,S11,S13 | Parent: las instrucciones — `oas.md` (la escalera y la definición), `estandar.md` (el CAG contra el contrato) y `router.md` (la ruta con ticket) | `314a7b2` (router pendiente) |
+| T5 | S25 | Parent: la traza de peticiones — tabla `requests`, `docs requests --add` y `--top`, y la línea del router que la escribe | `bcc7afc` |
+| T6 | S1,S2,S3,S5,S10,S11,S13 | Parent: las instrucciones — `oas.md` (la escalera y la definición), `estandar.md` (el CAG contra el contrato) y `router.md` (la ruta con ticket) | `314a7b2`, `69c628e` |
 | T7 | S14,S16,S17,S18 | Parent: la skill `playbooks` (scope common) — el ODD aplicado a cada tipo de tarea, con Build/Verify/Review/Ship como etapas comunes | `8e45c80` |
-| T8 | S22,S23,S24 | Parent: el cierre — el README del tool y del harness, y la verificación completa | commit |
+| T8 | S22,S23,S24 | Parent: el cierre — el README del tool y del harness, y la verificación completa | `2946367`, `cd6913d` |
 
 ## Log
 
@@ -67,3 +67,7 @@ Base: `task.md` (guía del dueno, sin trackear) y las respuestas de la sesión d
 - L13 (2026-12-17, parent): convención — las skills nuevas del harness nacen en `harness/inbox/` y se promueven a mano (`harness/skills/README.md`). Las dos de este trabajo entran directo: son estándar de la casa y las pidió el dueño como parte de este cambio; la revisión del diff es la promoción.
 - L14 (2026-12-17, parent): T7 — la skill `playbooks` (`8e45c80`): los playbooks no son una metodología nueva, son el ODD aplicado a un tipo de tarea.
 - L15 (2026-12-17, parent): T4 y T6 — el test de integración por binario (`b8938d4`) y las instrucciones del OAS y del CAG (`314a7b2`). El `router.md` queda para T6, con la traza de T5.
+- L16 (2026-12-17, parent): T5 — la traza salió de un writer (TDD: 4 tests en rojo, 9 en verde). Dos decisiones que quedaron abiertas y se resolvieron acá: un `--kind` o `--actor` inválido sale con **código 2** (error de uso, como el resto del crate: `tipo desconocido`, `campo desconocido`) y no con código 1; y `add()` valida el actor, no solo la capa de comando, para que un llamador directo no guarde un actor fuera de la lista.
+- L17 (2026-12-17, parent): T6 — el router ahora lleva `ticket=<id|ninguno>` en la línea de ruta y dice que, si el pedido viene con un ticket, el contrato manda. La ruta no la parsea nadie más en el repo (verificado por el verificador independiente).
+- L18 (2026-12-17, parent): T8 — cierre verificado: `cargo fmt --all --check` limpio, `cargo clippy --workspace -- -D warnings` limpio, `cargo test --workspace` en verde (13+31+58+4+7+46+40+29) y `prim check --strict` con veredicto `pass` (7 checks).
+- L19 (2026-12-17, parent): frontera de la entrega — la rama `feat/harness` ya venía con más de 9000 líneas contra `origin/main` antes de este trabajo; este agrega unas 2400 en 8 commits. La forma de publicar (PR encadenado o una sola entrega) es del dueño: la rama ya excede el corte de 400 líneas por trabajo y este cambio no la empeora pero tampoco la arregla.
