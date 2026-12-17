@@ -6,13 +6,17 @@
 //! Contrato de salida: igual que el resto de las herramientas del harness.
 //! Todo bien, código 0. Errores, código 1 con una línea `error: ` por problema.
 //!
-//! Todo vive en este archivo. Las secciones son: la base, el embedding, la
-//! ingesta, los trabajos y la búsqueda. Los comandos, arriba.
+//! Los comandos, arriba. El resto vive en este archivo —la base, el embedding,
+//! la ingesta, los trabajos y la búsqueda— y en dos módulos: los tickets, que
+//! son el contrato entre el OAS y el CAG, y su base.
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+
+mod ticket_store;
+mod tickets;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,6 +36,8 @@ fn run(args: &[String]) -> u8 {
         Some("investigar") => command_investigar(&args[1..]),
         Some("jobs") => command_jobs(&args[1..]),
         Some("job") => command_job(&args[1..]),
+        Some("ticket") => tickets::command_ticket(&args[1..]),
+        Some("tickets") => tickets::command_tickets(&args[1..]),
         Some("dsn") => command_dsn(),
         Some("-h") | Some("--help") | None => {
             print_usage();
@@ -600,6 +606,18 @@ Uso:
   docs job <id> --take
   docs job <id> --close --summary \"...\" [--documents \"id1,id2\"]
   docs job <id> --fail --reason \"...\"
+  docs tickets [--state <estado>] [--executor <e>] [--limit n]
+  docs ticket create --file <ruta> --title \"...\" --kind <tipo>
+                      --executor <oas|cag|persona> [--risk r] [--origin o]
+                      [--reversible si|no]
+  docs ticket <id>
+  docs ticket <id> --field contract|state|hash|version|blockers|events
+  docs ticket <id> --transition <estado> --actor <oas|cag|persona|auto> [--note \"...\"]
+  docs ticket <id> --version --file <ruta> --actor oas [--note \"...\"]
+  docs ticket <id> --comment --actor <a> --note \"...\"
+  docs ticket <id> --block --actor <a> --note \"...\" [--total]
+  docs ticket <id> --resolve-block <n> --actor <a>
+  docs ticket <id> --verify [--hash <h>]
   docs dsn
 
 La base: SQLite local por defecto, Turso con PRIM_DOCS_DSN. El destino
@@ -701,7 +719,7 @@ impl Store {
 
     /// Crea la tabla si no esta y agrega las columnas nuevas.
     fn migrate(&self) -> Result<(), String> {
-        for statement in SCHEMA {
+        for statement in SCHEMA.iter().chain(ticket_store::SCHEMA_TICKETS.iter()) {
             self.execute(statement, &[])
                 .map_err(|e| format!("no se pudo crear el esquema: {e}"))?;
         }
