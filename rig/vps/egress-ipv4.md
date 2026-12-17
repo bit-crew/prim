@@ -18,33 +18,31 @@ cuatro.
 
 ## Qué se aplicó en el host
 
-El host queda sin salida por IPv6:
-
-```
-sudo ip -6 route del default via 2607:5300:205:200::1 dev ens3
-```
-
-Y dos unidades systemd para que no vuelva:
+El host queda sin salida por IPv6, con un servicio que lo sostiene:
 
 | Pieza | Dónde |
 |---|---|
 | servicio | `/etc/systemd/system/ipv4-egress.service` (en el host) |
-| timer | `/etc/systemd/system/ipv4-egress.timer` (en el host) |
-| fuente | `rig/vps/ipv4-egress.service` y `rig/vps/ipv4-egress.timer` (en el repo, se aplican a mano) |
+| fuente | `rig/vps/ipv4-egress.service` (en el repo, se aplica a mano) |
 
 ```
-sudo systemctl enable --now ipv4-egress.service ipv4-egress.timer
+sudo systemctl enable --now ipv4-egress.service
 ```
 
-El servicio corre `ip -6 route del default` con el prefijo `-`, para que no
-importe que la ruta no exista.
+El servicio borra la ruta IPv6 por defecto cada 30 segundos:
 
-**Por qué el timer**: la ruta IPv6 no la crea el servicio, la crea netplan
-(`/etc/netplan/50-cloud-init.yaml`, bloque `routes:` con `to: "::/0"`) y
-systemd-networkd la reaplica cada vez que se reinicia o recarga la interfaz,
-si corre `netplan apply` o si `ens3` flaps. Un oneshot con `RemainAfterExit`
-quedaría en `active (exited)` y no volvería a disparar: por eso el timer
-re-lanza el servicio cada minuto y la ruta desaparece sola.
+```
+/bin/sh -c 'while true; do /usr/sbin/ip -6 route del default 2>/dev/null; sleep 30; done'
+```
+
+**Por qué un vigilante y no un oneshot**: la ruta IPv6 no la crea el servicio,
+la crea netplan (`/etc/netplan/50-cloud-init.yaml`, bloque `routes:` con
+`to: "::/0"`) y systemd-networkd la reaplica cada vez que se reinicia o recarga
+la interfaz, si corre `netplan apply` o si `ens3` hace flap. Un oneshot con
+`RemainAfterExit` queda en `active (exited)` y no vuelve a disparar. Un timer
+que relance el oneshot tampoco sirve: mientras la unidad quede activa el timer
+no la ejecuta, y al terminar la ejecución se desarma (`NextElapse` vacío). El
+vigilante no depende de ninguno de los dos estados.
 
 Efectos colaterales: el host deja de salir por IPv6 (nada del rig lo usa). La
 dirección IPv6 sigue en `ens3`, así que las conexiones entrantes por IPv6 no
@@ -52,14 +50,14 @@ cambian. El tailnet no se ve afectado: su IPv6 es una ULA en `tailscale0`.
 
 Alternativa más limpia pero más riesgosa: sacar el bloque de rutas IPv6 de
 `/etc/netplan/50-cloud-init.yaml`. Ese archivo lo genera cloud-init y un error
-de netplan deja el host sin red al reiniciar, así que solo con `netplan try`
-y confirmación.
+de netplan deja el host sin red al reiniciar, así que solo con `netplan try` y
+confirmación.
 
 Revertir:
 
 ```
-sudo systemctl disable --now ipv4-egress.timer ipv4-egress.service
-sudo rm /etc/systemd/system/ipv4-egress.timer /etc/systemd/system/ipv4-egress.service
+sudo systemctl disable --now ipv4-egress.service
+sudo rm /etc/systemd/system/ipv4-egress.service
 sudo ip -6 route add default via 2607:5300:205:200::1 dev ens3 metric 1024 pref medium
 ```
 
@@ -78,7 +76,8 @@ rm -f "$cfg" "$body"
 ```
 
 Un 400 con `@2001:4860:...` significa que volvió a salir por IPv6: mirá la
-ruta por defecto (`ip -6 route show default`) y que el timer esté activo.
+ruta por defecto (`ip -6 route show default`) y que el servicio esté vivo
+(`systemctl is-active ipv4-egress.service`).
 
 ## Lo que NO era
 

@@ -4,5 +4,10 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=oneshot
-ExecStart=-/usr/sbin/ip -6 route del default
+Type=simple
+ExecStart=/bin/sh -c 'while true; do /usr/sbin/ip -6 route del default 2>/dev/null; sleep 30; done'
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
