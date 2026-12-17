@@ -53,6 +53,47 @@ cerrado, el resumen y los documentos.
 El registro es lo que queda: el despertar de quien pidió es una cortesía y el
 trabajo conserva su estado para siempre.
 
+## Los tickets
+
+Un ticket es el contrato entre el OAS que define y el CAG que ejecuta. Vive
+en la misma base, con su estado, su versión y su hash.
+
+```sh
+docs ticket create --file contrato.md --title "Agregar X" --kind codigo \
+  --executor cag --risk medio
+docs tickets --state READY
+docs ticket T-001
+docs ticket T-001 --transition APPROVED --actor persona
+docs ticket T-001 --transition READY --actor oas
+docs ticket T-001 --transition IN_PROGRESS --actor cag
+docs ticket T-001 --block --actor cag --note "falta la clave de la API"
+docs ticket T-001 --resolve-block 1 --actor oas
+docs ticket T-001 --version --file contrato-nuevo.md --actor oas
+docs ticket T-001 --verify --hash <hash>
+```
+
+Los estados son `DRAFT`, `NEEDS_INFO`, `APPROVED`, `READY`, `IN_PROGRESS`,
+`BLOCKED`, `IN_REVIEW`, `DONE` y `CANCELLED`. Cada transición dice quién
+puede hacerla: el OAS define y versiona, una persona aprueba el código y la
+infra, el ejecutor toma y entrega. La máquina de estados está en
+`src/tickets.rs`; la skill `ticket` la documenta y un test falla si las dos se
+desincronizan.
+
+El contrato es inmutable mientras se ejecuta: cada versión tiene su hash y el
+ejecutor lo compara antes de empezar y antes de entregar.
+
+## La traza de peticiones
+
+Cada petición que llega queda como una fila, para ver las más frecuentes.
+
+```sh
+docs requests --add --kind consulta --slug "cuánto factura el mes"
+docs requests --top 10
+```
+
+Es una tabla consultable (`requests`), no un log de texto. Cuando exista R2,
+la misma fila se empuja y la lectura no cambia.
+
 ## El embedding
 
 Opcional, y sin proveedor asumido: si hay `PRIM_EMBED_URL`, `PRIM_EMBED_KEY` y
