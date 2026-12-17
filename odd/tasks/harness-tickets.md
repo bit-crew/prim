@@ -41,10 +41,10 @@ Base: `task.md` (guía del dueno, sin trackear) y las respuestas de la sesión d
 
 | ID | Spec | Route | Commit |
 |----|------|-------|--------|
-| T1 | S26 | Parent: `task.md` entra al repo — es la fuente de la especificación y sin ella el trabajo no se puede revisar | commit |
-| T2 | S9,S10,S11,S12,S21 | Parent: `harness/tools/docs/src/tickets.rs` — la máquina de estados: los nueve estados, las transiciones con quién puede hacer cada una, la política de aprobación, el hash de versión y el schema (`tickets`, `ticket_versions`, `ticket_events`, `ticket_blockers`) + tests unitarios | commit |
-| T3 | S6,S7,S8,S21 | Parent: la skill `ticket` (scope common) — el contrato, los estados y quién hace qué, con la plantilla del ticket en `assets/plantilla.md`; el manifest la registra y un test falla si la skill y el código se desincronizan | commit |
-| T4 | S9,S19,S20 | Parent: los comandos del ticket en `docs` (`create`, `tickets`, `ticket`, `--transition`, `--version`, `--comment`, `--block`, `--resolve-block`, `--verify`) + el README del tool + test de integración por binario | commit |
+| T1 | S26 | Parent: `task.md` entra al repo — es la fuente de la especificación y sin ella el trabajo no se puede revisar | `0d5ae0c` |
+| T2 | S9,S10,S11,S12,S21 | Parent: `harness/tools/docs/src/tickets.rs` y `src/ticket_store.rs` — la máquina de estados: los nueve estados, las transiciones con quién puede hacer cada una, la política de aprobación, el hash de versión, el schema (`tickets`, `ticket_versions`, `ticket_events`, `ticket_blockers`) y los comandos (`create`, `tickets`, `ticket`, `--transition`, `--version`, `--comment`, `--block`, `--resolve-block`, `--verify`) + tests | `b7f447a` |
+| T3 | S6,S7,S8,S21 | Parent: la skill `ticket` (scope common) — el contrato, los estados y quién hace qué, con la plantilla del ticket en `assets/plantilla.md`; el manifest la registra, `docs` pasa a scope common y un test falla si la skill y el código se desincronizan | commit |
+| T4 | S9,S19,S20 | Parent: el README del tool con los comandos del ticket y el test de integración por binario | commit |
 | T5 | S25 | Parent: la traza de peticiones — tabla `requests`, `docs requests --add` y `--top`, y la línea del router que la escribe | commit |
 | T6 | S1,S2,S3,S5,S10,S11,S13 | Parent: las instrucciones — `oas.md` (la escalera y la definición), `estandar.md` (el CAG contra el contrato) y `router.md` (la ruta con ticket) | commit |
 | T7 | S14,S16,S17,S18 | Parent: la skill `playbooks` (scope common) — el ODD aplicado a cada tipo de tarea, con Build/Verify/Review/Ship como etapas comunes | commit |
@@ -62,3 +62,5 @@ Base: `task.md` (guía del dueno, sin trackear) y las respuestas de la sesión d
 - L8 (2026-12-17, parent): diseño — los playbooks no son una metodología nueva: son el ODD aplicado a un tipo de tarea. El ODD sigue siendo la columna vertebral; el playbook specialization (por ejemplo, `bug-fix` reproduce primero).
 - L9 (2026-12-17, parent): frontera — el ODD de este repo (`odd/tasks/*.md`) sigue siendo el plan local del trabajo grande; el ticket es el contrato entre actores. Los dos se complementan: el plan se escribe en el repo, el contrato en la base.
 - L10 (2026-12-17, parent): riesgo — el diff toca `router.md` (siempre cargado para los dos agentes) y el manifest (lo que se instala). Verificación: `cargo fmt --all --check`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`, `prim check --strict`, y el test de desincronización entre la skill y el código.
+- L11 (2026-12-17, parent): T1 y T2 — la guía al repo (`0d5ae0c`) y la máquina de estados con sus comandos (`b7f447a`). Los comandos del ticket salieron con la máquina de estados: el binario y el contrato van juntos, así que T4 queda con el README y el test de integración.
+- L12 (2026-12-17, parent): T3 — la skill `ticket` y su plantilla; el manifest la registra y `docs` pasa a scope common (el CAG también lee tickets, comenta y documenta bloqueos). El guard de desincronización vive en el crate del tool: lee la skill y falla si falta un estado o una transición.

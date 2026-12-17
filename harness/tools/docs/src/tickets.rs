@@ -42,6 +42,24 @@ pub const RIESGOS: &[&str] = &["bajo", "medio", "alto"];
 /// Quién toca el ticket. `auto` es el cierre por merge.
 pub const ACTORES: &[&str] = &["oas", "cag", "persona", "auto"];
 
+/// Las transiciones del contrato: de dónde, a dónde y quién las hace.
+///
+/// La tabla es la que documenta la skill `ticket`; un test falla si las dos
+/// se desincronizan.
+pub const TRANSICIONES: &[(&str, &str, &str)] = &[
+    ("DRAFT", "NEEDS_INFO", "oas"),
+    ("NEEDS_INFO", "DRAFT", "oas"),
+    ("DRAFT", "APPROVED", "persona"),
+    ("APPROVED", "READY", "oas"),
+    ("READY", "IN_PROGRESS", "cag"),
+    ("IN_PROGRESS", "BLOCKED", "cag"),
+    ("BLOCKED", "IN_PROGRESS", "oas"),
+    ("IN_PROGRESS", "IN_REVIEW", "cag"),
+    ("IN_REVIEW", "IN_PROGRESS", "oas"),
+    ("IN_REVIEW", "DONE", "auto"),
+    ("*", "CANCELLED", "oas"),
+];
+
 /// Un ticket: su estado, su ejecutor y la versión vigente.
 #[derive(Debug, Clone)]
 pub struct Ticket {
@@ -246,7 +264,15 @@ pub fn transicion(ticket: &Ticket, a: &str, actor: &str, policy: &Policy) -> Res
             "auto" | "oas" | "persona" => Ok(()),
             _ => Err("cerrar es automático (merge) o de una persona".to_string()),
         },
-        _ => Err(format!("transición no permitida: {de} → {a}")),
+        _ => Err(format!(
+            "transición no permitida: {de} → {a} (desde {de} se puede: {})",
+            TRANSICIONES
+                .iter()
+                .filter(|(origen, _, _)| *origen == de || *origen == "*")
+                .map(|(_, destino, quien)| format!("{destino} ({quien})"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
     }
 }
 
@@ -860,5 +886,39 @@ mod tests {
         assert!(transicion(&draft, "CANCELLED", "persona", &policy).is_ok());
         assert!(transicion(&draft, "CANCELLED", "oas", &policy).is_ok());
         assert!(transicion(&draft, "CANCELLED", "cag", &policy).is_err());
+    }
+
+    #[test]
+    fn cada_transicion_de_la_tabla_existe_en_el_codigo() {
+        let policy = Policy::por_defecto();
+        for (de, a, actor) in TRANSICIONES {
+            let mut ticket = ticket(if *de == "*" { "DRAFT" } else { de }, "codigo", "bajo");
+            ticket.state_before = "DRAFT".to_string();
+            assert!(
+                transicion(&ticket, a, actor, &policy).is_ok(),
+                "el código no permite {de} → {a} por {actor}"
+            );
+        }
+    }
+
+    #[test]
+    fn la_skill_documenta_los_mismos_estados() {
+        let skill = include_str!("../../../skills/ticket/SKILL.md");
+        for estado in ESTADOS {
+            assert!(
+                skill.contains(estado),
+                "la skill no menciona el estado {estado}"
+            );
+        }
+        for (de, a, _) in TRANSICIONES {
+            let fila = skill.lines().find(|line| {
+                let de_ok = *de == "*" || line.contains(&format!("`{de}`"));
+                de_ok && line.contains(&format!("`{a}`"))
+            });
+            assert!(
+                fila.is_some(),
+                "la skill no documenta la transición {de} → {a}"
+            );
+        }
     }
 }

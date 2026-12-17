@@ -195,7 +195,8 @@ asset = "visual"
 
 [[tools]]
 id = "docs"
-scope = "oas"
+# El CAG también lo necesita: lee el ticket, comenta y documenta bloqueos.
+scope = "common"
 asset = "docs"
 
 [[tools]]
@@ -244,6 +245,16 @@ scope = "common"
 [[skills]]
 id = "odd"
 dir = "skills/odd"
+scope = "common"
+
+[[skills]]
+id = "ticket"
+dir = "skills/ticket"
+scope = "common"
+
+[[skills]]
+id = "playbooks"
+dir = "skills/playbooks"
 scope = "common"
 
 [[skills]]
