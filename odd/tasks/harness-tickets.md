@@ -43,12 +43,12 @@ Base: `task.md` (guía del dueno, sin trackear) y las respuestas de la sesión d
 |----|------|-------|--------|
 | T1 | S26 | Parent: `task.md` entra al repo — es la fuente de la especificación y sin ella el trabajo no se puede revisar | `0d5ae0c` |
 | T2 | S9,S10,S11,S12,S21 | Parent: `harness/tools/docs/src/tickets.rs` y `src/ticket_store.rs` — la máquina de estados: los nueve estados, las transiciones con quién puede hacer cada una, la política de aprobación, el hash de versión, el schema (`tickets`, `ticket_versions`, `ticket_events`, `ticket_blockers`) y los comandos (`create`, `tickets`, `ticket`, `--transition`, `--version`, `--comment`, `--block`, `--resolve-block`, `--verify`) + tests | `b7f447a` |
-| T3 | S6,S7,S8,S21 | Parent: la skill `ticket` (scope common) — el contrato, los estados y quién hace qué, con la plantilla del ticket en `assets/plantilla.md`; el manifest la registra, `docs` pasa a scope common y un test falla si la skill y el código se desincronizan | commit |
-| T4 | S9,S19,S20 | Parent: el README del tool con los comandos del ticket y el test de integración por binario | commit |
+| T3 | S6,S7,S8,S21 | Parent: la skill `ticket` (scope common) — el contrato, los estados y quién hace qué, con la plantilla del ticket en `assets/plantilla.md`; el manifest la registra, `docs` pasa a scope common y un test falla si la skill y el código se desincronizan | `8e45c80` |
+| T4 | S9,S19,S20 | Parent: el test de integración por binario — el flujo completo contra el binario real, con su contrato de salida | `b8938d4` |
 | T5 | S25 | Parent: la traza de peticiones — tabla `requests`, `docs requests --add` y `--top`, y la línea del router que la escribe | commit |
-| T6 | S1,S2,S3,S5,S10,S11,S13 | Parent: las instrucciones — `oas.md` (la escalera y la definición), `estandar.md` (el CAG contra el contrato) y `router.md` (la ruta con ticket) | commit |
-| T7 | S14,S16,S17,S18 | Parent: la skill `playbooks` (scope common) — el ODD aplicado a cada tipo de tarea, con Build/Verify/Review/Ship como etapas comunes | commit |
-| T8 | S22,S23,S24 | Parent: el cierre — `docs` pasa a scope common, el README del harness menciona el flujo, y la verificación completa corre | commit |
+| T6 | S1,S2,S3,S5,S10,S11,S13 | Parent: las instrucciones — `oas.md` (la escalera y la definición), `estandar.md` (el CAG contra el contrato) y `router.md` (la ruta con ticket) | `314a7b2` (router pendiente) |
+| T7 | S14,S16,S17,S18 | Parent: la skill `playbooks` (scope common) — el ODD aplicado a cada tipo de tarea, con Build/Verify/Review/Ship como etapas comunes | `8e45c80` |
+| T8 | S22,S23,S24 | Parent: el cierre — el README del tool y del harness, y la verificación completa | commit |
 
 ## Log
 
@@ -64,3 +64,6 @@ Base: `task.md` (guía del dueno, sin trackear) y las respuestas de la sesión d
 - L10 (2026-12-17, parent): riesgo — el diff toca `router.md` (siempre cargado para los dos agentes) y el manifest (lo que se instala). Verificación: `cargo fmt --all --check`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`, `prim check --strict`, y el test de desincronización entre la skill y el código.
 - L11 (2026-12-17, parent): T1 y T2 — la guía al repo (`0d5ae0c`) y la máquina de estados con sus comandos (`b7f447a`). Los comandos del ticket salieron con la máquina de estados: el binario y el contrato van juntos, así que T4 queda con el README y el test de integración.
 - L12 (2026-12-17, parent): T3 — la skill `ticket` y su plantilla; el manifest la registra y `docs` pasa a scope common (el CAG también lee tickets, comenta y documenta bloqueos). El guard de desincronización vive en el crate del tool: lee la skill y falla si falta un estado o una transición.
+- L13 (2026-12-17, parent): convención — las skills nuevas del harness nacen en `harness/inbox/` y se promueven a mano (`harness/skills/README.md`). Las dos de este trabajo entran directo: son estándar de la casa y las pidió el dueño como parte de este cambio; la revisión del diff es la promoción.
+- L14 (2026-12-17, parent): T7 — la skill `playbooks` (`8e45c80`): los playbooks no son una metodología nueva, son el ODD aplicado a un tipo de tarea.
+- L15 (2026-12-17, parent): T4 y T6 — el test de integración por binario (`b8938d4`) y las instrucciones del OAS y del CAG (`314a7b2`). El `router.md` queda para T6, con la traza de T5.
