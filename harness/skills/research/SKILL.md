@@ -1,15 +1,18 @@
 ---
-name: investigacion
-description: "Investiga a fondo un proyecto o una hipotesis nueva: busca el estado del arte, compara sistemas completos y escribe la sintesis con sus fuentes y sus limites. Usar cuando la pregunta es grande, hay que elegir entre Bigger por completo, o el resultado va a orientar un plan de desarrollo."
-tags: [investigacion, estado-del-arte, comparacion]
+name: research
+description: "Capacidad de investigar a fondo: busca el estado del arte, compara sistemas completos y escribe la sintesis con sus fuentes y sus limites. La usa el OAS cuando las personas piden una investigacion, y el playbook `investigacion` del agente de codigo cuando la pregunta es parte de su contrato."
+tags: [research, estado-del-arte, comparacion]
 allowed-tools: [Read, Write, Edit, Bash, Glob, Grep]
 ---
 
-# Investigación
+# Research
 
-Una investigación es una pregunta grande: un proyecto con una hipótesis nueva,
-un plan completo que hay que developed, una decisión entre sistemas enteros. No
+Investigar es una pregunta grande: un proyecto con una hipótesis nueva, un
+plan completo que hay que desarrollar, una decisión entre sistemas enteros. No
 se responde con un dato: se responde con una **síntesis** y sus límites.
+
+Esta skill es la capacidad. El playbook `investigacion` del agente de código
+la usa dentro de un contrato; el OAS la usa cuando las personas lo piden.
 
 ## Procedimiento
 

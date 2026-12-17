@@ -11,7 +11,7 @@ se rechaza y quién manda.
 |---|---|---|
 | Cuándo se cargan | siempre, con el prompt | bajo demanda, cuando la tarea las pide |
 | Dónde viven | `harness/instructions/` | `harness/skills/<id>/` |
-| Ejemplos | estilo, evaluación, método | logging, testing, knowledge-base |
+| Ejemplos | estilo, evaluación, método | logging, testing, research |
 
 El contenido que debe estar **siempre** es instrucción, no skill: cada agente
 lo carga de forma distinta y la política no puede depender de eso.

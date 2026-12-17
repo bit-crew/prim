@@ -31,6 +31,18 @@ activos.
 La plantilla está en `assets/plantilla.md`. La versión vigente va arriba; el
 historial de cambios, al final.
 
+## La escalera del intake
+
+Un ticket se crea solo cuando hay traspaso o cuando el trabajo tiene que
+quedar registrado. La escalera viene de `task.md` (sección 1) y se para en el
+primer "sí":
+
+1. ¿Se resuelve ahora en el chat? → responder, sin ticket.
+2. ¿Ya existe un ticket o borrador igual? → completarlo con lo nuevo.
+3. ¿Es un paso simple para una persona (ej. agregar un rol IAM)? → mensaje de
+   chat.
+4. ¿Requiere traspaso o debe persistir? → crear el borrador.
+
 ## Los estados
 
 | De | A | Quién | Condición |
