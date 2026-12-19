@@ -80,9 +80,30 @@ no son el mismo, y esta decisión es del segundo.
 
 | ID | Spec | Route | Commit |
 |----|------|-------|--------|
-| W1 | R1,R2 | Parent: este documento — los requisitos, sin producto adentro | commit |
-| W2 | R2,R3 | Research: la evaluación de las plataformas contra los requisitos, con peso y ruido medidos | commit |
+| W1 | R1,R2 | Parent: este documento — los requisitos, sin producto adentro | `bd537a2` |
+| W2 | R2,R3 | Research: la evaluación de las plataformas contra los requisitos, con peso y ruido medidos | `8eba080` (encargo) |
 | W3 | R3 | Parent: la decisión, con su motivo, y el plan del driver si se aprueba | commit |
+
+## Lo que dijo la evaluacion
+
+De 26 candidatos SaaS, solo cuatro cumplen R1 a R10 sin ruido corporativo: **Linear**, **Shortcut**, **Trello** y **Notion**. Jira Cloud los cumple, con ruido extremo.
+
+| Plataforma | API | Estabilidad | Ruido | Los 9 estados | Coste |
+|---|---|---|---|---|---|
+| Linear | GraphQL, un endpoint | Alta: schema evolutivo, deprecaciones marcadas | 3 conceptos, un modal, sin configuracion previa | Nativos (`stateId`), agrupados por tipo | Gratis hasta 250 tickets; 1440 req/h |
+| Shortcut | REST v3, versionado en la ruta | Muy alta: v3 congelada y changelog | 4 conceptos, un modal | Nativos (`workflow_state_id`) | Gratis hasta 10 usuarios; 200 req/min |
+| Trello | REST v1 | Inmutable: la v1 lleva diez anos sin roturas | 3 conceptos, un modal | Por columnas: el estado es la lista | Gratis hasta 10 tableros; 300 req/10s |
+| Notion | REST con version por cabecera | Muy alta | Medio-alto: hay que modelar la base antes del primer ticket | propiedad `status` | Gratis con limites; 3 req/s |
+
+**El trade-off**: menos ruido lo gana Linear. La API más estable y simple de
+programar, la gana Trello (pero su estado es la lista, no un campo). La que
+cumple las dos cosas, Shortcut: REST versionado en la ruta y los nueve estados
+nativos, con un poco más de ruido que Linear.
+
+**Lo que la evaluacion dejó claro**: el soporte de plataformas no va dentro
+del harness (L6). El harness publica el ticket en formatos estables y cada
+empresa sincroniza con un script suyo. Entonces la plataforma que el dueno
+elige es la que su empresa ya paga.
 
 ## Log
 
