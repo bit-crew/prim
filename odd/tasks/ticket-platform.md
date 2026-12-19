@@ -1,0 +1,70 @@
+# ticket-platform — Qué tiene que cumplir la plataforma de tickets
+
+Head: `task.md` §10 dejó la plataforma sin decidir, a propósito: depende de cada
+empresa que use prim. Este documento define **qué tiene que cumplir** la
+plataforma para que el flujo de tickets funcione, y con qué criterio se elige
+una u otra. Los requisitos no dependen de ningún producto.
+
+Base: el flujo de `task.md` (secciones 2 a 9), el contrato implementado en
+`harness/tools/docs/src/tickets.rs` y la regla de `TODO.md` que lo único
+autoalojado es la base de datos.
+
+## Specs
+
+- R1 (user, 2026-12-17, verbatim): "plataformas independientes de tickets qeu fueran independientes de repo de git y se pueda usar trasnversalemtne sin qu importe loq eu elija el cliente, empresa"
+- R2 (user, 2026-12-17, verbatim): "1. definamso que exactamente necesita incluir la plataforma para cumplir con el objetivo 2. cual es mpas liviana 3. Cual tiene menos ruido visual y opciones extra innecesarias?"
+- R3 (task.md, §3): los nueve estados — `DRAFT`, `NEEDS_INFO`, `APPROVED`, `READY`, `IN_PROGRESS`, `BLOCKED`, `IN_REVIEW`, `DONE`, `CANCELLED`.
+- R4 (task.md, §7): "**Bloqueo parcial.** Si solo afecta a una parte, el ticket **sigue `IN_PROGRESS`**, la parte afectada se anota en \"Bloqueos activos\"".
+- R5 (task.md, §9): "| CAG | Leer tickets, comentar, documentar bloqueos, vincular PR | Modificar el contrato |" y "guardar cada versión como instantánea con su huella (hash) y que CAG compare contra ella antes de ejecutar y antes de entregar."
+- R6 (task.md, §2): "Criterios de aceptación | Condiciones verificables, cada una con su comprobación (comando, prueba o evidencia)".
+- R7 (TODO.md, verbatim): "Self-host principle: the ONLY self-hosted piece is the database (Turso)." y "Decided: do **not** adopt a prefab tickets/tasks/calendar platform (Vikunja, Taskwarrior, CalDAV servers, etc.). Every such product brings its **own DB + own server** → a second source of truth and a service to operate."
+- R8 (user, 2026-12-17, verbatim): "una herramienta muy minimalista que sea independiente"
+
+## Los requisitos de la plataforma
+
+La plataforma es donde la gente **mira y comenta** el ticket. El contrato que
+ejecuta el CAG vive en el store del harness, que es la fuente de verdad.
+
+| # | Requisito | De dónde sale |
+|---|---|---|
+| R1 | Tareas que no son de un repositorio: el trabajo de una empresa no es un repo | R1 |
+| R2 | Crear, leer y actualizar un ticket con título y cuerpo en Markdown | R6 |
+| R3 | Estados custom que cubran el flujo de nueve estados | R3 |
+| R4 | Un responsable (el ejecutor) y registrar quién aprobó | R4 |
+| R5 | Comentarios: la gente habla con el ticket ahí | R4, R5 |
+| R6 | Historial de quién cambió qué y cuándo | R5 |
+| R7 | API estable y documentada para una tool: crear, leer, cambiar estado, comentar, listar | R8 |
+| R8 | Auth simple para una tool en un VPS (token o key) | R8 |
+| R9 | Autoalojable en un host chico, o SaaS barato con límites que alcancen | R7 |
+| R10 | Un comentario no puede alterar el cuerpo del ticket | R5 |
+| R11 | Poco ruido visual: ver el ticket y sus comentarios sin aprender un tablero entero | R2 |
+| R12 | Opcional desde el punto de vista del harness: su store propio es la fuente de verdad | R5 |
+
+**No se necesita**: sprints, épicas, roadmaps, dependencias entre tickets,
+custom fields, automatizaciones, dashboards, gantt, control de horas,
+presupuestos, informes.
+
+## Los criterios de elección
+
+1. **Ligereza**: binario único, base embebida, RAM y disco bajos, pocos
+   procesos. Un stack de seis servicios es un problema: el harness es
+   monoproceso y el host es chico.
+2. **Ruido**: cuántos conceptos hay que aprender para ver un ticket y
+   comentar. Cuántos paneles se ven al abrirlo. Si se puede usar sin
+   configuración previa.
+3. **API**: que las cinco operaciones que el espejo necesita sean estables y
+   documentadas.
+
+## Tasks
+
+| ID | Spec | Route | Commit |
+|----|------|-------|--------|
+| W1 | R1,R2 | Parent: este documento — los requisitos, sin producto adentro | commit |
+| W2 | R2,R3 | Research: la evaluación de las plataformas contra los requisitos, con peso y ruido medidos | commit |
+| W3 | R3 | Parent: la decisión, con su motivo, y el plan del driver si se aprueba | commit |
+
+## Log
+
+- L1 (2026-12-17, user): el dueno corrige el punto de partida — "partimos mal de principio". Primero los requisitos, después la comparación. Y los tres criterios: qué necesita la plataforma, cuál es la más liviana, cuál tiene menos ruido visual.
+- L2 (2026-12-17, parent): los requisitos salen del flujo de `task.md` y del contrato implementado, no de ningún producto. La plataforma es el espejo; el store del harness es la fuente de verdad (R12). La prohibición de `TODO.md` (R7) habla del producto de prim —los tickets de las personas, que son filas `events` en Turso— y no del harness, que es otro caso: por eso la investigación lo separa explícitamente.
+- L3 (2026-12-17, parent): observación — el flujo de nueve estados es secuencial, así que mapea a las columnas de un tablero kanban. Un tablero mínimo con nueve columnas cubre el flujo entero sin máquina de estados ni workflow.
