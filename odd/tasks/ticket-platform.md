@@ -35,10 +35,8 @@ ejecuta el CAG vive en el store del harness, que es la fuente de verdad.
 | R6 | Historial de quién cambió qué y cuándo | R5 |
 | R7 | API estable y documentada para una tool: crear, leer, cambiar estado, comentar, listar | R8 |
 | R8 | Auth simple para una tool en un VPS (token o key) | R8 |
-| R9 | Autoalojable en un host chico, o SaaS barato con límites que alcancen | R7 |
-| R10 | Un comentario no puede alterar el cuerpo del ticket | R5 |
-| R11 | Poco ruido visual: ver el ticket y sus comentarios sin aprender un tablero entero | R2 |
-| R12 | Opcional desde el punto de vista del harness: su store propio es la fuente de verdad | R5 |
+| R9 | Un comentario no puede alterar el cuerpo del ticket | R5 |
+| R10 | Opcional desde el punto de vista del harness: su store propio es la fuente de verdad | R5 |
 
 **No se necesita**: sprints, épicas, roadmaps, dependencias entre tickets,
 custom fields, automatizaciones, dashboards, gantt, control de horas,
@@ -46,9 +44,14 @@ presupuestos, informes.
 
 ## Los criterios de elección
 
+Son criterios, no requisitos: el dueño los separó de los requisitos (L4).
+
 1. **Ligereza**: binario único, base embebida, RAM y disco bajos, pocos
    procesos. Un stack de seis servicios es un problema: el harness es
-   monoproceso y el host es chico.
+   monoproceso y el host es chico. Y el coste: cuánto sale el SaaS por
+   usuario, qué alcanza el plan gratis y qué límite de API tiene.
+   **Autoalojar no es un requisito**: si la empresa quiere autoalojar su
+   tracker, esa infraestructura es suya, no del host de prim.
 2. **Ruido**: cuántos conceptos hay que aprender para ver un ticket y
    comentar. Cuántos paneles se ven al abrirlo. Si se puede usar sin
    configuración previa.
@@ -68,3 +71,4 @@ presupuestos, informes.
 - L1 (2026-12-17, user): el dueno corrige el punto de partida — "partimos mal de principio". Primero los requisitos, después la comparación. Y los tres criterios: qué necesita la plataforma, cuál es la más liviana, cuál tiene menos ruido visual.
 - L2 (2026-12-17, parent): los requisitos salen del flujo de `task.md` y del contrato implementado, no de ningún producto. La plataforma es el espejo; el store del harness es la fuente de verdad (R12). La prohibición de `TODO.md` (R7) habla del producto de prim —los tickets de las personas, que son filas `events` en Turso— y no del harness, que es otro caso: por eso la investigación lo separa explícitamente.
 - L3 (2026-12-17, parent): observación — el flujo de nueve estados es secuencial, así que mapea a las columnas de un tablero kanban. Un tablero mínimo con nueve columnas cubre el flujo entero sin máquina de estados ni workflow.
+- L4 (2026-12-17, user): "Esto no es un requisito: Autoalojable en un host chico, o SaaS barato con límites que alcancen" — el autoalojamiento y el coste no son requisitos de la plataforma: son criterios de elección, y el autoalojamiento es decisión de la empresa, no del host de prim. La lista de requisitos queda solo con lo funcional (R1 a R9); los tres criterios del dueno (qué necesita, qué es más liviana, cuál tiene menos ruido) quedan separados.
