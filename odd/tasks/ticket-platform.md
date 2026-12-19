@@ -46,17 +46,33 @@ presupuestos, informes.
 
 Son criterios, no requisitos: el dueño los separó de los requisitos (L4).
 
-1. **Ligereza**: binario único, base embebida, RAM y disco bajos, pocos
-   procesos. Un stack de seis servicios es un problema: el harness es
-   monoproceso y el host es chico. Y el coste: cuánto sale el SaaS por
-   usuario, qué alcanza el plan gratis y qué límite de API tiene.
-   **Autoalojar no es un requisito**: si la empresa quiere autoalojar su
-   tracker, esa infraestructura es suya, no del host de prim.
+1. **Ligereza**: el peso del propio producto — un binario o cuántos procesos, qué
+   base de datos, cuánta RAM. Un stack de seis servicios es un problema para
+   quien lo opera. Y el coste: cuánto sale el SaaS por usuario, qué alcanza el
+   plan gratis y qué límite de API tiene.
 2. **Ruido**: cuántos conceptos hay que aprender para ver un ticket y
    comentar. Cuántos paneles se ven al abrirlo. Si se puede usar sin
    configuración previa.
 3. **API**: que las cinco operaciones que el espejo necesita sean estables y
    documentadas.
+
+## La deuda que esta decisión hereda
+
+**Autoalojable en un host chico, o SaaS barato con límites que alcancen** no es
+un requisito: es una deuda técnica adquirida, y no la tiene que pagar esta
+decisión.
+
+Viene del axioma del producto (`TODO.md`): "the ONLY self-hosted piece is the
+database", con el harness monoproceso sobre un VPS chico. Ese axioma restringe
+lo que prim **opera**. No restringe la plataforma que elige la empresa, porque
+esa infraestructura no es de prim: el tracker corre en el server del cliente, o
+es un SaaS que el cliente paga.
+
+Consecuencia práctica: si la opción con menos ruido o la más liviana para el
+usuario fuera pesada o cara, **no se descarta**. Se nombra la deuda —que el
+axioma del producto choca con ella— y la decide el dueño. El caso de uso de
+prim (un VPS chico que administra) y el de una empresa (que elige su tracker)
+no son el mismo, y esta decisión es del segundo.
 
 ## Tasks
 
@@ -72,3 +88,4 @@ Son criterios, no requisitos: el dueño los separó de los requisitos (L4).
 - L2 (2026-12-17, parent): los requisitos salen del flujo de `task.md` y del contrato implementado, no de ningún producto. La plataforma es el espejo; el store del harness es la fuente de verdad (R12). La prohibición de `TODO.md` (R7) habla del producto de prim —los tickets de las personas, que son filas `events` en Turso— y no del harness, que es otro caso: por eso la investigación lo separa explícitamente.
 - L3 (2026-12-17, parent): observación — el flujo de nueve estados es secuencial, así que mapea a las columnas de un tablero kanban. Un tablero mínimo con nueve columnas cubre el flujo entero sin máquina de estados ni workflow.
 - L4 (2026-12-17, user): "Esto no es un requisito: Autoalojable en un host chico, o SaaS barato con límites que alcancen" — el autoalojamiento y el coste no son requisitos de la plataforma: son criterios de elección, y el autoalojamiento es decisión de la empresa, no del host de prim. La lista de requisitos queda solo con lo funcional (R1 a R9); los tres criterios del dueno (qué necesita, qué es más liviana, cuál tiene menos ruido) quedan separados.
+- L5 (2026-12-17, user): "de hecho es una deuda tecnica adquirida" — el dueno precisa: esa restricción no es solo un criterio, es una deuda que prim arrastra. Queda registrada como tal (sección "La deuda que esta decisión hereda") y no se aplica a esta decisión: si la opción con menos ruido o la más liviana para el usuario fuera pesada o cara, no se descarta; se nombra la deuda y la decide el dueño.
