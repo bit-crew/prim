@@ -46,10 +46,12 @@ presupuestos, informes.
 
 Son criterios, no requisitos: el dueño los separó de los requisitos (L4).
 
-1. **Ligereza**: el peso del propio producto — un binario o cuántos procesos, qué
-   base de datos, cuánta RAM. Un stack de seis servicios es un problema para
-   quien lo opera. Y el coste: cuánto sale el SaaS por usuario, qué alcanza el
-   plan gratis y qué límite de API tiene.
+0. **SaaS, no autoalojado** (decisión del dueño, L6): ninguna empresa tiene en el
+   core un tracker autoalojado. La plataforma que se Soporta es un SaaS.
+1. **Ligereza**: el peso del SaaS para el que mira los tickets. Cuánto cuesta
+   por usuario, qué alcanza el plan gratis y qué límite de API tiene. Y la
+   **estabilidad de la API a futuro**: si la versiona, si deprecia, cada cuánto
+   cambia. Un API que se mueve es una tarea diaria.
 2. **Ruido**: cuántos conceptos hay que aprender para ver un ticket y
    comentar. Cuántos paneles se ven al abrirlo. Si se puede usar sin
    configuración previa.
@@ -89,3 +91,5 @@ no son el mismo, y esta decisión es del segundo.
 - L3 (2026-12-17, parent): observación — el flujo de nueve estados es secuencial, así que mapea a las columnas de un tablero kanban. Un tablero mínimo con nueve columnas cubre el flujo entero sin máquina de estados ni workflow.
 - L4 (2026-12-17, user): "Esto no es un requisito: Autoalojable en un host chico, o SaaS barato con límites que alcancen" — el autoalojamiento y el coste no son requisitos de la plataforma: son criterios de elección, y el autoalojamiento es decisión de la empresa, no del host de prim. La lista de requisitos queda solo con lo funcional (R1 a R9); los tres criterios del dueno (qué necesita, qué es más liviana, cuál tiene menos ruido) quedan separados.
 - L5 (2026-12-17, user): "de hecho es una deuda tecnica adquirida" — el dueno precisa: esa restricción no es solo un criterio, es una deuda que prim arrastra. Queda registrada como tal (sección "La deuda que esta decisión hereda") y no se aplica a esta decisión: si la opción con menos ruido o la más liviana para el usuario fuera pesada o cara, no se descarta; se nombra la deuda y la decide el dueño.
+- L6 (2026-12-17, user): "Que no quiero que sea autoalojado. No autoalojado, ese no es el core de ninguna empresa" — la plataforma es SaaS. Fuera la familia open source autoalojable (Vikunja, Kanboard, Planka, Redmine, Taiga, Plane, OpenProject). Y una pregunta que reencuadra el diseño: "cómo va a convertir soportar una plataforma de tickets en una tarea diaria" — sostener APIs de terceros dentro del harness es mantenimiento perpetuo, y eso es exactamente lo que el harness quiere evitar. La opción que sale de ahí: el harness **publica** el ticket (Markdown y JSON estables) y el espejo lo escribe cada empresa con un script suyo; el harness no depende de la API de nadie. Queda como decisión a tomar (L7).
+- L7 (2026-12-17, user): "Pregunta porque descartaste o no evaluaste plataformas super simples como Trello" — Trello sí estaba evaluado (en la tabla de ruido: 2 conceptos, 1 modal, pero con ruido de marketing de Power-Ups y el estado como la lista). Lo que faltó fue evaluar la familia SaaS simple (Trello, Notion, Taskade, Basecamp, Wrike, Zenkit, Height, Airtable, NocoDB) después de que el dueno sacara el autoalojamiento. La investigación se reencarga con esa familia y con el criterio nuevo de estabilidad del API.
