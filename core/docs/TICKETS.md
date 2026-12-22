@@ -1,0 +1,262 @@
+# Prim: Tickets, Spaces and the People Who Do the Work
+
+Status: **decided** (2026-12-17, owner). Source: the working session that
+rebuilt the harness on the P Stack and mapped the ticket flow end to end.
+Companions: [CONCEPT.md](./CONCEPT.md) (the axioms),
+[FABRIC.md](./FABRIC.md) (the data fabric),
+[GOVERNANCE.md](./GOVERNANCE.md) (permissions and access).
+
+## 1. The decision, in one paragraph
+
+**Everything is events.** The ticket is an entity plus a chain of events in the
+core's model, not a table of its own. The contract of a ticket (the markdown,
+its versions, its fingerprint) is a versioned document, referenced by the
+event. The connection between the front (Discord), the product services and the
+agents is **MCP**: one service, one write boundary, one set of rules. There is
+no second copy of the ticket anywhere.
+
+## 2. The axioms this rests on
+
+From `CONCEPT.md` and `stack-selection.md`:
+
+- The front is **Discord**, decided: Zero-Ops, interactive buttons posting to
+  an external webhook, project structure out of the box. The chat is a **thin,
+  swappable adapter**; it carries conversations, not business data.
+- The data lives in **R2 + Turso + Git**, in the user's own accounts. The only
+  self-hosted piece is the database.
+- **Everything is events**: one append-only table (`events`) with a controlled
+  vocabulary (`catalog`) and dimensions (`entities`).
+- **Queries fold the log into current state**. There are no views, on purpose.
+- The services are **general and cross-cutting**: a project is the *context*
+  from which a service is invoked, not the service itself.
+
+## 3. The model
+
+### 3.1 Dimensions (`entities`)
+
+| kind | What it is | Key attributes |
+|---|---|---|
+| `worker` | An employee, identified by their **Discord account id** | `discord_id`, `role`, `team` |
+| `project` | A project | `name`, the Discord space that hosts it, its members, its PO |
+| `team` | A team of workers | the members, the lead |
+| `ticket` | A work item (new kind) | the project it belongs to, the role it is for, its assignee, its state |
+
+The Discord account id is the stable identity: the username changes, the id does
+not. The **role** (`data engineer`, `developer`, ...) is a closed vocabulary per
+company. The **team** is derived from the role, never written: a role that
+implies a team means a ticket cannot disagree with the person who holds it.
+
+### 3.2 Vocabulary (`catalog`)
+
+New codes for the ticket lifecycle. They are `productivity` kind, non-financial,
+and the state of a ticket is the fold of its last lifecycle event:
+
+| Code | What it records |
+|---|---|
+| `ticket_opened` | The ticket was created (by the OAS, from a message, a meeting or a request) |
+| `ticket_defined` | The contract changed: a new version, with its fingerprint |
+| `ticket_approved` | The approval, and who gave it |
+| `ticket_ready` | The ticket entered the backlog of its project |
+| `ticket_taken` | Somebody took it: the assignee and the moment |
+| `ticket_blocked` | A blocker: what was tried, what is missing, who can decide |
+| `ticket_unblocked` | The blocker was resolved and the ticket continues |
+| `ticket_merged` | The ticket was unified into another one (duplicate) |
+| `ticket_closed` | The ticket reached `DONE` (the pull request was integrated) |
+
+### 3.3 Facts (`events`)
+
+Each transition is one event: `entity` = the ticket, `project_id` = its project,
+`kind` = the lifecycle code, `feature_json` = the attributes that belong to
+that code, `ref_doc` = the contract document (its version), `source` = `cli`,
+`ai_tool`, `automation` or `import`.
+
+The attributes that ride in `feature_json` are few and closed: `state`, `role`,
+`assignee` (Discord id), `verdict`, `blocks` (the tickets this one blocks),
+`merged_into`, `note`.
+
+### 3.4 The contract
+
+The contract is a **document**: versioned, content-addressed, with the sha256
+of each version. The event points at the version that was in force. A comment
+in the front never touches the contract, so the fingerprint stays valid
+everywhere. This is the same guarantee the harness's ticket store already
+implements, now expressed in the core's vocabulary.
+
+## 4. The spaces
+
+One Discord server per company. One channel per project. A thread per ticket.
+A role per project, so a project space is invisible to the people who are not
+in it.
+
+```
+Server (company)
+├── #general                      company-wide conversations
+├── #project-alpha                the space of project alpha
+│   ├── thread: T-001             the conversation of ticket T-001
+│   └── thread: T-002
+└── #project-beta                 the space of project beta
+```
+
+- **The channel is the space.** The ticket's home is the project it lives in,
+  and the space is where the conversations happen.
+- **A thread per ticket.** The ticket message opens it; comments and state
+  changes go there. A backlog of twenty silent tickets is noise, so the silent
+  ones live in the board, not in the channel.
+- **A role per project.** Adding someone to a project means granting the role.
+  The truth is Turso; the Discord permission is the effect, projected by the
+  service.
+
+### 4.1 The mini-apps
+
+Each project space carries a menu of mini-apps, bound to that project:
+
+| Mini-app | What it does | Where the data lives |
+|---|---|---|
+| Calendar | The project's calendar | `events` (kind `meeting_scheduled`) |
+| Meetings | Schedules a meeting, with the invitees already filtered | `events` |
+| Members | Adds and removes people from the project | `entities` + the Discord role |
+| Tickets | The kanban of the project, and the actions | `events` (the ticket chain) |
+
+A mini-app is either a connection to another API or something of ours. The
+menu is general; the project is the context it is invoked from.
+
+The **kanban is a page** (the worker over Turso), registered as a Discord
+Activity so it can open inside the client. It is not built out of embeds and
+buttons: a chat message cannot be a board.
+
+## 5. People, roles and teams
+
+- An employee is a Discord account. Their id is their identity in prim.
+- Their role is a closed vocabulary of the company (`data engineer`,
+  `developer`, `qa`, ...). The role implies the **team**.
+- Their teams and their projects are recorded in Turso. The Discord role and
+  the channel permissions are the projection of that, not the source.
+- A person sees **only** the spaces and tickets of the projects they belong to,
+  and within them **only the tickets of their role**.
+
+## 6. Permissions
+
+Enforced in runtime at the write boundary, not by the good manners of the agent.
+
+| Actor | Can |
+|---|---|
+| Employee | See the projects they are in, and inside them the tickets of their role |
+| Employee | Open their own tickets, take the `READY` tickets of their role, comment, report a blocker, close the ones they took |
+| Team lead / project PO | Open, close, assign and delete the tickets **of the members of their group** |
+| Anyone | Schedule a one-to-one meeting |
+| Anyone | Schedule a group meeting **only** inside a project or a team, and only with members of it |
+| OAS | Open, define, version, unblock, cancel. Approve only what the policy allows |
+
+The approval follows the **policy**, not the hierarchy: management tickets of
+low risk can be approved by the OAS, and code, infrastructure and host tickets
+are always approved by a person. The policy names who that person is (the
+project's PO, or the team's lead for the team's work).
+
+## 7. Meetings
+
+- A one-to-one meeting needs no group: the invitee is any employee.
+- A group meeting must belong to a project or a team, and the invitees must be
+  members of it. A meeting can never be a group of people from nowhere.
+- The invitees are filtered by the membership of the group, so the service
+  cannot offer someone who is not in it.
+
+## 8. Labels: one, and only one
+
+The ticket carries the state machine, plus **labels by role**. Not by project,
+not by team.
+
+- **Project is not a label.** The ticket lives in a project; a label that
+  repeats the home is a second source of truth that can contradict it.
+- **Team is not a label.** The role implies the team. A label that repeats a
+  derived fact is where assignment errors come from.
+- **Role is a label**, because it is the one thing that is not derivable while
+  the ticket is unassigned: it says *this work is for a data engineer*, and
+  therefore to whom the backlog offers it.
+
+Two rules keep it from becoming noise:
+
+1. The role vocabulary is closed per company, and taking a ticket is validated
+   against it: if the role of the ticket is not the role of the person, the
+   ticket is not taken. No mismatch is possible.
+2. The free labels are for what people actually filter by (the kind of work:
+   bug, feature, infrastructure, migration). The board opens with two views:
+   **my work** and **ready for my role**.
+
+## 9. The lifecycle
+
+```
+meeting in the project space
+  -> the OAS opens a draft ticket (source: the message)
+  -> the OAS investigates, unifies duplicates, and runs the questionnaire
+  -> a person approves (code, infrastructure, host) or the policy does
+  -> READY: the ticket enters the project's backlog
+  -> somebody takes it from the backlog (pull, by role)
+  -> a blocker appears: it is documented and the ticket goes to BLOCKED
+  -> the OAS opens the ticket that unblocks it, with the relation `blocks`
+  -> that one is solved: the block is lifted and the first ticket continues
+  -> the pull request is opened: IN_REVIEW
+  -> the pull request is integrated: DONE
+```
+
+**A blocker is a ticket, not a state.** "I am waiting" becomes real work, and
+the value of a ticket becomes measurable: what it unblocked. The ticket that
+unblocks is opened by the OAS and goes through the same flow, so it can be
+blocked too.
+
+Two states of the flow that are easy to confuse: `IN_REVIEW` is not `DONE` (the
+ticket closes when the pull request is integrated), and a **partial** blocker
+leaves the ticket `IN_PROGRESS` with the affected part noted, while a **total**
+blocker sends it to `BLOCKED`.
+
+## 10. The weight of the work
+
+Not hours. The unit is the ticket that reached `DONE` with its acceptance
+criteria verified.
+
+- **Quality**: the verdict of the review (the five criteria of the `cierre`
+  skill). A ticket approved with repairs weighs less than one approved.
+- **Value**: what the ticket unblocked, not a guessed difficulty. A ticket that
+  unblocked three tickets is worth more than one that unblocked none.
+- **The weight of each person**: the sum of the tickets they took to `DONE`
+  with an approved verdict, weighted by what they unblocked. It does not count
+  how many tickets they opened.
+- All of it is computed from the event log. No tracker analytics, no hours.
+
+## 11. The MCP surface
+
+The core service exposes the ticket operations over MCP. The write boundary is
+where the permissions live (section 6) and where the integrity rules are
+checked.
+
+| Operation | What it does |
+|---|---|
+| `ticket.open` | Opens a draft from a message, a meeting or a request |
+| `ticket.define` | Publishes a new version of the contract (with its fingerprint) |
+| `ticket.approve` | Records the approval, or refuses it (policy) |
+| `ticket.ready` | Moves the ticket to the backlog of its project |
+| `ticket.list` | The backlog of a project, filtered by role and assignee; and "my work" |
+| `ticket.take` | Takes a `READY` ticket, if the role matches and nobody took it first |
+| `ticket.block` | Documents a blocker (partial or total) |
+| `ticket.unblock` | Lifts a block |
+| `ticket.merge` | Unifies a duplicate into the ticket that survives |
+| `ticket.close` | Closes the ticket, with the verdict and the evidence |
+| `ticket.show` | The contract, the state, the history, the relations and the blocks |
+
+The service answers with the state folded from the log, so the clients (the
+agents through the harness, the front through the mini-apps) read the same
+thing.
+
+## 12. What the schema needs
+
+- `entities.kind` gains `ticket`.
+- `catalog` gains the ticket lifecycle codes (section 3.2).
+- The ticket's attributes ride in `events.feature_json`, with the closed
+  vocabulary of section 3.3.
+- The contract stays a versioned document, referenced by `ref_doc`.
+
+## 13. Open decisions
+
+- Where the approval policy lives (the file, and who edits it).
+- Whether the role vocabulary is per company or shared.
+- The exact Discord surface for the mini-apps (Activity against the worker,
+  pinned message with buttons, or both).

@@ -21,7 +21,7 @@
 -- Who/what a fact is about: worker, supplier, client, project, team.
 CREATE TABLE IF NOT EXISTS entities (
     entity_id    TEXT PRIMARY KEY,           -- stable id (e.g. worker_01)
-    kind         TEXT NOT NULL,              -- worker | supplier | client | project | team
+    kind         TEXT NOT NULL,              -- worker | supplier | client | project | team | ticket
     name         TEXT NOT NULL,
     feature_json TEXT,                       -- JSON: contract, fund, bank, tax id, ...
     created_ts   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))

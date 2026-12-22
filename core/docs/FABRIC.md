@@ -20,6 +20,8 @@ productivity, compliance, continuity) from one SoT.
 
 **Decided design:**
 - **One table.** Everything is a row (payment, workday, ticket, meeting, decision).
+  The ticket lifecycle and the people who do the work: see
+  [TICKETS.md](./TICKETS.md).
 - **Double-entry accounting.** A money transaction is **2+ rows sharing a `tx_id`**
   whose amounts **sum to zero per `unit`** (one leg −, the other +). Operational
   facts are single rows with no account. This gives books that balance, with
