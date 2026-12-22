@@ -271,6 +271,14 @@ checked.
 | `ticket.merge` | Unifies a duplicate into the ticket that survives |
 | `ticket.close` | Closes the ticket, with the verdict and the evidence |
 | `ticket.show` | The contract, the state, the history, the relations and the blocks |
+| `ticket.verdict` | Records the quality verdict of a delivery (the five criteria) |
+| `ticket.merge` | Unifies a duplicate into the ticket that survives |
+| `ticket.link` | Declares that a ticket blocks another one, and lifts the block |
+| `person.upsert` | Registers a person: Discord id, role and team |
+| `project.upsert` | Registers a project: its space, its PO and its members |
+| `project.member` | Adds or removes a person from a project |
+| `team.upsert` | Registers a team: its members and its lead |
+| `team.member` | Adds or removes a person from a team |
 
 The service answers with the state folded from the log, so the clients (the
 agents through the harness, the front through the mini-apps) read the same
@@ -283,6 +291,16 @@ thing.
 - The ticket's attributes ride in `events.feature_json`, with the closed
   vocabulary of section 3.3.
 - The contract stays a versioned document, referenced by `ref_doc`.
+- The roster (people, projects, teams and their members) is written as
+  `entities` rows, with the membership in the project's and the team's
+  `feature_json`. It is the truth; the Discord role and the channel
+  permissions are its projection.
+
+One implementation detail, not part of the model: the harness's tool keeps a
+**transient guard** (`ticket_claims`) to arbitrate the take atomically — the
+`PRIMARY KEY` makes the second insert fail, in a single statement, on both
+engines. The row is deleted once the event is written, so no state is
+duplicated outside the log.
 
 ## 13. Open decisions
 
