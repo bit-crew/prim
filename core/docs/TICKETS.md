@@ -61,7 +61,35 @@ and the state of a ticket is the fold of its last lifecycle event:
 | `ticket_blocked` | A blocker: what was tried, what is missing, who can decide |
 | `ticket_unblocked` | The blocker was resolved and the ticket continues |
 | `ticket_merged` | The ticket was unified into another one (duplicate) |
+| `ticket_commented` | A comment on the ticket (the state does not move) |
 | `ticket_closed` | The ticket reached `DONE` (the pull request was integrated) |
+| `ticket_needs_info` | The OAS asked for information; the ticket waits |
+| `ticket_in_review` | The work entered review (the pull request is open) |
+| `ticket_cancelled` | The ticket was cancelled |
+
+### 3.2b The states and who may move them
+
+The state of a ticket is the fold of its chain. These are the nine states and
+the transitions, with who may make them:
+
+| From | To | Who | Condition |
+|---|---|---|---|
+| `DRAFT` | `NEEDS_INFO` | OAS | Information is missing |
+| `NEEDS_INFO` | the state it came from | OAS | The information arrived and the ticket was updated |
+| `DRAFT` | `APPROVED` | a person (or the policy) | It is needed and not duplicated |
+| `APPROVED` | `READY` | OAS | Complete definition and an assigned executor |
+| `READY` | `IN_PROGRESS` | the executor | Takes a concrete version |
+| `IN_PROGRESS` | `BLOCKED` | the executor | Total blocker |
+| `BLOCKED` | `IN_PROGRESS` | OAS | Resolved and authorized |
+| `IN_PROGRESS` | `IN_REVIEW` | the executor | The delivery is presented |
+| `IN_REVIEW` | `IN_PROGRESS` | OAS or a person | Changes requested |
+| `IN_REVIEW` | `DONE` | automatic | The pull request was integrated |
+| any | `CANCELLED` | OAS or a person | It will not be done |
+
+`READY` requires: no pending decisions, verifiable criteria, an assigned
+executor and compatible permissions. Each executor only takes `READY` tickets
+whose executor is itself. Only the OAS changes the contract; no executor
+modifies it or completes it.
 
 ### 3.3 Facts (`events`)
 
@@ -72,7 +100,9 @@ that code, `ref_doc` = the contract document (its version), `source` = `cli`,
 
 The attributes that ride in `feature_json` are few and closed: `state`, `role`,
 `assignee` (Discord id), `verdict`, `blocks` (the tickets this one blocks),
-`merged_into`, `note`.
+`merged_into`, `note`, plus two that the implementation needed: `actor_role`
+(the role of whoever acted, since the actor is the identity) and `block_id` (the
+blocker event that an unblocking refers to).
 
 ### 3.4 The contract
 

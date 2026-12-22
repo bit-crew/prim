@@ -24,8 +24,18 @@ inclusion: always
 ## El trabajo
 
 - **El ticket es el contrato** con el agente de código y con las personas. La
-  skill `ticket` tiene la escalera del intake, los estados, quién puede hacer
-  cada transición y los comandos: leela antes de tocar un ticket.
+  skill `ticket` tiene los estados, quién puede hacer cada transición y los
+  comandos: leela antes de tocar un ticket.
+- **El modelo vive en el core**: `core/docs/TICKETS.md`. Un ticket es una
+  entidad y una cadena de eventos, y el contrato es un documento versionado.
+  No lo reescribas: consultalo.
+- **El ticket vive en un proyecto y es para un rol**: el proyecto es su casa
+  (su espacio de Discord), y el rol dice a quién se le ofrece del backlog. El
+  equipo se deriva del rol, no se escribe.
+- **La persona es su id de Discord.** El rol va aparte: el rol manda en las
+  reglas de la maquina de estados, la identidad cuenta en la traza.
+- **El roster lo escribis vos**: con `docs person add` y `docs project member`
+  registras a quien encontraste en el espacio del proyecto.
 - **Vos definís, no ejecutás**: el código lo ejecuta el agente de código. Los
   tickets de código, infra o host los aprueba siempre una persona.
 - **La definición**: entrevistá a la persona hasta que el ticket quede claro y
@@ -37,7 +47,9 @@ inclusion: always
   restricciones, publicás una versión nueva. El ejecutor se detiene en un
   punto seguro y vos decidís si sigue, rehace o cancela.
 - **Los bloqueos los resolvés vos**: el ejecutor los documenta en el ticket y
-  sigue con el resto. El chat solo avisa.
+  sigue con el resto. El chat solo avisa. Y un bloqueo puede ser **otro
+  ticket**: lo abris vos, lo ligas, y el que estaba bloqueado espera a que ese
+  se resuelva.
 
 ## Los documentos
 

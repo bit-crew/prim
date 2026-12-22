@@ -1,54 +1,26 @@
 ---
 name: ticket
-description: "El contrato entre el OAS que define y el CAG que ejecuta: los estados, quién puede hacer cada transición, la versión con su hash y los comandos exactos. Cargar cuando aparece un ticket, hay que crear uno, o hay que moverlo."
+description: "El contrato entre el OAS que define y el agente de codigo que ejecuta: los estados, quien puede hacer cada transicion, la version con su huella y los comandos exactos. Cargar cuando aparece un ticket, hay que crear uno, o hay que moverlo."
 tags: [ticket, contrato, flujo]
 ---
 
 # Ticket
 
-Un ticket es el **contrato** entre el OAS, que define, y el CAG, que ejecuta.
-Quien ejecuta trabaja contra una versión concreta: el contrato no se toca
-mientras corre.
+Un ticket es el **contrato** entre el OAS, que define, y el agente de código,
+que ejecuta. Quien ejecuta trabaja contra una versión concreta: el contrato no
+se toca mientras corre.
 
-El ticket es el único disparador del trabajo entre actores. Lo que se resuelve
-en el chat no lleva ticket.
-
-## El contrato
-
-**Obligatorios.** Título (qué se hace, concreto), problema o necesidad,
-resultado esperado, alcance, fuera de alcance y criterios de aceptación. Cada
-criterio con su comprobación: un comando, una prueba o una evidencia. Un
-criterio sin comprobación no es un criterio.
-
-**Opcionales.** Contexto y evidencia, restricciones, dependencias, decisiones
-pendientes, información técnica y referencias.
-
-**Metadatos.** Tipo (`codigo`, `infra`, `investigacion`, `gestion`,
-`persona`), ejecutor (`persona`, `oas`, `cag`), estado, versión, riesgo
-(`bajo`, `medio`, `alto`, con si es reversible), origen, vínculos y bloqueos
-activos.
-
-La plantilla está en `assets/plantilla.md`. La versión vigente va arriba; el
-historial de cambios, al final.
-
-## La escalera del intake
-
-Un ticket se crea solo cuando hay traspaso o cuando el trabajo tiene que
-quedar registrado. La escalera viene de `task.md` (sección 1) y se para en el
-primer "sí":
-
-1. ¿Se resuelve ahora en el chat? → responder, sin ticket.
-2. ¿Ya existe un ticket o borrador igual? → completarlo con lo nuevo.
-3. ¿Es un paso simple para una persona (ej. agregar un rol IAM)? → mensaje de
-   chat.
-4. ¿Requiere traspaso o debe persistir? → crear el borrador.
+El **modelo** (entidades, eventos, catálogo, permisos) vive en el core:
+`core/docs/TICKETS.md`. Esta skill es cómo se usa; el modelo, dónde está.
+Los tickets del harness se guardan en el modelo del core: una entidad y una
+cadena de eventos, con el contrato como documento versionado.
 
 ## Los estados
 
 | De | A | Quién | Condición |
 |---|---|---|---|
 | `DRAFT` | `NEEDS_INFO` | OAS | Falta información |
-| `NEEDS_INFO` | estado del que venía (`DRAFT`) | OAS | Recogió la información y actualizó el ticket |
+| `NEEDS_INFO` | estado del que venía | OAS | Recogió la información y actualizó el ticket |
 | `DRAFT` | `APPROVED` | persona | Es necesario y no está duplicado |
 | `APPROVED` | `READY` | OAS | Definición completa y ejecutor asignado |
 | `READY` | `IN_PROGRESS` | ejecutor | Toma una versión concreta |
@@ -60,64 +32,71 @@ primer "sí":
 | cualquiera | `CANCELLED` | OAS o persona | Ya no se hará |
 
 `READY` exige: sin decisiones pendientes, criterios verificables, ejecutor
-asignado y permisos compatibles.
+asignado y permisos compatibles. Cada ejecutor solo recibe tickets `READY` cuyo
+ejecutor sea él. Solo el OAS cambia el contrato.
 
-Cada ejecutor solo recibe tickets `READY` cuyo ejecutor sea él: el CAG solo
-toma los de CAG.
+## Los permisos, en runtime
 
-## Los permisos
+No dependen de la buena voluntad del agente: la base los aplica.
 
-- **OAS**: crear, editar, versionar, aprobar (según la política) y asignar.
-- **CAG**: leer, comentar, documentar bloqueos y vincular la entrega. No
-  modifica el contrato.
-- **Personas**: aprueban según la política.
+- El OAS ve todos los tickets. El agente de código, los de su ejecutor.
+- Una persona ve los tickets de los proyectos donde está agregada y, dentro de
+  ellos, los de su rol. El PO del proyecto y el líder de su equipo ven además
+  los de su grupo.
+- Tomar un ticket exige que esté `READY` y que el rol de quien lo tome sea el
+  rol del ticket. El que lo tomó queda en el evento.
+- El OAS abre, define, versiona, desbloquea y cancela. Aprueba solo lo que
+  permite la política: por defecto, gestión de bajo riesgo. El código, la
+  infra y el host los aprueba siempre una persona.
 
-La **política de aprobación automática** la define una persona en un archivo
-de configuración versionado (`PRIM_TICKET_POLICY`, o
-`~/.local/share/prim/harness/ticket-policy.json`):
+## La identidad
 
-```json
-{ "auto_approve": [{ "kind": "gestion", "risk": "bajo" }] }
-```
+Una persona es su **id de Discord** (el username cambia; el id no). El rol va
+aparte: el rol manda en las reglas de la máquina de estados, la identidad
+cuenta en la traza y en el peso del trabajo.
 
-Por defecto solo se aprueba solo la gestión de bajo riesgo. Los tickets de
-código, infra o host los aprueba siempre una persona: nacen de fuentes no
-confiables y el CAG ejecuta con permisos de código. El OAS no puede ampliar
-la política.
+## El proyecto y el rol
+
+El ticket vive en un proyecto (su casa) y es para un rol (a quién se le ofrece
+del backlog). El equipo no se escribe: se deriva del rol.
 
 ## La versión y el hash
 
-Cada versión del contrato es una instantánea con su hash (sha256 del texto).
-El ejecutor compara el hash **antes de empezar** y **antes de entregar**: si
-no coincide, el contrato cambió y hay que releerlo.
+Cada versión del contrato es un documento con su huella (sha256). El ejecutor
+compara el hash **antes de empezar** y **antes de entregar**: si no coincide,
+el contrato cambió y hay que releerlo.
 
 Si el OAS cambia alcance, criterios o restricciones, publica una **versión
-nueva**: la autorización anterior no cubre el cambio. El ejecutor se detiene
-en un punto seguro y el OAS decide si continúa, rehace o cancela.
+nueva**: la autorización anterior no cubre el cambio. El ejecutor se detiene en
+un punto seguro y el OAS decide si sigue, rehace o cancela.
 
 ## Los bloqueos
 
 - **Parcial**: solo afecta a una parte. El ticket sigue `IN_PROGRESS`, la
-  parte afectada queda en "Bloqueos activos" y el ejecutor sigue con el resto.
+  parte afectada queda anotada y el ejecutor sigue con el resto.
 - **Total**: no se puede avanzar en nada. El ticket pasa a `BLOCKED`.
 
-El bloqueo se documenta en el ticket: tipo, qué se intentó, qué falta y quién
-puede decidir. El chat solo avisa. Un bloqueo total lo saca el OAS.
+El bloqueo se documenta en el ticket: qué se intentó, qué falta y quién puede
+decidir. El chat solo avisa. Un bloqueo total lo saca el OAS.
+
+Un bloqueo puede ser **otro ticket**: el OAS lo abre y lo liga. Resuelto ese,
+se levanta el bloqueo.
 
 ## Los comandos
 
 ```sh
 docs ticket create --file <ruta> --title "..." --kind <tipo> \
-  --executor <oas|cag|persona> [--risk bajo|medio|alto] [--origin <origen>] \
-  [--reversible si|no]
-docs tickets [--state <estado>] [--executor <e>] [--limit n]
-docs ticket <id>
-docs ticket <id> --field contract|state|hash|version|blockers|events
-docs ticket <id> --transition <estado> --actor <oas|cag|persona|auto> [--note "..."]
+  --executor <oas|cag|persona> --project <proyecto> --role <rol> \
+  [--risk bajo|medio|alto] [--origin <origen>] [--as <discord_id>]
+docs tickets [--state <estado>] [--executor <e>] [--project <p>] [--role <r>]
+              [--assignee <discord_id>] [--limit n]
+docs ticket <id> [--actor <rol>] [--as <discord_id>]
+docs ticket <id> --field contract|state|hash|blockers|events|assignee|project|role|verdict
+docs ticket <id> --transition <estado> --actor <oas|cag|persona|auto> [--as <discord_id>] [--note "..."]
 docs ticket <id> --version --file <ruta> --actor oas [--note "..."]
-docs ticket <id> --comment --actor <a> --note "..."
-docs ticket <id> --block --actor <a> --note "..." [--total]
-docs ticket <id> --resolve-block <n> --actor <a>
+docs ticket <id> --comment --actor <a> [--as <discord_id>] --note "..."
+docs ticket <id> --block --actor <a> [--as <discord_id>] --note "..." [--total]
+docs ticket <id> --resolve-block <id-evento> --actor <a>
 docs ticket <id> --verify [--hash <h>]
 ```
 
@@ -125,9 +104,7 @@ El `--file -` lee el contrato de la entrada estándar.
 
 ## Dónde vive
 
-En el almacén local del harness (la base del tool `docs`): el contrato, sus
-versiones y la traza. Es la fuente de verdad: el archivo es la forma en que
-se escribe, la base es donde queda.
-
-La plataforma externa de tickets —GitHub, Jira u otra— **no está decidida**:
-depende de cada empresa que use prim. El flujo no depende de ella.
+En la base del harness, con el modelo del core: el ticket es una entidad y una
+cadena de eventos, y el contrato es un documento versionado. El store es la
+fuente de verdad; un tracker externo (Trello, Linear) puede reflejarse, pero no
+manda. La plataforma externa no está decidida: depende de cada empresa.
