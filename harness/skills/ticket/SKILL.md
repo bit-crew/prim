@@ -20,7 +20,7 @@ cadena de eventos, con el contrato como documento versionado.
 | De | A | Quién | Condición |
 |---|---|---|---|
 | `DRAFT` | `NEEDS_INFO` | OAS | Falta información |
-| `NEEDS_INFO` | estado del que venía | OAS | Recogió la información y actualizó el ticket |
+| `NEEDS_INFO` | `DRAFT` | OAS | Recogió la información y volvió al estado del que venía (`DRAFT`) |
 | `DRAFT` | `APPROVED` | persona | Es necesario y no está duplicado |
 | `APPROVED` | `READY` | OAS | Definición completa y ejecutor asignado |
 | `READY` | `IN_PROGRESS` | ejecutor | Toma una versión concreta |
@@ -42,7 +42,8 @@ No dependen de la buena voluntad del agente: la base los aplica.
 - El OAS ve todos los tickets. El agente de código, los de su ejecutor.
 - Una persona ve los tickets de los proyectos donde está agregada y, dentro de
   ellos, los de su rol. El PO del proyecto y el líder de su equipo ven además
-  los de su grupo.
+  todos los tickets de su proyecto o de su equipo, incluidos los que todavía
+  no tiene nadie: sin eso no pueden repartirlos.
 - Tomar un ticket exige que esté `READY` y que el rol de quien lo tome sea el
   rol del ticket. El que lo tomó queda en el evento.
 - El OAS abre, define, versiona, desbloquea y cancela. Aprueba solo lo que

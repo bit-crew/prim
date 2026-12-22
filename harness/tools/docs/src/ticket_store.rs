@@ -264,6 +264,12 @@ pub struct Grupo {
     pub lead: String,
     /// Los miembros: los ids de Discord.
     pub miembros: Vec<String>,
+    /// Los roles de los miembros: el rol implica el equipo.
+    ///
+    /// Con esto se sabe de quién es un ticket que todavía no tiene
+    /// responsable: es del equipo del rol, y su líder tiene que verlo para
+    /// poder repartirlo.
+    pub roles: Vec<String>,
 }
 
 /// Una dimensión por su id.
@@ -332,26 +338,44 @@ pub fn proyectos(store: &Store) -> Result<Vec<Proyecto>, String> {
 }
 
 /// Los equipos del roster: su líder y sus miembros.
+///
+/// De cada miembro se lee su rol: el equipo es el del rol, y con los roles
+/// del equipo se sabe de quién es un ticket sin responsable.
 pub fn grupos(store: &Store) -> Result<Vec<Grupo>, String> {
     let rows = store.query(
         "SELECT entity_id, name, feature_json FROM entities WHERE kind = 'team'",
         &[],
     )?;
-    Ok(rows
-        .iter()
-        .map(|row| {
-            let entity_id = row[0].as_str().unwrap_or_default();
-            let name = row[1].as_str().unwrap_or_default();
-            let features = json_de(&row[2]);
-            Grupo {
-                id: nombre_de_equipo(entity_id, name),
-                entity_id: entity_id.to_string(),
-                nombre: visible_de(entity_id, name, "team:"),
-                lead: texto_de(&features, "lead"),
-                miembros: lista_de(&features, "members"),
+    let mut equipos = Vec::new();
+    for row in &rows {
+        let entity_id = row[0].as_str().unwrap_or_default();
+        let name = row[1].as_str().unwrap_or_default();
+        let features = json_de(&row[2]);
+        let lead = texto_de(&features, "lead");
+        let miembros = lista_de(&features, "members");
+        let mut roles = Vec::new();
+        // El equipo es el del rol: se lee el de cada miembro y el del líder.
+        for id in std::iter::once(&lead).chain(miembros.iter()) {
+            if id.is_empty() {
+                continue;
             }
-        })
-        .collect())
+            let Some(persona) = persona_por_discord(store, id)? else {
+                continue;
+            };
+            if !persona.rol.is_empty() && !roles.contains(&persona.rol) {
+                roles.push(persona.rol);
+            }
+        }
+        equipos.push(Grupo {
+            id: nombre_de_equipo(entity_id, name),
+            entity_id: entity_id.to_string(),
+            nombre: visible_de(entity_id, name, "team:"),
+            lead,
+            miembros,
+            roles,
+        });
+    }
+    Ok(equipos)
 }
 
 /// El id estable de un proyecto: el que está tras el prefijo.
@@ -1399,24 +1423,7 @@ pub fn tomar(store: &Store, ticket: &Ticket, actor: &Actor) -> Result<(), String
         }
     }
     let identidad = actor.identidad();
-    match store.execute(
-        "INSERT INTO ticket_claims (ticket_id, assignee, actor, at) VALUES (?, ?, ?, ?)",
-        &[
-            Value::from(ticket.id.clone()),
-            Value::from(identidad.clone()),
-            Value::from(actor.role.clone()),
-            Value::from(super::timestamp()),
-        ],
-    ) {
-        Ok(()) => {}
-        Err(message) => {
-            let baja = message.to_lowercase();
-            if baja.contains("constraint") || baja.contains("unique") {
-                return Err("el ticket ya lo tomó otro".to_string());
-            }
-            return Err(message);
-        }
-    }
+    insertar_guarda(store, &ticket.id, &identidad, &actor.role)?;
     let asignado = Value::from(identidad.clone());
     match escribir_evento(
         store,
@@ -1444,6 +1451,102 @@ pub fn tomar(store: &Store, ticket: &Ticket, actor: &Actor) -> Result<(), String
             Err(message)
         }
     }
+}
+
+/// El plazo que una guarda del "tomar" puede esperar antes de ser huérfana.
+///
+/// Si el proceso muere entre el `INSERT` de la guarda y su `DELETE`, la fila
+/// queda y bloquea las tomas futuras del ticket hasta que alguien la limpia a
+/// mano. Pasado este plazo, la fila se trata como guarda muerta: se borra y
+/// el `INSERT` se reintenta una vez.
+pub const PLAZO_DE_LA_GUARDA_MS: u64 = 5 * 60 * 1000;
+
+/// Inserta la fila de la guarda del "tomar".
+///
+/// Si la fila ya existe, puede ser una guarda viva (otro está tomando el
+/// ticket) o una guarda huérfana: el proceso que la puso murió antes de
+/// borrarla. La huérfana es vieja —más de `PLAZO_DE_LA_GUARDA_MS`— y entonces
+/// se borra y se reintenta el `INSERT` una vez. La viva bloquea: el error es
+/// el de verdad, "el ticket ya lo tomó otro".
+fn insertar_guarda(
+    store: &Store,
+    ticket_id: &str,
+    identidad: &str,
+    rol: &str,
+) -> Result<(), String> {
+    let insertar = || -> Result<(), String> {
+        store.execute(
+            "INSERT INTO ticket_claims (ticket_id, assignee, actor, at) VALUES (?, ?, ?, ?)",
+            &[
+                Value::from(ticket_id.to_string()),
+                Value::from(identidad.to_string()),
+                Value::from(rol.to_string()),
+                Value::from(super::timestamp()),
+            ],
+        )
+    };
+    match insertar() {
+        Ok(()) => Ok(()),
+        Err(message) => {
+            let baja = message.to_lowercase();
+            if !baja.contains("constraint") && !baja.contains("unique") {
+                return Err(message);
+            }
+            // La fila existe: ¿es una guarda viva o una huérfana?
+            let at = at_de_la_guarda(store, ticket_id)?;
+            let huérfana = match &at {
+                Some(at) => guarda_es_vieja(at),
+                // La fila se fue entre el INSERT y la lectura: se reintenta.
+                None => true,
+            };
+            if !huérfana {
+                return Err("el ticket ya lo tomó otro".to_string());
+            }
+            // Guarda huérfana: se borra y se reintenta una vez.
+            store.execute(
+                "DELETE FROM ticket_claims WHERE ticket_id = ?",
+                &[Value::from(ticket_id.to_string())],
+            )?;
+            match insertar() {
+                Ok(()) => Ok(()),
+                Err(message) => {
+                    let baja = message.to_lowercase();
+                    if baja.contains("constraint") || baja.contains("unique") {
+                        return Err("el ticket ya lo tomó otro".to_string());
+                    }
+                    Err(message)
+                }
+            }
+        }
+    }
+}
+
+/// El `at` de la fila de la guarda, si está.
+fn at_de_la_guarda(store: &Store, ticket_id: &str) -> Result<Option<String>, String> {
+    let filas = store.query(
+        "SELECT at FROM ticket_claims WHERE ticket_id = ?",
+        &[Value::from(ticket_id.to_string())],
+    )?;
+    Ok(filas
+        .first()
+        .and_then(|fila| fila[0].as_str().map(|at| at.to_string())))
+}
+
+/// Si la guarda es vieja: su `at` es anterior al plazo.
+///
+/// El `at` es un ISO-8601 UTC de ancho fijo, así que se compara como texto:
+/// el orden del texto es el orden del tiempo. Una fila con un `at` que no
+/// tiene la forma no se toca: no se sabe qué edad tiene.
+fn guarda_es_vieja(at: &str) -> bool {
+    if at.len() != 24 || !at.ends_with('Z') {
+        return false;
+    }
+    let ahora = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default();
+    let corte = super::iso8601(ahora.saturating_sub(PLAZO_DE_LA_GUARDA_MS));
+    at < corte.as_str()
 }
 
 /// El asignado del ticket queda en la entidad: es su atributo.
@@ -1900,5 +2003,60 @@ mod tests {
         let guardado = get(&store, "T-001").expect("lee").expect("existe");
         assert_eq!(guardado.state, "IN_PROGRESS");
         assert_eq!(guardado.assignee, "cag");
+    }
+
+    /// Un ticket `READY`, listo para ser tomado.
+    fn listo(store: &Store) -> Ticket {
+        let ticket = ticket("T-001");
+        crear(store, &ticket, "el contrato", &cag(), &[]).expect("no se pudo crear");
+        let guardado = get(store, "T-001").expect("lee").expect("existe");
+        mover(store, &guardado, "APPROVED", &cag(), "aprobado").expect("no se pudo mover");
+        let guardado = get(store, "T-001").expect("lee").expect("existe");
+        mover(store, &guardado, "READY", &cag(), "listo").expect("no se pudo mover");
+        get(store, "T-001").expect("lee").expect("existe")
+    }
+
+    /// La guarda huérfana: la fila de un proceso que murió antes de borrarla.
+    fn sembrar_guarda(store: &Store, at: &str) {
+        store
+            .execute(
+                "INSERT INTO ticket_claims (ticket_id, assignee, actor, at) VALUES ('T-001', 'cag', 'cag', ?)",
+                &[Value::from(at.to_string())],
+            )
+            .expect("no se pudo sembrar la guarda");
+    }
+
+    #[test]
+    fn una_guarda_vieja_se_limpia_y_el_take_continua() {
+        let store = base("guarda-vieja");
+        let guardado = listo(&store);
+        // La guarda tiene más de `PLAZO_DE_LA_GUARDA_MS`: está huérfana.
+        sembrar_guarda(&store, "2020-01-01T00:00:00.000Z");
+
+        tomar(&store, &guardado, &cag()).expect("la guarda vieja no bloqueó el take");
+
+        let guardado = get(&store, "T-001").expect("lee").expect("existe");
+        assert_eq!(guardado.state, "IN_PROGRESS");
+        let filas = store
+            .query("SELECT COUNT(*) FROM ticket_claims", &[])
+            .expect("no se pudo leer")[0][0]
+            .as_i64()
+            .unwrap_or_default();
+        assert_eq!(filas, 0, "la guarda huérfana no queda en la base");
+    }
+
+    #[test]
+    fn una_guarda_fresca_bloquea_el_take() {
+        let store = base("guarda-fresca");
+        let guardado = listo(&store);
+        // La guarda es de ahora: otro está tomando el ticket.
+        sembrar_guarda(&store, &super::super::timestamp());
+
+        let error = tomar(&store, &guardado, &cag()).expect_err("la guarda fresca bloquea");
+        assert!(error.contains("ya lo tomó otro"), "{error}");
+
+        // El ticket no se movió.
+        let guardado = get(&store, "T-001").expect("lee").expect("existe");
+        assert_eq!(guardado.state, "READY");
     }
 }

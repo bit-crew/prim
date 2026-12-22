@@ -140,6 +140,32 @@ db.commit()
     );
 }
 
+/// Siembra un equipo: su líder y sus miembros.
+fn equipo(dsn: &Path, id: &str, lead: &str, miembros: &[&str]) {
+    let script = r#"
+import json, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute(
+    "INSERT OR REPLACE INTO entities (entity_id, kind, name, feature_json, created_ts) VALUES (?,?,?,?,?)",
+    ("team:" + sys.argv[2], "team", sys.argv[2],
+     json.dumps({"lead": sys.argv[3], "members": sys.argv[4:]}),
+     "2026-12-17T00:00:00.000Z"),
+)
+db.commit()
+"#;
+    let mut comando = Command::new("python3");
+    comando.arg("-c").arg(script).arg(dsn).arg(id).arg(lead);
+    for miembro in miembros {
+        comando.arg(miembro);
+    }
+    let salida = comando.output().expect("no se pudo correr python3");
+    assert!(
+        salida.status.success(),
+        "no se pudo sembrar el equipo: {}",
+        String::from_utf8_lossy(&salida.stderr)
+    );
+}
+
 /// Consulta la base y devuelve lo que sale.
 fn consultar(dsn: &Path, sql: &str) -> String {
     let script = r#"
@@ -318,6 +344,107 @@ fn dos_personas_no_toman_el_mismo_ticket() {
         "SELECT kind FROM events WHERE entity = 'ticket:T-001' AND kind = 'ticket_taken'",
     );
     assert_eq!(eventos.lines().count(), 1, "{eventos}");
+}
+
+#[test]
+fn una_guarda_vieja_no_bloquea_el_take() {
+    let dsn = base("guarda-vieja-cli");
+    let carpeta = dsn
+        .parent()
+        .expect("la base no tiene carpeta")
+        .to_path_buf();
+    let (id, _) = crear(&dsn, &carpeta);
+    roster(&dsn, "111", "developer", "alpha", true, true);
+
+    for (estado, actor) in [("APPROVED", "persona"), ("READY", "oas")] {
+        let (codigo, _, error) = if actor == "persona" {
+            correr(
+                &dsn,
+                &[
+                    "ticket",
+                    &id,
+                    "--transition",
+                    estado,
+                    "--actor",
+                    actor,
+                    "--as",
+                    "111",
+                ],
+            )
+        } else {
+            correr(
+                &dsn,
+                &["ticket", &id, "--transition", estado, "--actor", actor],
+            )
+        };
+        assert_eq!(codigo, 0, "{estado}: {error}");
+    }
+
+    // La guarda huérfana: el proceso murió entre el INSERT y su DELETE.
+    // Es más vieja que el plazo, así que no bloquea el take.
+    let script = r#"
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute(
+    "INSERT OR REPLACE INTO ticket_claims (ticket_id, assignee, actor, at) VALUES (?,?,?,?)",
+    ("T-001", "cag", "cag", "2020-01-01T00:00:00.000Z"),
+)
+db.commit()
+"#;
+    let salida = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(&dsn)
+        .output()
+        .expect("no se pudo correr python3");
+    assert!(salida.status.success());
+
+    let (codigo, _, error) = correr(
+        &dsn,
+        &[
+            "ticket",
+            &id,
+            "--transition",
+            "IN_PROGRESS",
+            "--actor",
+            "cag",
+        ],
+    );
+    assert_eq!(codigo, 0, "la guarda vieja bloqueó el take: {error}");
+
+    // Y no queda: la guarda sale con el evento.
+    let filas = consultar(&dsn, "SELECT COUNT(*) FROM ticket_claims");
+    assert_eq!(filas.trim(), "0", "{filas}");
+}
+
+#[test]
+fn el_po_y_el_lider_ven_los_tickets_sin_asignar() {
+    let dsn = base("po-lider-cli");
+    let carpeta = dsn
+        .parent()
+        .expect("la base no tiene carpeta")
+        .to_path_buf();
+    let (id, _) = crear_ticket(&dsn, &carpeta, "Sin asignar");
+
+    // El PO del proyecto, con un rol que no es el del ticket.
+    roster(&dsn, "111", "diseñador", "alpha", true, false);
+    let (codigo, salida, error) = correr(&dsn, &["tickets", "--actor", "persona", "--as", "111"]);
+    assert_eq!(codigo, 0, "{error}");
+    assert!(
+        salida.contains(&id),
+        "el PO no ve el ticket sin asignar: {salida}"
+    );
+
+    // El líder del equipo, con un rol que no es el del ticket: el equipo es
+    // el del rol, así que el ticket es suyo aunque no tenga responsable.
+    roster(&dsn, "222", "developer", "alpha", false, false);
+    equipo(&dsn, "core", "222", &["222"]);
+    let (codigo, salida, error) = correr(&dsn, &["tickets", "--actor", "persona", "--as", "222"]);
+    assert_eq!(codigo, 0, "{error}");
+    assert!(
+        salida.contains(&id),
+        "el líder no ve el ticket sin asignar de su equipo: {salida}"
+    );
 }
 
 #[test]

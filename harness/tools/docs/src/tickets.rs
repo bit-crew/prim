@@ -270,26 +270,30 @@ impl Contexto {
                 let Some(persona) = &self.persona else {
                     return false;
                 };
+                // El PO y el líder ven todo lo de su grupo, aunque todavía no
+                // lo tenga nadie: si no, no pueden repartirlo.
+                if self.ve_el_grupo(ticket) {
+                    return true;
+                }
                 if !self.en_proyecto(&ticket.project) {
                     return false;
                 }
-                if ticket.role == persona.rol {
-                    return true;
-                }
-                self.manda_en_el_grupo(ticket)
+                ticket.role == persona.rol
             }
             _ => false,
         }
     }
 
     /// Si la persona está en ese proyecto.
+    ///
+    /// El PO está en el proyecto por definición: figura como tal.
     pub fn en_proyecto(&self, proyecto: &str) -> bool {
         let Some(persona) = &self.persona else {
             return false;
         };
         self.proyectos
             .iter()
-            .any(|p| p.miembros.contains(&persona.id) && p.es(proyecto))
+            .any(|p| p.es(proyecto) && (p.po == persona.id || p.miembros.contains(&persona.id)))
     }
 
     /// Si la persona es el PO de ese proyecto.
@@ -302,8 +306,40 @@ impl Contexto {
             .any(|p| p.po == persona.id && p.es(proyecto))
     }
 
+    /// Si el ticket es del grupo de quien llama: el PO del proyecto, o el
+    /// líder del equipo al que pertenece el ticket.
+    ///
+    /// El PO ve todos los tickets de su proyecto. El líder ve todos los de su
+    /// equipo: el ticket es del equipo si lo tomó un miembro, o si su rol es
+    /// un rol del equipo —el rol implica el equipo—. Lo segundo es lo que le
+    /// deja repartir lo que todavía no tiene responsable.
+    pub fn ve_el_grupo(&self, ticket: &Ticket) -> bool {
+        if self.es_po(&ticket.project) {
+            return true;
+        }
+        let Some(persona) = &self.persona else {
+            return false;
+        };
+        self.grupos.iter().any(|grupo| {
+            grupo.lead == persona.id
+                && (persona.equipo.is_empty() || persona.equipo == grupo.id)
+                && self.grupo_tiene_el_ticket(grupo, ticket)
+        })
+    }
+
+    /// Si el equipo tiene el ticket: lo tomó un miembro, o es de su rol.
+    fn grupo_tiene_el_ticket(&self, grupo: &ticket_store::Grupo, ticket: &Ticket) -> bool {
+        if !ticket.assignee.is_empty() && grupo.miembros.contains(&ticket.assignee) {
+            return true;
+        }
+        !ticket.role.is_empty() && grupo.roles.contains(&ticket.role)
+    }
+
     /// Si quien llama manda en el grupo del ticket: el PO del proyecto o el
     /// líder del equipo de quien lo tiene.
+    ///
+    /// Esto es el permiso de escribir, y no cambia: es el PO del proyecto o
+    /// el líder del equipo de quien lo tomó.
     pub fn manda_en_el_grupo(&self, ticket: &Ticket) -> bool {
         if self.es_po(&ticket.project) {
             return true;
@@ -1929,6 +1965,110 @@ mod tests {
         }
     }
 
+    /// Las celdas de una fila de tabla: las del medio, sin los bordes.
+    fn celdas_de(linea: &str) -> Vec<String> {
+        let texto = linea.trim();
+        if !texto.starts_with('|') {
+            return Vec::new();
+        }
+        texto
+            .trim_matches('|')
+            .split('|')
+            .map(|celda| celda.trim().to_string())
+            .collect()
+    }
+
+    /// Las filas de la tabla de transiciones de un documento.
+    ///
+    /// La tabla se reconoce por su encabezado: `| From | To |` en el core y
+    /// `| De | A |` en la skill. Lo que sigue son filas de estados.
+    fn filas_de_transicion(doc: &str) -> Vec<Vec<String>> {
+        let mut filas = Vec::new();
+        let mut dentro = false;
+        for linea in doc.lines() {
+            let celdas = celdas_de(linea);
+            if !dentro {
+                dentro = celdas.len() >= 2
+                    && (celdas[0] == "From" || celdas[0] == "De")
+                    && (celdas[1] == "To" || celdas[1] == "A");
+                continue;
+            }
+            if !linea.trim_start().starts_with('|') {
+                break;
+            }
+            // La fila de guiones cierra el encabezado, no es una transición.
+            if celdas.first().map(|c| c.starts_with('-')).unwrap_or(false) {
+                continue;
+            }
+            filas.push(celdas);
+        }
+        filas
+    }
+
+    /// Si la tabla documenta la transición, en la fila exacta.
+    ///
+    /// La fila tiene que ser la de la transición: `| `DRAFT` | `NEEDS_INFO` |`.
+    /// Buscar "alguna línea que mencione los dos estados" deja pasar la fila
+    /// de `NEEDS_INFO` por casualidad.
+    fn documenta_la_transicion(filas: &[Vec<String>], de: &str, a: &str) -> bool {
+        filas.iter().any(|fila| {
+            if fila.len() < 2 {
+                return false;
+            }
+            let origen = if de == "*" {
+                // El comodín no es un estado: cada documento lo nombra como
+                // puede ("cualquiera", "any").
+                fila[0] == "cualquiera" || fila[0] == "any"
+            } else {
+                fila[0] == format!("`{de}`")
+            };
+            origen && fila[1] == format!("`{a}`")
+        })
+    }
+
+    /// Los estados que la tabla nombra en su primera y segunda columna.
+    ///
+    /// Solo los que van entre backticks: lo demás es prosa de la tabla.
+    fn estados_de_la_tabla(filas: &[Vec<String>]) -> Vec<String> {
+        let mut estados = Vec::new();
+        for fila in filas {
+            for celda in fila.iter().take(2) {
+                let Some(estado) = celda
+                    .strip_prefix('`')
+                    .and_then(|resto| resto.strip_suffix('`'))
+                else {
+                    continue;
+                };
+                if !estados.iter().any(|e| e == estado) {
+                    estados.push(estado.to_string());
+                }
+            }
+        }
+        estados
+    }
+
+    /// Los dos sentidos de la sincronía: el código tiene sus transiciones en
+    /// el documento, y el documento no tiene estados que el código ignore.
+    fn sincronia_de_transiciones(doc: &str, nombre: &str) {
+        let filas = filas_de_transicion(doc);
+        assert!(
+            !filas.is_empty(),
+            "{nombre} no tiene la tabla de transiciones"
+        );
+        for (de, a, _) in TRANSICIONES {
+            assert!(
+                documenta_la_transicion(&filas, de, a),
+                "{nombre} no documenta la transición {de} → {a}"
+            );
+        }
+        for estado in estados_de_la_tabla(&filas) {
+            assert!(
+                ESTADOS.contains(&estado.as_str()),
+                "{nombre} documenta el estado {estado} y el código no lo tiene"
+            );
+        }
+    }
+
     #[test]
     fn la_skill_documenta_los_mismos_estados() {
         let skill = include_str!("../../../skills/ticket/SKILL.md");
@@ -1938,16 +2078,7 @@ mod tests {
                 "la skill no menciona el estado {estado}"
             );
         }
-        for (de, a, _) in TRANSICIONES {
-            let fila = skill.lines().find(|line| {
-                let de_ok = *de == "*" || line.contains(&format!("`{de}`"));
-                de_ok && line.contains(&format!("`{a}`"))
-            });
-            assert!(
-                fila.is_some(),
-                "la skill no documenta la transición {de} → {a}"
-            );
-        }
+        sincronia_de_transiciones(skill, "la skill");
     }
 
     /// El modelo vive en el core: el documento y el codigo no pueden separarse.
@@ -1960,16 +2091,7 @@ mod tests {
                 "el documento del core no menciona el estado {estado}"
             );
         }
-        for (de, a, _) in TRANSICIONES {
-            let fila = doc.lines().find(|line| {
-                let de_ok = *de == "*" || line.contains(&format!("`{de}`"));
-                de_ok && line.contains(&format!("`{a}`"))
-            });
-            assert!(
-                fila.is_some(),
-                "el documento del core no documenta la transición {de} → {a}"
-            );
-        }
+        sincronia_de_transiciones(doc, "el documento del core");
     }
 
     // -----------------------------------------------------------------------
@@ -2287,6 +2409,85 @@ mod tests {
         };
         assert!(ctx.manda_en_el_grupo(&de_otro));
         assert!(ctx.puede_ver(&de_otro));
+    }
+
+    #[test]
+    fn el_po_ve_los_tickets_sin_asignar_de_su_proyecto() {
+        let store = base("po-visibilidad");
+        // El PO del proyecto, con un rol que no es el del ticket.
+        store
+            .execute(
+                "INSERT INTO entities (entity_id, kind, name, feature_json, created_ts) VALUES ('project:alpha', 'project', 'alpha', ?, '2026-12-17T00:00:00.000Z')",
+                &[serde_json::Value::from(
+                    serde_json::json!({"po": "111", "members": ["111"]}).to_string(),
+                )],
+            )
+            .expect("proyecto");
+        store
+            .execute(
+                "INSERT INTO entities (entity_id, kind, name, feature_json, created_ts) VALUES ('worker:111', 'worker', '111', ?, '2026-12-17T00:00:00.000Z')",
+                &[serde_json::Value::from(
+                    serde_json::json!({"discord_id": "111", "role": "diseñador", "team": "core"})
+                        .to_string(),
+                )],
+            )
+            .expect("persona");
+        let ctx = contexto_de(&store, "111");
+        // El ticket no tiene responsable: el PO tiene que verlo igual, o no
+        // puede repartirlo.
+        let sin_asignar = Ticket {
+            role: "developer".to_string(),
+            ..ticket("DRAFT", "codigo", "bajo")
+        };
+        assert!(ctx.puede_ver(&sin_asignar));
+    }
+
+    #[test]
+    fn el_lider_ve_los_tickets_sin_asignar_de_su_equipo() {
+        let store = base("lider-visibilidad");
+        // El equipo del rol "developer", con su líder.
+        store
+            .execute(
+                "INSERT INTO entities (entity_id, kind, name, feature_json, created_ts) VALUES ('team:core', 'team', 'core', ?, '2026-12-17T00:00:00.000Z')",
+                &[serde_json::Value::from(
+                    serde_json::json!({"lead": "111", "members": ["222"]}).to_string(),
+                )],
+            )
+            .expect("equipo");
+        // El líder tiene otro rol: el ticket es del rol de un miembro.
+        store
+            .execute(
+                "INSERT INTO entities (entity_id, kind, name, feature_json, created_ts) VALUES ('worker:111', 'worker', '111', ?, '2026-12-17T00:00:00.000Z')",
+                &[serde_json::Value::from(
+                    serde_json::json!({"discord_id": "111", "role": "diseñador", "team": "core"})
+                        .to_string(),
+                )],
+            )
+            .expect("lider");
+        store
+            .execute(
+                "INSERT INTO entities (entity_id, kind, name, feature_json, created_ts) VALUES ('worker:222', 'worker', '222', ?, '2026-12-17T00:00:00.000Z')",
+                &[serde_json::Value::from(
+                    serde_json::json!({"discord_id": "222", "role": "developer", "team": "core"})
+                        .to_string(),
+                )],
+            )
+            .expect("miembro");
+        let ctx = contexto_de(&store, "111");
+        // El ticket es del equipo (rol "developer") y no tiene responsable.
+        let sin_asignar = Ticket {
+            role: "developer".to_string(),
+            project: "alpha".to_string(),
+            ..ticket("DRAFT", "codigo", "bajo")
+        };
+        assert!(ctx.puede_ver(&sin_asignar));
+        // Uno de otro rol, que no es del equipo, no se ve.
+        let de_otro = Ticket {
+            role: "qa".to_string(),
+            project: "alpha".to_string(),
+            ..ticket("DRAFT", "codigo", "bajo")
+        };
+        assert!(!ctx.puede_ver(&de_otro));
     }
 
     #[test]

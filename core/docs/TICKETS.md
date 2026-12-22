@@ -77,7 +77,7 @@ the transitions, with who may make them:
 | From | To | Who | Condition |
 |---|---|---|---|
 | `DRAFT` | `NEEDS_INFO` | OAS | Information is missing |
-| `NEEDS_INFO` | the state it came from | OAS | The information arrived and the ticket was updated |
+| `NEEDS_INFO` | `DRAFT` | OAS | The information arrived and the ticket was updated: it returns to the state it came from (`DRAFT`) |
 | `DRAFT` | `APPROVED` | a person (or the policy) | It is needed and not duplicated |
 | `APPROVED` | `READY` | OAS | Complete definition and an assigned executor |
 | `READY` | `IN_PROGRESS` | the executor | Takes a concrete version |
@@ -174,7 +174,7 @@ Enforced in runtime at the write boundary, not by the good manners of the agent.
 |---|---|
 | Employee | See the projects they are in, and inside them the tickets of their role |
 | Employee | Open their own tickets, take the `READY` tickets of their role, comment, report a blocker, close the ones they took |
-| Team lead / project PO | Open, close, assign and delete the tickets **of the members of their group** |
+| Team lead / project PO | Open, close, assign and delete the tickets **of the members of their group**; they see every ticket of their project or team, including the ones nobody has taken yet, so they can distribute them |
 | Anyone | Schedule a one-to-one meeting |
 | Anyone | Schedule a group meeting **only** inside a project or a team, and only with members of it |
 | OAS | Open, define, version, unblock, cancel. Approve only what the policy allows |
@@ -183,6 +183,13 @@ The approval follows the **policy**, not the hierarchy: management tickets of
 low risk can be approved by the OAS, and code, infrastructure and host tickets
 are always approved by a person. The policy names who that person is (the
 project's PO, or the team's lead for the team's work).
+
+The local `docs` binary **trusts the flags it receives**: `--actor` and `--as`
+say who is acting, and the binary applies the permissions of that actor. The
+identity is not the binary's job: it is the MCP session's. Discord, or
+whatever transport carries the MCP call, is what assures who the caller is
+before the write boundary is crossed. The binary is a client of that session,
+not the place where identity is decided.
 
 ## 7. Meetings
 
