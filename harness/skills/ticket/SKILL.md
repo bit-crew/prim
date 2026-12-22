@@ -87,20 +87,40 @@ se levanta el bloqueo.
 ```sh
 docs ticket create --file <ruta> --title "..." --kind <tipo> \
   --executor <oas|cag|persona> --project <proyecto> --role <rol> \
-  [--risk bajo|medio|alto] [--origin <origen>] [--as <discord_id>]
+  [--risk bajo|medio|alto] [--origin <origen>] [--as <discord_id>] [--blocks <T-001>]
 docs tickets [--state <estado>] [--executor <e>] [--project <p>] [--role <r>]
               [--assignee <discord_id>] [--limit n]
 docs ticket <id> [--actor <rol>] [--as <discord_id>]
-docs ticket <id> --field contract|state|hash|blockers|events|assignee|project|role|verdict
+docs ticket <id> --field contract|state|hash|blockers|blocks|events|assignee|project|role|verdict
 docs ticket <id> --transition <estado> --actor <oas|cag|persona|auto> [--as <discord_id>] [--note "..."]
 docs ticket <id> --version --file <ruta> --actor oas [--note "..."]
 docs ticket <id> --comment --actor <a> [--as <discord_id>] --note "..."
 docs ticket <id> --block --actor <a> [--as <discord_id>] --note "..." [--total]
 docs ticket <id> --resolve-block <id-evento> --actor <a>
+docs ticket <id> --blocked-by <T-009> [--actor <rol>] [--note "..."]
+docs ticket <id> --unblocks <T-009> --actor oas [--note "..."]
+docs ticket <id> --verdict <aprobado|aprobado con reparos|rechazado> --actor <rol> [--note "..."]
+docs ticket <id> --merge --into <T-002> --actor oas [--note "..."]
 docs ticket <id> --verify [--hash <h>]
 ```
 
+El roster se escribe aparte, y solo el OAS (o el PO y el líder de su grupo):
+
+```sh
+docs person add --id <discord_id> --name <nombre> --role <rol> [--team <equipo>]
+docs project add --id <proyecto> --name <nombre> [--po <discord_id>] [--channel <discord_id>]
+docs project member --project <p> --person <discord_id> [--remove]
+docs team add --id <equipo> --name <nombre> [--lead <discord_id>]
+docs team member --team <t> --person <discord_id> [--remove]
+```
+
 El `--file -` lee el contrato de la entrada estándar.
+
+**El bloqueo es un ticket.** El OAS abre el ticket que destraba a otro y lo
+liga: el que queda bloqueado escribe `ticket_blocked` con el `block_id` del
+que lo bloquea, y el que bloquea escribe `ticket_linked` con la lista de a
+quién bloquea. El bloqueo activo se ve desde los dos lados
+(`--field blockers` y `--field blocks`).
 
 ## Dónde vive
 

@@ -66,6 +66,8 @@ and the state of a ticket is the fold of its last lifecycle event:
 | `ticket_needs_info` | The OAS asked for information; the ticket waits |
 | `ticket_in_review` | The work entered review (the pull request is open) |
 | `ticket_cancelled` | The ticket was cancelled |
+| `ticket_verdict` | The quality verdict of a delivery (the five criteria) |
+| `ticket_linked` | The relation between two tickets: who blocks whom |
 
 ### 3.2b The states and who may move them
 

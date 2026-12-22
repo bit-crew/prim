@@ -39,6 +39,9 @@ fn run(args: &[String]) -> u8 {
         Some("job") => command_job(&args[1..]),
         Some("ticket") => tickets::command_ticket(&args[1..]),
         Some("tickets") => tickets::command_tickets(&args[1..]),
+        Some("person") => tickets::command_person(&args[1..]),
+        Some("project") => tickets::command_project(&args[1..]),
+        Some("team") => tickets::command_team(&args[1..]),
         Some("requests") => requests::command_requests(&args[1..]),
         Some("dsn") => command_dsn(),
         Some("-h") | Some("--help") | None => {
@@ -608,18 +611,33 @@ Uso:
   docs job <id> --take
   docs job <id> --close --summary \"...\" [--documents \"id1,id2\"]
   docs job <id> --fail --reason \"...\"
-  docs tickets [--state <estado>] [--executor <e>] [--limit n]
+  docs tickets [--state <estado>] [--executor <e>] [--project <p>] [--role <r>]
+               [--assignee <discord_id>] [--actor <rol>] [--as <discord_id>]
+               [--limit n]
   docs ticket create --file <ruta> --title \"...\" --kind <tipo>
-                      --executor <oas|cag|persona> [--risk r] [--origin o]
-                      [--reversible si|no]
-  docs ticket <id>
-  docs ticket <id> --field contract|state|hash|version|blockers|events
-  docs ticket <id> --transition <estado> --actor <oas|cag|persona|auto> [--note \"...\"]
+                      --executor <oas|cag|persona> --project <proyecto>
+                      --role <rol> [--risk r] [--origin o] [--reversible si|no]
+                      [--blocks <T-001>] [--actor <rol>] [--as <discord_id>]
+  docs ticket <id> [--actor <rol>] [--as <discord_id>]
+  docs ticket <id> --field contract|state|hash|blockers|blocks|events|assignee|project|role|verdict
+  docs ticket <id> --transition <estado> --actor <oas|cag|persona|auto>
+                   [--as <discord_id>] [--note \"...\"]
   docs ticket <id> --version --file <ruta> --actor oas [--note \"...\"]
-  docs ticket <id> --comment --actor <a> --note \"...\"
-  docs ticket <id> --block --actor <a> --note \"...\" [--total]
-  docs ticket <id> --resolve-block <n> --actor <a>
+  docs ticket <id> --comment --actor <a> [--as <discord_id>] --note \"...\"
+  docs ticket <id> --block --actor <a> [--as <discord_id>] --note \"...\" [--total]
+  docs ticket <id> --resolve-block <id-evento> --actor <a>
+  docs ticket <id> --verdict <aprobado|aprobado con reparos|rechazado> --actor <a>
+                   [--as <discord_id>] [--note \"...\"]
+  docs ticket <id> --merge --into <T-002> --actor oas [--note \"...\"]
+  docs ticket <id> --blocked-by <T-009> [--actor <a>] [--note \"...\"]
+  docs ticket <id> --unblocks <T-009> --actor oas [--note \"...\"]
   docs ticket <id> --verify [--hash <h>]
+  docs person add --id <discord_id> --name <nombre> --role <rol> [--team <equipo>]
+  docs project add --id <proyecto> --name <nombre> [--po <discord_id>]
+                    [--channel <discord_channel_id>]
+  docs project member --project <p> --person <discord_id> [--remove]
+  docs team add --id <equipo> --name <nombre> [--lead <discord_id>]
+  docs team member --team <t> --person <discord_id> [--remove]
   docs requests --add --kind <tipo> [--slug \"...\"] [--actor <a>]
   docs requests --top n [--kind <tipo>]
   docs dsn
@@ -725,11 +743,16 @@ impl Store {
     fn migrate(&self) -> Result<(), String> {
         for statement in SCHEMA
             .iter()
-            .chain(ticket_store::SCHEMA_TICKETS.iter())
+            .chain(ticket_store::SCHEMA_CORE.iter())
             .chain(requests::SCHEMA_REQUESTS.iter())
         {
             self.execute(statement, &[])
                 .map_err(|e| format!("no se pudo crear el esquema: {e}"))?;
+        }
+        // El modelo del core: el catálogo de los tickets y el aviso de las
+        // tablas viejas, que no se usan pero tampoco se borran.
+        for aviso in ticket_store::migrar(self)? {
+            eprintln!("aviso: {aviso}");
         }
         // Una base vieja puede no tener la columna del modelo: se agrega.
         if self
@@ -807,12 +830,29 @@ fn turso_query(
         .into_body()
         .read_json()
         .map_err(|e| format!("respuesta inválida de Turso: {e}"))?;
+    // Turso puede mandar el error de la sentencia arriba de todo.
+    if let Some(error) = body.get("error") {
+        let mensaje = error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("error desconocido");
+        return Err(format!("no se pudo escribir: {mensaje}"));
+    }
     let mut rows = Vec::new();
     for result in body
         .get("results")
         .and_then(Value::as_array)
         .ok_or("Turso no devolvió resultados")?
     {
+        // Una sentencia que falla tiene que salir como error: si no, una
+        // escritura rechazada por el motor parece una escritura hecha.
+        if let Some(error) = result.get("error") {
+            let mensaje = error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("error desconocido");
+            return Err(format!("no se pudo escribir: {mensaje}"));
+        }
         let Some(payload) = result.get("response").and_then(|r| r.get("result")) else {
             continue;
         };
