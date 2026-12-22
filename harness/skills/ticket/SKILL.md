@@ -127,5 +127,8 @@ quién bloquea. El bloqueo activo se ve desde los dos lados
 
 En la base del harness, con el modelo del core: el ticket es una entidad y una
 cadena de eventos, y el contrato es un documento versionado. El store es la
-fuente de verdad; un tracker externo (Trello, Linear) puede reflejarse, pero no
-manda. La plataforma externa no está decidida: depende de cada empresa.
+fuente de verdad.
+
+**No hay plataforma externa de tickets.** El tracker es el modelo del core, y
+la vista es el espacio de Discord del proyecto. El modelo está en
+`core/docs/TICKETS.md`.

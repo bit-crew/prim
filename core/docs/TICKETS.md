@@ -15,6 +15,12 @@ event. The connection between the front (Discord), the product services and the
 agents is **MCP**: one service, one write boundary, one set of rules. There is
 no second copy of the ticket anywhere.
 
+**There is no external ticket platform.** The tracker is prim's own model: the
+events in Turso, seen from the Discord space. A company that already pays for
+Trello, Jira or Linear does not get a second copy of the ticket there: the
+questions those tools answer are answered by the model, and the front is a
+view. The decision closes the question that `task.md` §10 left open.
+
 ## 2. The axioms this rests on
 
 From `CONCEPT.md` and `stack-selection.md`:
@@ -317,3 +323,8 @@ duplicated outside the log.
 - Whether the role vocabulary is per company or shared.
 - The exact Discord surface for the mini-apps (Activity against the worker,
   pinned message with buttons, or both).
+
+**Closed on 2026-12-17**: the ticket platform. There is none. The tracker is
+prim's own model, seen from Discord. The evaluation that led there, and the
+requirements it was measured against, are in
+`odd/tasks/ticket-platform.md`.
