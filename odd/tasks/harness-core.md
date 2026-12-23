@@ -384,6 +384,47 @@ que va cuando lo demas ya esta.
 | `core/docs/` | **El Core** | Se corrige lo que contradice el codigo |
 | `rig/`, `files/` | **El host** | Sin cambios |
 
+### 2.11 El alta de una organizacion (el flujo que pidio el dueno)
+
+| # | Quien | Que pasa |
+|---|---|---|
+| 1 | La persona | Crea la empresa y su correo electronico |
+| 2 | La persona, y prim en lo que se pueda | Con ese correo: el servidor de Discord, la cuenta de Cloudflare, la de Tailscale y la de Turso. El instalador automatiza lo automatizable |
+| 3 | La persona | En un PC o un VPS: el comando `curl` que instala prim |
+| 4 | Prim, y la persona | Crea el `.env.local`, editable en nano, vim o helix, con todas las variables que prim necesita: los tokens, los usuarios, las cuentas |
+| 5 | Prim | Crea la infraestructura y los servicios en Cloudflare, protegidos por Tailscale, y devuelve los datos para conectar el MCP con prim |
+
+**Lo que ya existe y se reusa** (sin inventar mecanismos):
+
+- `prim org new <org>` ya crea el directorio `~/work/<org>`, el `.env.local` con
+  permisos 0600, el par de llaves SSH por organizacion y el `includeIf` de git
+  (`src/org.rs:88-105,234-246`). O sea: **el paso 4 ya esta escrito**. Lo que
+  falta es que la lista de variables la genere el Core y que el instalador la
+  abra en el editor.
+- `prim org secret` ya escribe secretos sin pasarlos por argv ni por receipts
+  (`src/org.rs:126`, `src/files.rs:134`).
+- Los receipts ya garantizan el ciclo de vida reversible (`src/lifecycle.rs:35`).
+- `prim install core` ya esta declarado como componente, con `install_path: None`
+  (`src/main.rs:83-88`): **ahi va el instalador del Core** (M2).
+- La proteccion de la maquina con Tailscale ya existe en el host (`rig/vps/`,
+  `rig/nix/`).
+
+**Lo que hay que construir** (todo en M2, salvo lo marcado):
+
+1. El instalador del Core: el Worker, la base de Turso, el bucket de R2, el
+   servidor de Discord con sus canales, el tailnet y el endpoint del MCP.
+2. La lista de variables del `.env.local`, **generada por el Core** (no escrita a
+   mano en el repo) y explicada linea por linea.
+3. `prim config edit`: abrir el archivo en el editor que la persona prefiera.
+4. La devolucion de los datos de conexion del MCP: la URL, el transporte y el
+   token, listos para pegar en el cliente.
+
+**Sobre el CAG**: sus capacidades (los playbooks y las skills) se instalan como
+skills en el runtime, por el harness. Lo demas (los tickets, el conocimiento, el
+roster) llega por MCP. A que agentes se les da soporte se decide por demanda,
+no por anticipado.
+
+
 ## Fase 3 — Decisiones, riesgos y alternativas
 
 ### 3.1 Las decisiones que cambian el resultado
@@ -469,3 +510,14 @@ define al empezar cada una, con el codigo delante. Lo que este documento
 decide es la arquitectura, el reparto y el orden.
 
 **Fase 3 cumplida: esperando la aprobacion del dueno para empezar M0.**
+
+- L2 (2026-12-17, user): el flujo del alta de una organizacion, que es el
+  escenario donde el Core se ve funcionar: correo de la empresa, cuentas
+  (Discord, Cloudflare, Tailscale, Turso), instalacion por `curl`, el
+  `.env.local` editable, el despliegue de la infraestructura y la devolucion de
+  los datos para conectar el MCP. Queda como la seccion 2.11 y es el criterio
+  de aceptacion de M2.
+- L3 (2026-12-17, user): "el CAG se instalara como skills, ya iremos viendo
+  para que tipo de agentes daremos soporte; el resto es MCP". Queda anotado en
+  2.11: las skills del CAG las instala el harness; las capacidades llegan por
+  MCP.
