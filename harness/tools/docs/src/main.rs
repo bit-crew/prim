@@ -6,18 +6,19 @@
 //! Contrato de salida: igual que el resto de las herramientas del harness.
 //! Todo bien, código 0. Errores, código 1 con una línea `error: ` por problema.
 //!
-//! Los comandos, arriba. El resto vive en este archivo —la base, el embedding,
-//! la ingesta, los trabajos y la búsqueda— y en dos módulos: los tickets, que
-//! son el contrato entre el OAS y el CAG, y su base.
+//! Los comandos, arriba. El resto vive en este archivo —el embedding, la
+//! ingesta, los trabajos y la búsqueda—. El dominio —la base, los tickets,
+//! el roster y la traza— vive en el Core (`prim-core`), que es el dueño de
+//! la lógica: este binario es su cliente.
 
+use prim_core::domain::requests;
+use prim_core::domain::store::{
+    current_timestamp, dsn, file_hash, hash, option, print_line, timestamp, unique, Store,
+};
+use prim_core::domain::tickets;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-
-mod requests;
-mod ticket_store;
-mod tickets;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -56,38 +57,11 @@ fn run(args: &[String]) -> u8 {
     }
 }
 
-/// El destino de la base: el DSN del entorno o el archivo local.
-fn dsn() -> String {
-    std::env::var("PRIM_DOCS_DSN").unwrap_or_else(|_| {
-        let home = dirs_home().unwrap_or_else(|| PathBuf::from("."));
-        home.join(".local/share/prim/harness/docs.db")
-            .to_string_lossy()
-            .to_string()
-    })
-}
-
-/// Imprime una línea sin panicar si el pipe se cierra (`| head`).
-fn print_line(line: &str) {
-    use std::io::Write;
-    let _ = writeln!(std::io::stdout().lock(), "{line}");
-}
-
-/// El HOME del usuario.
-fn dirs_home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
-}
-
 /// Abre la base y deja el esquema listo.
+///
+/// Los esquemas los aplica el Core: el binario solo pide la base.
 fn open() -> Result<Store, String> {
-    let store = Store::open(&dsn())?;
-    store.migrate()?;
-    Ok(store)
-}
-
-/// El valor de una opción (`--clave valor`).
-fn option(args: &[String], key: &str) -> Option<String> {
-    let index = args.iter().position(|a| a == key)?;
-    args.get(index + 1).cloned()
+    prim_core::domain::store::open()
 }
 
 /// Ingiere un documento.
@@ -648,251 +622,6 @@ por defecto es ~/.local/share/prim/harness/docs.db."
 }
 
 // ---------------------------------------------------------------------------
-// La base: SQLite local o Turso, con el mismo esquema.
-// ---------------------------------------------------------------------------
-
-/// El esquema de la tabla de documentos.
-///
-/// `id` es la identidad del documento entre versiones; la clave primaria es
-/// `(id, version)`. `vigente` marca la versión que aplica.
-const SCHEMA: &[&str] = &[
-    r#"
-CREATE TABLE IF NOT EXISTS documents (
-  id            TEXT    NOT NULL,
-  version       INTEGER NOT NULL,
-  vigente       INTEGER NOT NULL,
-  scope         TEXT    NOT NULL,
-  project       TEXT    NOT NULL,
-  title         TEXT    NOT NULL,
-  sender        TEXT    NOT NULL,
-  received_at   TEXT    NOT NULL,
-  source        TEXT    NOT NULL,
-  source_ref    TEXT    NOT NULL,
-  url_original  TEXT    NOT NULL,
-  mime          TEXT    NOT NULL,
-  pages         INTEGER NOT NULL,
-  language      TEXT    NOT NULL,
-  content       TEXT    NOT NULL,
-  summary       TEXT    NOT NULL,
-  content_hash  TEXT    NOT NULL,
-  embedding     TEXT    NOT NULL,
-  embedding_model TEXT  NOT NULL,
-  superseded_by TEXT    NOT NULL,
-  ingested_at   TEXT    NOT NULL,
-  ingested_by   TEXT    NOT NULL,
-  PRIMARY KEY (id, version)
-);
-"#,
-    r#"
--- Pedidos de trabajo: una delegacion (del CAG o de una persona) que el OAS
--- toma, resuelve y cierra con su resumen.
-CREATE TABLE IF NOT EXISTS jobs (
-  id            TEXT    NOT NULL,
-  kind          TEXT    NOT NULL,
-  question      TEXT    NOT NULL,
-  status        TEXT    NOT NULL,
-  requested_by  TEXT    NOT NULL,
-  channel       TEXT    NOT NULL,
-  summary       TEXT    NOT NULL DEFAULT '',
-  document_ids  TEXT    NOT NULL DEFAULT '',
-  created_at    TEXT    NOT NULL,
-  finished_at   TEXT    NOT NULL DEFAULT '',
-  PRIMARY KEY (id)
-);
-"#,
-];
-
-/// La base de los documentos.
-enum Store {
-    /// Un archivo SQLite local.
-    Sqlite(rusqlite::Connection),
-    /// Turso, por su API HTTP.
-    Turso {
-        /// La base, sin el esquema `libsql://`.
-        base: String,
-        /// El token de autenticación.
-        token: String,
-    },
-}
-
-impl Store {
-    /// Abre la base que dice el DSN.
-    ///
-    /// `libsql://` (o `https://`) es Turso; cualquier otra cosa es un archivo
-    /// SQLite. El token de Turso sale de `PRIM_DOCS_TOKEN` o de
-    /// `TURSO_AUTH_TOKEN`.
-    fn open(dsn: &str) -> Result<Store, String> {
-        if dsn.starts_with("libsql://") || dsn.starts_with("https://") {
-            let base = dsn
-                .trim_start_matches("libsql://")
-                .trim_start_matches("https://")
-                .trim_end_matches('/')
-                .to_string();
-            let token = std::env::var("PRIM_DOCS_TOKEN")
-                .or_else(|_| std::env::var("TURSO_AUTH_TOKEN"))
-                .map_err(|_| "falta el token de Turso (PRIM_DOCS_TOKEN)".to_string())?;
-            return Ok(Store::Turso { base, token });
-        }
-        let path = dsn.trim_start_matches("file:");
-        let connection = rusqlite::Connection::open(path)
-            .map_err(|e| format!("no se pudo abrir {path}: {e}"))?;
-        Ok(Store::Sqlite(connection))
-    }
-
-    /// Crea la tabla si no esta y agrega las columnas nuevas.
-    fn migrate(&self) -> Result<(), String> {
-        for statement in SCHEMA
-            .iter()
-            .chain(ticket_store::SCHEMA_CORE.iter())
-            .chain(requests::SCHEMA_REQUESTS.iter())
-        {
-            self.execute(statement, &[])
-                .map_err(|e| format!("no se pudo crear el esquema: {e}"))?;
-        }
-        // El modelo del core: el catálogo de los tickets y el aviso de las
-        // tablas viejas, que no se usan pero tampoco se borran.
-        for aviso in ticket_store::migrar(self)? {
-            eprintln!("aviso: {aviso}");
-        }
-        // Una base vieja puede no tener la columna del modelo: se agrega.
-        if self
-            .query("SELECT embedding_model FROM documents LIMIT 1", &[])
-            .is_err()
-        {
-            self.execute(
-                "ALTER TABLE documents ADD COLUMN embedding_model TEXT NOT NULL DEFAULT ''",
-                &[],
-            )
-            .map_err(|e| format!("no se pudo agregar la columna embedding_model: {e}"))?;
-        }
-        Ok(())
-    }
-
-    /// Corre una consulta y devuelve las filas.
-    fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Vec<Value>>, String> {
-        match self {
-            Store::Sqlite(connection) => {
-                let mut statement = connection
-                    .prepare(sql)
-                    .map_err(|e| format!("consulta inválida: {e}"))?;
-                let mut rows = statement
-                    .query(rusqlite::params_from_iter(params.iter().map(to_sqlite)))
-                    .map_err(|e| format!("no se pudo consultar: {e}"))?;
-                let mut out = Vec::new();
-                while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-                    let count = row.as_ref().column_count();
-                    let mut values = Vec::with_capacity(count);
-                    for index in 0..count {
-                        values.push(from_sqlite(row.get_ref(index).map_err(|e| e.to_string())?));
-                    }
-                    out.push(values);
-                }
-                Ok(out)
-            }
-            Store::Turso { base, token } => turso_query(base, token, sql, params),
-        }
-    }
-
-    /// Corre una sentencia que no devuelve filas.
-    fn execute(&self, sql: &str, params: &[Value]) -> Result<(), String> {
-        match self {
-            Store::Sqlite(connection) => connection
-                .execute(
-                    sql,
-                    rusqlite::params_from_iter(params.iter().map(to_sqlite)),
-                )
-                .map(|_| ())
-                .map_err(|e| format!("no se pudo escribir: {e}")),
-            Store::Turso { base, token } => turso_query(base, token, sql, params).map(|_| ()),
-        }
-    }
-}
-
-/// Una consulta contra Turso, por su API de pipeline.
-fn turso_query(
-    base: &str,
-    token: &str,
-    sql: &str,
-    params: &[Value],
-) -> Result<Vec<Vec<Value>>, String> {
-    let request = serde_json::json!({
-        "baton": Value::Null,
-        "requests": [
-            {"type": "execute", "stmt": {"sql": sql, "args": params}},
-            {"type": "close"}
-        ]
-    });
-    let response = ureq::post(&format!("https://{base}/v2/pipeline"))
-        .header("Authorization", &format!("Bearer {token}"))
-        .send_json(request)
-        .map_err(|e| format!("no se pudo hablar con Turso: {e}"))?;
-    let body: Value = response
-        .into_body()
-        .read_json()
-        .map_err(|e| format!("respuesta inválida de Turso: {e}"))?;
-    // Turso puede mandar el error de la sentencia arriba de todo.
-    if let Some(error) = body.get("error") {
-        let mensaje = error
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("error desconocido");
-        return Err(format!("no se pudo escribir: {mensaje}"));
-    }
-    let mut rows = Vec::new();
-    for result in body
-        .get("results")
-        .and_then(Value::as_array)
-        .ok_or("Turso no devolvió resultados")?
-    {
-        // Una sentencia que falla tiene que salir como error: si no, una
-        // escritura rechazada por el motor parece una escritura hecha.
-        if let Some(error) = result.get("error") {
-            let mensaje = error
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("error desconocido");
-            return Err(format!("no se pudo escribir: {mensaje}"));
-        }
-        let Some(payload) = result.get("response").and_then(|r| r.get("result")) else {
-            continue;
-        };
-        let Some(items) = payload.get("rows").and_then(Value::as_array) else {
-            continue;
-        };
-        for row in items {
-            let values = row.as_array().cloned().unwrap_or_default();
-            rows.push(values);
-        }
-    }
-    Ok(rows)
-}
-
-/// Un valor JSON para SQLite.
-fn to_sqlite(value: &Value) -> rusqlite::types::Value {
-    match value {
-        Value::Null => rusqlite::types::Value::Null,
-        Value::Bool(b) => rusqlite::types::Value::Integer(i64::from(*b)),
-        Value::Number(n) => match n.as_i64() {
-            Some(i) => rusqlite::types::Value::Integer(i),
-            None => rusqlite::types::Value::Real(n.as_f64().unwrap_or_default()),
-        },
-        Value::String(s) => rusqlite::types::Value::Text(s.clone()),
-        other => rusqlite::types::Value::Text(other.to_string()),
-    }
-}
-
-/// Un valor de SQLite para JSON.
-fn from_sqlite(value: rusqlite::types::ValueRef<'_>) -> Value {
-    match value {
-        rusqlite::types::ValueRef::Null => Value::Null,
-        rusqlite::types::ValueRef::Integer(i) => Value::from(i),
-        rusqlite::types::ValueRef::Real(f) => Value::from(f),
-        rusqlite::types::ValueRef::Text(t) => Value::from(String::from_utf8_lossy(t)),
-        rusqlite::types::ValueRef::Blob(b) => Value::from(b.to_vec()),
-    }
-}
-
-// ---------------------------------------------------------------------------
 // El embedding: un modelo local o una API, y el sello de con que se hizo.
 // ---------------------------------------------------------------------------
 
@@ -1100,17 +829,6 @@ fn extract(path: &Path) -> Result<String, String> {
     })
 }
 
-/// El hash del contenido: el dedupe de las versiones.
-fn hash(content: &str) -> String {
-    hex(&Sha256::digest(content.as_bytes()))
-}
-
-/// El hash de un archivo: la clave del blob (content-addressed).
-fn file_hash(path: &Path) -> Result<String, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("no se pudo leer {path:?}: {e}"))?;
-    Ok(hex(&Sha256::digest(&bytes)))
-}
-
 /// El id del documento: estable entre versiones.
 fn document_id(source_ref: &str) -> String {
     format!("doc-{}", &hash(source_ref)[..12])
@@ -1214,20 +932,6 @@ fn mime_of(file: &str) -> String {
         _ => "application/octet-stream",
     }
     .to_string()
-}
-
-/// La fecha y hora de ahora, en ISO.
-fn current_timestamp() -> String {
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or_default();
-    format!("{seconds}")
-}
-
-/// El hash en hexadecimal.
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -1414,63 +1118,6 @@ fn finish(
     Ok(())
 }
 
-/// La hora de ahora, en ISO-8601 UTC con milisegundos.
-///
-/// Formato de longitud fija: el orden lexicografico es el orden del tiempo, y
-/// dos trabajos del mismo milisegundo no se confunden.
-fn timestamp() -> String {
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or_default();
-    iso8601(millis)
-}
-
-/// Un instante en milisegundos, en ISO-8601 UTC (`2026-12-04T10:28:25.123Z`).
-fn iso8601(millis: u64) -> String {
-    let seconds = millis / 1000;
-    let rest = (millis % 1000) as u32;
-    let days = (seconds / 86_400) as i64;
-    let within_day = seconds % 86_400;
-    let (year, month, day) = civil_from_days(days);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{rest:03}Z",
-        within_day / 3600,
-        (within_day % 3600) / 60,
-        within_day % 60
-    )
-}
-
-/// La fecha civil de un dia desde 1970-01-01.
-///
-/// El algoritmo de Howard Hinnant: primero los dias de la era, luego el dia
-/// del ano, y el mes sale del dia del ano.
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let day_of_era = z - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_part = (5 * day_of_year + 2) / 153;
-    let day = (day_of_year - (153 * month_part + 2) / 5 + 1) as u32;
-    let month = if month_part < 10 {
-        month_part + 3
-    } else {
-        month_part - 9
-    } as u32;
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    (year, month, day)
-}
-
-/// Un sufijo que no se repite: los nanos del reloj.
-fn unique() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default()
-}
-
 // ---------------------------------------------------------------------------
 // La búsqueda: filtros relacionales, similitud y palabras.
 // ---------------------------------------------------------------------------
@@ -1641,118 +1288,6 @@ fn keyword_score(terms: &[String], text: &str) -> f64 {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests_base {
-    use super::*;
-
-    #[test]
-    fn the_schema_has_the_versioning_columns() {
-        for column in [
-            "id",
-            "version",
-            "vigente",
-            "superseded_by",
-            "content_hash",
-            "content",
-            "summary",
-            "embedding",
-        ] {
-            assert!(
-                SCHEMA.iter().any(|statement| statement.contains(column)),
-                "falta la columna {column}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_local_file_opens_as_sqlite() {
-        let dir = std::env::temp_dir().join(format!("docs_db_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("docs.db");
-        let store = Store::open(path.to_str().unwrap_or("docs.db")).expect("base");
-        store.migrate().expect("esquema");
-        let rows = store
-            .query("SELECT COUNT(*) FROM documents", &[])
-            .expect("consulta");
-        assert_eq!(rows.len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_base_without_the_model_column_is_migrated() {
-        let dir = std::env::temp_dir().join(format!("docs_db_m_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("docs.db");
-        {
-            let store = Store::open(path.to_str().unwrap_or("docs.db")).expect("base");
-            store.migrate().expect("esquema");
-            // Se simula una base vieja: sin la columna del modelo.
-            store.execute("DROP TABLE documents", &[]).expect("drop");
-            store
-                .execute(
-                    "CREATE TABLE documents (id TEXT NOT NULL, version INTEGER NOT NULL, embedding TEXT NOT NULL)",
-                    &[],
-                )
-                .expect("tabla vieja");
-        }
-        let store = Store::open(path.to_str().unwrap_or("docs.db")).expect("base");
-        store.migrate().expect("migracion");
-        let rows = store
-            .query("SELECT embedding_model FROM documents LIMIT 1", &[])
-            .expect("consulta");
-        assert!(rows.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn values_survive_the_round_trip() {
-        let dir = std::env::temp_dir().join(format!("docs_db_v_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("docs.db");
-        let store = Store::open(path.to_str().unwrap_or("docs.db")).expect("base");
-        store.migrate().expect("esquema");
-        store
-            .execute(
-                "INSERT INTO documents (id, version, vigente, scope, project, title, sender, received_at, source, source_ref, url_original, mime, pages, language, content, summary, content_hash, embedding, embedding_model, superseded_by, ingested_at, ingested_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                &[
-                    Value::from("a"),
-                    Value::from(1),
-                    Value::from(1),
-                    Value::from("company"),
-                    Value::from("company"),
-                    Value::from("Título"),
-                    Value::from("ana"),
-                    Value::from("2026-11-29"),
-                    Value::from("discord"),
-                    Value::from("m1"),
-                    Value::from("blob:sha"),
-                    Value::from("application/pdf"),
-                    Value::from(3),
-                    Value::from("es"),
-                    Value::from("contenido"),
-                    Value::from("resumen"),
-                    Value::from("hash"),
-                    Value::from("[]"),
-                    Value::from(""),
-                    Value::from(""),
-                    Value::from("2026-11-29"),
-                    Value::from("agent"),
-                ],
-            )
-            .expect("inserción");
-        let rows = store
-            .query(
-                "SELECT title, pages FROM documents WHERE id = ?",
-                &[Value::from("a")],
-            )
-            .expect("consulta");
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0][0], Value::from("Título"));
-        assert_eq!(rows[0][1], Value::from(3));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-#[cfg(test)]
 mod tests_embedding {
     use super::*;
 
@@ -1789,13 +1324,6 @@ mod tests_embedding {
 #[cfg(test)]
 mod tests_ingesta {
     use super::*;
-
-    #[test]
-    fn the_hash_is_stable() {
-        assert_eq!(hash("hola"), hash("hola"));
-        assert_ne!(hash("hola"), hash("chau"));
-        assert_eq!(hash("hola").len(), 64);
-    }
 
     #[test]
     fn the_id_is_stable_between_versions() {
@@ -1992,18 +1520,6 @@ mod tests_trabajos {
         let error = take(&store, "job-nada").expect_err("no se puede tomar");
         assert!(error.contains("no está el trabajo"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn la_hora_va_en_iso_y_ordena_por_tiempo() {
-        assert_eq!(iso8601(0), "1970-01-01T00:00:00.000Z");
-        assert_eq!(iso8601(1_000), "1970-01-01T00:00:01.000Z");
-        // Un salto de dia, de mes y de año.
-        assert_eq!(iso8601(86_400_000), "1970-01-02T00:00:00.000Z");
-        assert_eq!(iso8601(1_767_225_600_000), "2026-01-01T00:00:00.000Z");
-        // El formato tiene longitud fija: el orden del texto es el del tiempo.
-        assert_eq!(iso8601(1).len(), iso8601(1_767_225_600_000).len());
-        assert!(iso8601(1) < iso8601(2));
     }
 }
 
@@ -2263,6 +1779,137 @@ mod tests_cli {
         let run = docs(db, &["job", &id, "--take"]);
         assert_eq!(run.code, 1);
         assert!(run.stderr.contains("no está pendiente"), "{}", run.stderr);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap_or(path.as_path()));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// La traza de peticiones: el comando desde el binario.
+// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod tests_cli_requests {
+    use std::process::Command;
+
+    /// Las marcas que separan la salida de la CLI del ruido del runner.
+    const OUT_START: &str = "<<<docs-requests-out";
+    const OUT_END: &str = "docs-requests-out>>>";
+    const ERR_START: &str = "<<<docs-requests-err";
+    const ERR_END: &str = "docs-requests-err>>>";
+
+    /// La entrada de la CLI dentro del binario de prueba.
+    ///
+    /// Con la variable puesta, corre los comandos y sale con su código, sin
+    /// el runner de por medio: la prueba pega contra el código de hoy.
+    #[test]
+    fn cli_entry() {
+        let Ok(raw) = std::env::var("PRIM_DOCS_CLI") else {
+            return;
+        };
+        let args: Vec<String> = if raw.is_empty() {
+            Vec::new()
+        } else {
+            raw.split('\n').map(str::to_string).collect()
+        };
+        println!("{OUT_START}");
+        eprintln!("{ERR_START}");
+        let code = crate::run(&args);
+        eprintln!("{ERR_END}");
+        println!("{OUT_END}");
+        std::process::exit(i32::from(code));
+    }
+
+    /// Corre `docs` con la base en un archivo temporal.
+    fn docs(db: &str, args: &[&str]) -> (String, String, i32) {
+        let output = Command::new(std::env::current_exe().expect("el test corre"))
+            .args(["tests_cli_requests::cli_entry", "--exact", "--nocapture"])
+            .env("PRIM_DOCS_CLI", args.join("\n"))
+            .env("PRIM_DOCS_DSN", db)
+            .output()
+            .expect("el binario corre");
+        (
+            between(&String::from_utf8_lossy(&output.stdout), OUT_START, OUT_END),
+            between(&String::from_utf8_lossy(&output.stderr), ERR_START, ERR_END),
+            output.status.code().unwrap_or(-1),
+        )
+    }
+
+    /// Lo que hay entre dos marcas.
+    fn between(text: &str, start: &str, end: &str) -> String {
+        let Some(rest) = text.split_once(start).map(|(_, rest)| rest) else {
+            return String::new();
+        };
+        rest.split_once(end)
+            .map(|(inside, _)| inside.to_string())
+            .unwrap_or_default()
+    }
+
+    /// Una base nueva para cada prueba.
+    fn db(nombre: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "docs_cli_req_{nombre}_{}",
+            prim_core::domain::store::unique()
+        ));
+        std::fs::create_dir_all(&dir).expect("directorio");
+        dir.join("docs.db")
+    }
+
+    #[test]
+    fn el_binario_registra_la_peticion_y_el_top_la_cuenta() {
+        let path = db("alta");
+        let db = path.to_str().unwrap_or("docs.db");
+
+        let (salida, error, codigo) = docs(
+            db,
+            &[
+                "requests",
+                "--add",
+                "--kind",
+                "consulta",
+                "--slug",
+                "cuánto factura el mes",
+                "--actor",
+                "persona",
+            ],
+        );
+        assert_eq!(codigo, 0, "{error}");
+        assert_eq!(salida.trim(), "1");
+
+        let (_, error, codigo) = docs(db, &["requests", "--add", "--kind", "consulta"]);
+        assert_eq!(codigo, 0, "{error}");
+
+        let (salida, error, codigo) = docs(db, &["requests", "--top", "5"]);
+        assert_eq!(codigo, 0, "{error}");
+        assert_eq!(salida.trim(), "consulta\t2");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap_or(path.as_path()));
+    }
+
+    #[test]
+    fn un_tipo_invalido_da_error_y_no_registra_nada() {
+        let path = db("invalido");
+        let db = path.to_str().unwrap_or("docs.db");
+
+        let (salida, error, codigo) = docs(db, &["requests", "--add", "--kind", "codigo"]);
+        assert_eq!(codigo, 2);
+        assert!(error.contains("error: tipo desconocido"), "{error}");
+        assert!(salida.trim().is_empty());
+
+        let (salida, error, codigo) = docs(db, &["requests", "--top"]);
+        assert_eq!(codigo, 0, "{error}");
+        assert!(salida.trim().is_empty(), "{salida}");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap_or(path.as_path()));
+    }
+
+    #[test]
+    fn el_filtro_por_tipo_cuenta_solo_lo_de_ese_tipo() {
+        let path = db("filtro");
+        let db = path.to_str().unwrap_or("docs.db");
+        docs(db, &["requests", "--add", "--kind", "consulta"]);
+        docs(db, &["requests", "--add", "--kind", "consulta"]);
+        docs(db, &["requests", "--add", "--kind", "explicacion"]);
+
+        let (salida, error, codigo) = docs(db, &["requests", "--top", "10", "--kind", "consulta"]);
+        assert_eq!(codigo, 0, "{error}");
+        assert_eq!(salida.trim(), "consulta\t2");
         let _ = std::fs::remove_dir_all(path.parent().unwrap_or(path.as_path()));
     }
 }

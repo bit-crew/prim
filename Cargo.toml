@@ -19,6 +19,7 @@ dirs = "5.0"
 
 [workspace]
 members = [
+    "core",
     "harness/installer",
     "harness/tools/check_skill",
     "harness/tools/check_style",

@@ -770,10 +770,8 @@ name = "docs"
 version = "0.1.0"
 dependencies = [
  "anydoc",
- "rusqlite",
- "serde",
+ "prim-core",
  "serde_json",
- "sha2",
  "ureq",
  "visual",
 ]
@@ -1940,6 +1938,18 @@ name = "prim"
 version = "0.1.0"
 dependencies = [
  "dirs",
+]
+
+[[package]]
+name = "prim-core"
+version = "0.1.0"
+dependencies = [
+ "anydoc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "ureq",
 ]
 
 [[package]]
