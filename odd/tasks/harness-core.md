@@ -574,3 +574,113 @@ decide es la arquitectura, el reparto y el orden.
   para que tipo de agentes daremos soporte; el resto es MCP". Queda anotado en
   2.11: las skills del CAG las instala el harness; las capacidades llegan por
   MCP.
+
+## Fase 4 — El paso a paso
+
+Las decisiones que quedan: **D1 Rust con el mismo codigo para el Worker (wasm)**,
+**D2 el codigo del Core en `core/`**, **D3 la primera version cubre tickets e
+identidad**, **D4 las dos memorias, Tether primero**, **D5 el CLI del dominio es
+`prim`, con `docs` de puente**, **D6 la autoridad en el backend**, **D7 el Core
+es un Worker protegido por Cloudflare Access, con Tailscale para la red**.
+
+### M0. La forma (decision, no codigo)
+
+- Crear el paquete del Core: `core/Cargo.toml` con un target de libreria
+  (`core`), y los modulos `domain/{tickets,policy,people,knowledge,audit}`,
+  `content/` y `api/`.
+- Declarar el crate en el workspace (`Cargo.toml`).
+- Sin logica movida todavia: el paquete nace con su esqueleto.
+- **Aceptacion**: `cargo build -p prim-core` en verde; el gate pasa; el arbol
+  nuevo no tiene archivos vacios.
+
+### M1. El Core esqueleto (el dominio movido, el comportamiento igual)
+
+- Mover `harness/tools/docs/src/{tickets,ticket_store,requests}.rs` a
+  `core/src/domain/`, sin cambios de logica.
+- Extraer la parte de dominio del tool `docs` a una libreria (`core/src/`) y
+  dejar el binario `docs` como cliente: los comandos quedan delgados.
+- `core/src/schema/ddl.sql` pasa a ser la referencia del schema, y el Core lo
+  aplica al abrir la base.
+- **Aceptacion**: los tests del dominio en verde sin cambiar una linea de
+  asercion; la salida del CLI `docs` identica (comparacion del contrato de
+  salida); `prim check --strict` pasa; el `receipt` del installer sigue
+  nombrando los mismos assets.
+
+### M2. La instancia por organizacion
+
+- `core/src/api/`: el servidor MCP (streamable HTTP) y la API HTTP, sobre la
+  misma libreria de dominio.
+- `core/deploy/`: lo que despliega la instancia (`wrangler.toml`, el script de
+  despliegue, la creacion de R2, la de Turso, la de Discord y la de Tailscale).
+- `prim install core`: el componente que hoy avisa "aun no es instalable"
+  (`src/main.rs:83-88`): lee el archivo local de secretos, crea lo que se puede
+  crear con las API, deja lo que no en la lista de pasos manuales, y **devuelve
+  los datos de conexion del MCP**.
+- `prim config`: muestra, valida y abre el archivo de secretos en el editor.
+- **Aceptacion**: una organizacion real con su instancia desplegada; el MCP
+  responde con las operaciones de ticket; el archivo local de secretos queda con
+  los tokens que el Core necesita y ninguno de mas.
+
+### M3. La superficie MCP con elicitation
+
+- Las operaciones del Core expuestas como tools del MCP (pocas: abrir,
+  validar, transicionar, comentar, buscar, resolver persona).
+- Los recursos: el estandar del ticket, su plantilla, la politica vigente, el
+  estado de un ticket.
+- Los prompts: la entrevista.
+- **Elicitation** para las aprobaciones: el Core pregunta a la persona y
+  recibe `accept`, `decline` o `cancel`.
+- **Aceptacion**: el Inspector del MCP ve las operaciones y los recursos; un
+  test de paridad demuestra que CLI, HTTP y MCP dan lo mismo; la aprobacion
+  por elicitation queda registrada con la identidad de quien approve.
+
+### M4. El contenido canonico
+
+- Mover a `core/content/`: el estandar del ticket, la plantilla, la politica de
+  aprobacion, el protocolo de memoria y los estandares de codigo y testing.
+- El Core los sirve (resources y, cuando el cliente negocia la extension,
+  skills).
+- Se borra la duplicacion: el bloque permanente del OAS y el de la skill
+  `ticket` quedan con punteros, no con las reglas.
+- Se borra el marcador `<!-- ODD_MEMORY -->`: el protocolo de memoria pasa a
+  ser contenido del Core.
+- **Aceptacion**: el bloque siempre-cargado del OAS baja; un guard verifica que
+  no queden dos fuentes para la misma regla; el gate pasa.
+
+### M5. La jerarquia y la configuracion
+
+- El manifiesto declara el contenido **por rol** (no por runtime).
+- Las skills se resuelven por nivel (prim, empresa, proyecto, desarrollador,
+  externas): el installer deja de borrar y sobreescribe por orden.
+- El archivo de configuracion de la organizacion: lo lee y lo valida el Core.
+  Puede endurecer el estandar; nunca aflojarlo. El validador dice cual garantia
+  contradice.
+- `agent.steering` pasa a ser real: lo define el Core, lo consume el adapter.
+- **Aceptacion**: los tests de precedencia y de validacion; el installer
+  resuelve por nivel y deja una sola skill por nombre; el receipt sigue exacto.
+
+### M6. El adapter de ZeroClaw (el OAS, que hoy no se instala)
+
+- El installer con un adapter por runtime: `pi` (que ya existe) y `zeroclaw`.
+- El OAS recibe su instruccion minima y sus skills, y su memoria con su ambito.
+- **Aceptacion**: el OAS instalado, con su prompt minimo, hablando con el Core
+  por MCP; el gate pasa.
+
+### M7. El cierre
+
+- La documentacion de la arquitectura tal como quedo (no el diseno idealizado).
+- La deprecacion de los caminos viejos y las notas de migracion.
+- **Aceptacion**: la documentacion coincide con el codigo; el gate pasa.
+
+### El orden y el porque
+
+M0 y M1 antes que todo: sin la libreria, el MCP seria una segunda
+implementacion. M2 antes que M3: la instancia es lo que hace real al Core.
+M4 antes que M5: primero la fuente unica, despues los niveles que la
+consumen. M6 al final: es el adapter, y solo tiene sentido cuando el Core ya
+esta en pie. M7 es el cierre de la documentacion.
+
+### El orden de los commits
+
+Un commit por fase, con los tests y la documentacion al lado del codigo, y el
+gate en verde en cada uno. Cada commit deja el sistema funcionando.
