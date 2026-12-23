@@ -248,6 +248,21 @@ Y: **si algo cambia segun el runtime, es del harness.**
 
 El Core no conduce la conversacion ni decide que preguntar: eso es del OAS.
 
+**Todo el OAS se sirve por el MCP, incluido el metodo de la entrevista.**
+El Core publica las skills del OAS (`ticket`, `research`, `ingest`, `grilling`)
+con la extension oficial *Skills over MCP*: `skills/list`, `skills/get` y el
+contenido por `resources/read` sobre URIs `skill://<nombre>/SKILL.md`, con el
+manifiesto completo de cada archivo (uri, digest sha256 y tamano).
+Un cliente MCP cualquiera (Pi, ZeroClaw, Muse, Grok) recibe asi el metodo del
+OAS, sin tener las skills instaladas.
+El OAS conserva el **criterio** (que preguntar, cuando y por que) y el Core
+conserva las **reglas** (que es un ticket valido, quien aprueba, que
+transiciones existen) y los **procedimientos** (la entrevista, la
+investigacion, la ingesta).
+El `grilling` que el Core sirve es la implementacion del metodo de Matt
+Pocock (el arbol de decisiones, la frontera, las rondas numeradas y la
+respuesta recomendada), con su atribucion, y no el archivo del marketplace.
+
 **CAG y el Core**:
 
 1. El CAG recibe un ticket `READY` (por el canal que corresponda).
@@ -625,6 +640,12 @@ es un Worker protegido por Cloudflare Access, con Tailscale para la red**.
 
 - Las operaciones del Core expuestas como tools del MCP (pocas: abrir,
   validar, transicionar, comentar, buscar, resolver persona).
+- **Las skills del OAS servidas por la extension oficial**: `skills/list`,
+  `skills/get` y el contenido por `resources/read` sobre
+  `skill://<nombre>/SKILL.md`, con el manifiesto completo (uri, digest
+  sha256, tamano). El Core sirve `ticket`, `research`, `ingest` y `grilling`.
+- `server/discover` (obligatorio en la revision 2026-07-28): las versiones que
+  soporta el servidor, sus capacidades y la extension declarada.
 - Los recursos: el estandar del ticket, su plantilla, la politica vigente, el
   estado de un ticket.
 - Los prompts: la entrevista.
@@ -684,3 +705,11 @@ esta en pie. M7 es el cierre de la documentacion.
 
 Un commit por fase, con los tests y la documentacion al lado del codigo, y el
 gate en verde en cada uno. Cada commit deja el sistema funcionando.
+
+- L4 (2026-12-17, user): "que todo eso incluido grilling va a ir en el MCP" —
+  correccion al diseno: no es solo la semantica del producto lo que va por el
+  MCP, sino **todo el OAS**, con el metodo de la entrevista incluido. El Core
+  publica las skills del OAS con la extension oficial *Skills over MCP*, asi
+  que un cliente MCP cualquiera recibe el metodo del OAS sin tener las skills
+  instaladas. El OAS conserva el criterio; el Core, las reglas y los
+  procedimientos.
