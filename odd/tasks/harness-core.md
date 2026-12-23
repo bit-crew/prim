@@ -1,13 +1,15 @@
 # harness-core — Core independiente de los agentes
 
-Head: prim separa sus **capacidades** (reglas, estándares, políticas, contratos,
-workflows, ticketing y memoria) de los **agentes** que las usan (razonamiento,
-conversación y orquestación). Hoy el harness mezcla las dos cosas: el
-contenido de prim vive en instrucciones por runtime, y la lógica de los
-tickets vive en una tool del harness que además escribe las tablas del core.
+Head: prim separa sus **capacidades de dominio** (las reglas, los contratos,
+los datos, los permisos y las garantías) de los **agentes** que las usan (la
+inteligencia y la orquestación) y de los **runtimes** que las consumen.
 
-Este documento es la **propuesta** (inspección, arquitectura objetivo y plan
-de migración). No implementa nada hasta que el dueño lo apruebe.
+Hoy eso no existe: `core/` es solo documentación y un DDL, la lógica de
+dominio vive en una tool del harness, y el OAS **nunca se instala**.
+
+Este documento es la **propuesta** (Fases 1 y 2 del proceso del dueno) con las
+decisiones pendientes (Fase 3). No implementa nada hasta que el dueño lo
+apruebe.
 
 Base: el pedido de reorientación del dueño (2026-12-17), `task.md` (la fuente
 de verdad del modelo de tickets), `core/docs/` (los axiomas de prim) y el estado
@@ -34,6 +36,23 @@ actual del harness.
 - S17 (user, 2026-12-17, verbatim): "Preservar las funcionalidades y garantías actuales." y "Evitar duplicación de reglas y conocimiento. No introducir capas, abstracciones o servicios innecesarios."
 - S18 (task.md, verbatim): "El ticket es el **único disparador** de trabajo y el **único contrato** entre OAS, CAG y personas." y "**El contrato es inmutable durante la ejecución.**"
 
+- S19 (user, 2026-12-17, verbatim): "**Prim Core:** Debe ser independiente de los agentes y de los protocolos de comunicación. Contiene la lógica de dominio, las reglas, las operaciones y los contratos de Prim." y "La lógica de negocio no debe depender de MCP, HTTP, CLI, ZeroClaw o Pi." y "**El Core debe poder utilizarse sin un LLM.**"
+- S20 (user, 2026-12-17, verbatim): "**Distribución:** Cada organización despliega su propia instancia de Prim Core en sus cuentas e infraestructura. No construir un Core SaaS compartido que centralice los datos de todas las organizaciones." y "Mantener la arquitectura existente de Prim: Cloudflare Workers para operaciones bajo demanda, Turso para estado transaccional y R2 para almacenamiento. No introducir servicios permanentes adicionales sin justificar su necesidad."
+- S21 (user, 2026-12-17, verbatim): "**MCP:** interfaz para agentes compatibles. **CLI:** interfaz para personas, scripts y agentes con acceso a terminal. **HTTP/API:** interfaz de servicio cuando sea necesaria para las integraciones existentes. Todas deben invocar los mismos servicios de dominio." y "Aplicar autorización en el backend. No confiar en las instrucciones del modelo para proteger operaciones." y "Diseñar las capacidades para descubrimiento y carga progresiva. Evitar exponer decenas de herramientas cuando unas pocas operaciones bien diseñadas sean suficientes."
+- S22 (user, 2026-12-17, verbatim): "El harness deja de ser el lugar donde se concentra toda la logica de Prim. Su responsabilidad es preparar e integrar los agentes con las capacidades del Core." y "Los agentes deben poder reemplazarse sin tener que reconstruir las capacidades de Prim. El harness debe evitar duplicar políticas y contratos que ya pertenecen al Core."
+- S23 (user, 2026-12-17, verbatim): "**D. CLI principal de Prim.** Conservar el binario principal de Prim y su responsabilidad de administración." y "El CLI debe invocar los servicios del Core cuando corresponda. No debe convertirse en una segunda implementación del dominio."
+- S24 (user, 2026-12-17, verbatim): "OAS consume las capacidades del Core mediante MCP. Prim Core proporciona las reglas, contratos, procedimientos, validaciones y operaciones. OAS conserva el razonamiento, la interpretación y la interacción con las personas." y "El Core no debe intentar conducir por sí mismo toda la conversación. No trasladar la inteligencia generalista de OAS al MCP."
+- S25 (user, 2026-12-17, verbatim): "**Separación de autoridad** - OAS es el único agente autorizado para crear y modificar contratos de tickets. - CAG recibe tickets aprobados y listos para ejecución. - CAG no modifica requisitos, alcance ni criterios de aceptación. - Las personas conservan las aprobaciones que les corresponden."
+- S26 (user, 2026-12-17, verbatim): "El archivo `task.md` contiene el contrato funcional completo. No volver a implementarlo desde una interpretación resumida de este prompt."
+- S27 (user, 2026-12-17, verbatim): "| Reglas canónicas | Core | | Contratos de dominio | Core | | Procedimientos de dominio | Core | | Instrucciones específicas del agente | Harness | | Entry y Playbooks de CAG | Harness | | Skills oficiales | Harness | | Skills organizacionales | Repositorio/configuración de la organización | | Skills del proyecto | Proyecto | | Skills personales | Entorno del usuario | | Contexto histórico y preferencias | Memoria correspondiente |"
+- S28 (user, 2026-12-17, verbatim): "Las instrucciones permanentes deben ser pequeñas. El conocimiento extenso y los procedimientos deben cargarse bajo demanda. Respetar el estándar Agent Skills existente y su compatibilidad con Pi y ZeroClaw. No duplicar documentación canónica en múltiples ubicaciones."
+- S29 (user, 2026-12-17, verbatim): "Revisar las implementaciones y decisiones existentes de Engram y Tether antes de cambiar cualquier cosa. No unificar memorias que tienen objetivos y permisos diferentes. La memoria debe poder utilizarse desde diferentes agentes sin convertirla en una dependencia del runtime."
+- S30 (user, 2026-12-17, verbatim): "Aprovechar los mecanismos de configuración existentes, incluido `agent.steering`, antes de crear nuevos sistemas de configuración. Cada organización debe conservar la propiedad de sus datos, memoria y servicios."
+- S31 (user, 2026-12-17, verbatim): "No introducir frameworks, bases de datos, servicios o dependencias nuevos sin demostrar que resuelven una necesidad real."
+- S32 (user, 2026-12-17, verbatim): "No eliminar ni sustituir componentes solamente porque cambie su ubicación arquitectónica. Preservar: el instalador, el manifiesto, los binarios y herramientas, las validaciones, los hooks, las skills existentes, los adapters, los mecanismos de memoria, la configuración actual, las capacidades que ya funcionan." y "Evitar cambios incompatibles innecesarios."
+- S33 (user, 2026-12-17, verbatim): "No empieces implementando." y "**Detente y espera aprobación del plan antes de modificar archivos o implementar.**"
+- S34 (user, 2026-12-17, verbatim): "**Prim debe ser independiente del agente, pero no independiente de sus propias reglas.** El agente aporta inteligencia y orquestación. Prim aporta capacidades, contratos, datos, permisos y garantías."
+
 ## Tasks
 
 | ID | Spec | Route | Commit |
@@ -48,359 +67,405 @@ actual del harness.
 
 - L1 (2026-12-17, user): el pedido de reorientacion. "Quiero reorientar la arquitectura del harness para desacoplar Prim de los agentes y permitir que sus capacidades sean utilizadas por distintos runtimes." Con la instrucción de no implementar hasta presentar la propuesta.
 
-## 1. La arquitectura actual y los acoplamientos
+## Fase 1 — Auditoria
 
-### 1.1 El mapa
+### 1.1 El inventario
 
-| Pieza | Donde | Que hace |
+| Componente | Ubicacion | Responsabilidad real | Estado | Lo consume | Fuente de verdad | Destino |
+|---|---|---|---|---|---|---|
+| El modelo de datos | `core/src/schema/ddl.sql` | `entities`, `catalog`, `accounts`, `events` | Implementado; las invariantes fuertes son de aplicacion (`ddl.sql:74-78`) | El tool `docs` | El DDL | **Core** (se queda) |
+| La logica de los tickets | `harness/tools/docs/src/{tickets,ticket_store}.rs` | Maquina de estados, permisos, politica, plegado del log, take atomico | Implementado y verificado | El CLI `docs`, el OAS | `task.md` + `core/docs/TICKETS.md` | **Core** |
+| El RAG (documentos, busqueda) | `harness/tools/docs/src/main.rs`, `tools/embed` | La ingesta, la version y la consulta | Implementado (SQLite local o Turso) | Los agentes | El tool `docs` | **Core** (servicio de conocimiento) |
+| La traza de peticiones | `harness/tools/docs/src/requests.rs` | Que se pide y con que frecuencia | Implementado | El router | El store | **Core** |
+| El roster (personas, proyectos, equipos) | `harness/tools/docs/src/ticket_store.rs` | La identidad de la organizacion | Implementado | Los agentes | El store | **Core** |
+| Las politicas y garantias | `tickets.rs` + `core/docs/` | Las reglas que el Core aplica | Documentadas, implementadas a medias | Todos | `task.md` | **Core** |
+| El contenido canonico | `harness/skills/*`, `harness/common/instructions/*` | Los estandares, el contrato de los tickets, la politica de aprobacion, el protocolo de memoria | Implementado como archivos; **duplicado en tres lugares** | Los agentes | Disperso | **Core** (servido) + copia en el harness |
+| El estandar operativo del OAS | `agents/oas/instructions/oas.md` | Como opera el OAS | Implementado | El OAS | Duplicado con la skill `ticket` | **OAS** (criterio) + **Core** (las reglas) |
+| El Entry del CAG | `agents/cag/instructions/entry.md` | El punto de entrada permanente del CAG | Implementado | El CAG | — | **CAG** (se queda) |
+| Los seis playbooks | `skills/{bug-fix,feature,refactor,infra,migracion,investigacion}` | Los procedimientos por tipo de trabajo | Implementados | El CAG | — | **CAG** (se queda) |
+| Las skills de capacidad | El resto de `harness/skills/` | Las capacidades del CAG | Implementadas | El CAG | — | **CAG**, con jerarquia |
+| El manifiesto | `harness/manifest.toml` | El registro de contenido por rol y runtime | Implementado | El installer | — | **Harness** |
+| El installer | `harness/installer/` | Escribe el prompt, copia las skills, baja los binarios, instala la memoria | Implementado, **solo Pi** (`agent.rs:14-17`) | La persona | — | **Harness**, un adapter por runtime |
+| Las clases | `manifest.toml` `[[classes]]` | El catalogo de modelos del harness | Implementado | `delegate.sh` | El manifiesto | **Harness** |
+| Los scripts | `harness/scripts/` | Delegar, el bucle del gate, los dos jueces ciegos | Implementados, **atados a Pi** (`delegate.sh:320`) | El CAG | — | **CAG**, con el comando del adapter |
+| Las tools auxiliares | `tools/{check_style,check_skill,visual}` | El verificador de estilo, el de skills, lo visual | Implementadas | Los hooks, el agente | — | **Harness** |
+| El CLI principal | `src/` | La administracion de la maquina: org, bootstrap, install, update, check, doctor | Implementado, **sin logica de dominio** | La persona | — | **CLI** (se queda, e invoca el Core) |
+| El componente `core` | `src/main.rs:83-88` | Declarado como componente | **No implementado** (`install_path: None`; `src/main.rs:272` avisa "aun no es instalable") | — | — | **Core** (hay que hacerlo) |
+| La configuracion de instancia | `core/src/config.yaml` | La configuracion de una organizacion | Plantilla; **nadie la lee** | — | — | **Core**, con lector y validador |
+| `agent.steering` | `core/src/config.yaml:41` | El repositorio con las instrucciones fijas del agente | **Nadie lo escribe ni lo lee** (`agent.rs:28` lo tiene hardcodeado) | — | — | **Harness** (lo consume) + **Core** (lo define) |
+| La memoria (Engram) | `harness/installer/src/agent.rs:45-485` | El daemon local de memoria | Implementado, **atado a Pi** | Pi | — | **Harness** (el cliente) + **Core** (el protocolo) |
+| La memoria (Tether) | Solo `core/docs/stack-selection.md:113-138` | La memoria de contexto por repositorio, sincronizada a Turso | **No implementado**: nada en el repo | — | — | Decision (D4) |
+| La infra de Cloud | — | Workers, Turso, R2 | **No desplegada**: sin Terraform, sin Wrangler, sin llamadas a la API | — | — | **Core** (una instancia por organizacion) |
+| El host | `rig/`, `files/` | El entorno de trabajo y la infra de la maquina | Implementado | La persona | — | **Se queda**: no es del Core ni del harness |
+
+### 1.2 Los hallazgos que mandan
+
+1. **El Core no tiene codigo.** `core/` es documentacion, una plantilla de
+   configuracion y un DDL. La logica que le corresponde vive en
+   `harness/tools/docs`, y `prim install core` responde "aun no es instalable"
+   (`src/main.rs:272`).
+2. **El OAS nunca se instala.** El rol esta declarado en el manifiesto y el
+   instalador lo salta: "el adapter de zeroclaw todavia no existe"
+   (`agent.rs:436`). El agente que gestiona los tickets no llega a ningun lado.
+3. **No hay superficie MCP**, pero `core/docs/TICKETS.md:19` afirma que los
+   tickets se acceden solo por MCP y que "no hay otra puerta".
+4. **No hay nada desplegado.** Workers, Turso y R2 existen en la
+   documentacion y en la plantilla. `config.yaml` no lo lee ningun ejecutable.
+5. **`agent.steering` no lo escribe ni lo lee nadie.** El instalador tiene el
+   repositorio hardcodeado (`agent.rs:28`).
+6. **Dos memorias documentadas y una implementada.** Tether solo existe en
+   `core/docs/stack-selection.md`; Engram existe, pero como servicio de Pi.
+7. **Las reglas de prim estan en tres lugares**: la skill `ticket`,
+   `core/docs/TICKETS.md` y el bloque permanente del OAS. El guard de
+   desincronizacion vigila los dos primeros, no el tercero.
+8. **El CLI `prim` es el orquestador de la maquina, no el dominio.** Una
+   "organizacion" en el codigo es una carpeta en `~/work` con un par de llaves
+   SSH (`src/org.rs:3-12`), no la estructura corporativa que describe
+   `core/docs/GOVERNANCE.md`.
+9. **No hay jerarquia de skills posible**: el installer borra la carpeta de la
+   skill antes de copiarla (`installer/src/main.rs:271-276`).
+10. **El DDL no garantiza lo que parece.** La partida doble, el append-only y la
+    integridad de `void_of` son de la aplicacion (`ddl.sql:74-78`).
+
+### 1.3 Contradicciones que necesitan una decision humana
+
+| # | Contradiccion | Como se resuelve |
 |---|---|---|
-| El registro de contenido | `harness/manifest.toml` | 7 instrucciones (por `scope` y `always`), 2 agentes (`pi`→cag, `zeroclaw`→oas), 3 clases, 30 skills, 4 tools |
-| Las instrucciones permanentes | `harness/common/instructions/` (principles, router, style, communication, commits) + `harness/agents/cag/instructions/entry.md` + `harness/agents/oas/instructions/oas.md` | El prompt que se arma en cada agente |
-| Las skills | `harness/skills/<id>/SKILL.md` | El metodo y las capacidades, en el estandar de Agent Skills |
-| Las tools | `harness/tools/{docs,embed,visual,check_style,check_skill}/` | 5 binarios; el `docs` tiene 17 comandos (documentos, RAG, tickets, roster, traza) |
-| El instalador | `harness/installer/src/` | Escribe las instrucciones, copia las skills, baja los binarios, instala Engram |
-| Los scripts | `harness/scripts/{delegate,fix-forward,judgment,freeze-diff}.sh` | Delegar a un hijo, el bucle del gate, los dos jueces ciegos |
-| El modelo de prim | `core/src/schema/ddl.sql` + `core/docs/` (10 documentos) | Los axiomas, el data fabric, la gobernanza, el modelo de tickets |
+| C1 | `TICKETS.md` dice "solo por MCP"; el codigo es un CLI que confía en los flags | La migracion define la interfaz real y el documento se corrige |
+| C2 | `FABRIC.md` define el Core como el centro de datos; el codigo lo corre una tool del harness | La logica pasa al Core y el documento se actualiza |
+| C3 | `stack-selection.md` elige ZeroClaw y Tether; el instalador instala Pi y Engram | D4 (la memoria) y D6 (el adapter del OAS) |
+| C4 | `README.md` dice que `config.yaml` es el punto de entrada; nadie lo lee | El Core lo lee y lo valida, o se declara que la configuracion vive en otro lado |
+| C5 | `prim install core` dice que no es instalable, pero el Core es el corazon del diseno | El Core pasa a ser un componente instalable (una etapa propia) |
+| C6 | `GOVERNANCE.md` describe una organizacion como estructura corporativa; el codigo la maneja como carpeta local | Se define que es "organizacion" en el Core y se realinea el CLI |
 
-### 1.2 Los acoplamientos, con la evidencia
+## Fase 2 — Diseno
 
-**P1. La distribucion de contenido esta atada a Pi, no al rol.**
-`manifest.toml:66-74` mapea runtime a contenido, pero el instalador solo
-conoce a Pi: `SUPPORTED_AGENTS = &[PI_AGENT]` (`agent.rs:14-17`) y
-`instruction_body()` consulta solo `manifest.agent(PI_AGENT)` (`agent.rs:475`).
-Las instrucciones se escriben siempre en `~/.pi/agent/AGENTS.md`
-(`agent.rs:402,497`), dentro de una region con marcadores (`agent.rs:520`).
-Consecuencia: el rol `oas` esta declarado y **nunca se instala**
-(`agent.rs:436` avisa "el adapter de {id} todavia no existe").
-
-**P2. El adapter de ZeroClaw no existe.** `engram setup zeroclaw` solo esta
-anotado como intencion (`harness/runtimes.md:23`).
-
-**P3. Las tools son binarios y el agente los llama con bash.** `docs` expone 17
-comandos CLI (`docs/src/main.rs:25-45`) con `PRIM_DOCS_DSN` o un SQLite local
-(`main.rs:60-67`). **No hay ningun servidor MCP en el repo**: no hay
-dependencias ni implementaciones de `modelcontextprotocol` ni `jsonrpc`.
-
-**P4. El catalogo de clases es de Pi.** `[[classes]]` declara modelo, nivel y
-verbos canonicos (`manifest.toml:81-97`), y `delegate.sh` los traduce a las
-herramientas de Pi (`delegate.sh:120-149`) y lanza `pi --model ... -p @prompt.md`
-(`delegate.sh:320`). `judgment.sh` y `fix-forward.sh` heredan ese acoplamiento
-(`judgment.sh:40-41`, `fix-forward.sh:197`).
-
-**P5. La memoria es de Pi.** El instalador baja Engram, corre `engram setup pi`
-(`agent.rs:301-314`), levanta el servicio systemd (`agent.rs:348`) y escribe la
-extension guard de Pi (`agent.rs:144,381-382`). El protocolo de memoria entra
-en el prompt por un marcador en el contenido (`router.md:50`,
-`agent.rs:488,574-577`). El OAS no tiene memoria.
-
-**P6. La logica de los tickets vive en el harness, pero el modelo es del core.**
-`harness/tools/docs/src/tickets.rs` implementa la maquina de estados y las
-politicas sobre las tablas del core (`entities`, `catalog`, `events`), y el CLI
-**confia en los flags** que le pasan (`--actor`, `--as`): la identidad la
-afirma el que llama.
-
-**P7. Las reglas de prim estan duplicadas.** El contrato de los tickets vive
-en tres sitios: la skill `ticket` (`harness/skills/ticket/SKILL.md`),
-`core/docs/TICKETS.md` y el bloque permanente del OAS
-(`harness/agents/oas/instructions/oas.md`). El test de desincronizacion vigila
-los dos primeros (`tickets.rs`, `include_str!`), no el tercero.
-
-**P8. No hay configuracion por empresa ni precedencia de skills.**
-`core/src/config.yaml` es una plantilla, no esta integrada al harness ni al
-instalador. El unico override por proyecto que existe es el tema visual
-(`tools/visual/src/lib.rs:72-88`). Y el instalador **borra** la carpeta de
-una skill antes de copiarla (`installer/src/main.rs:271-276`), asi que no hay
-forma de que convivan dos skills del mismo nombre: no hay jerarquia.
-
-## 2. La arquitectura objetivo
-
-Tres capas, con una sola regla que las separa: **la capacidad es del Core, el
-juicio es del agente, y el runtime es un adaptador**.
+### 2.1 La arquitectura objetivo
 
 ```
-                     ┌──────────────────────────────────────────┐
-                     │  PRIM CORE                                │
-  reglas, standards, │  - la logica (una sola copia)            │
-  politicas,         │  - los contratos (tickets, memoria)       │
-  contratos,         │  - las politicas y las garantias          │
-  workflows,         │  - el contenido: estandares, plantillas   │
-  ticketing, memoria │                                          │
-                     └───────────────┬──────────────────────────┘
-                                     │
-                 ┌───────────────────┴───────────────────┐
-                 │                                       │
-        ┌────────▼─────────┐                   ┌─────────▼─────────┐
-        │  CLI (docs)      │                   │  MCP (prim-mcp)   │
-        │  la misma logica │                   │  la misma logica  │
-        └────────┬─────────┘                   └─────────┬─────────┘
-                 │                                       │
-                 │            ┌──────────────────────────┘
-                 │            │
-        ┌────────▼────────────▼─────────┐        ┌──────────────────┐
-        │  AGENTES                       │        │  RUNTIMES        │
-        │  - OAS: el estandar de prim,   │        │  - el manifest   │
-        │    la entrevista, el criterio  │        │  - las clases    │
-        │  - CAG: Entry -> Playbooks ->  │        │  - un installer  │
-        │    Skills, la jerarquia       │        │    por runtime   │
-        └───────────────────────────────┘        └──────────────────┘
+┌───────────────────────────────────────────────────────────────┐
+│ PRIM CORE  (una instancia por organizacion)                   │
+│  la logica de dominio, las reglas, los contratos, los datos,   │
+│  los permisos, la auditoria, el acceso a Turso y R2           │
+│  - el codigo del dominio (nuevo)                              │
+│  - el DDL y sus invariantes                                    │
+│  - el contenido canonico (los estandares, las plantillas)     │
+└───────────┬──────────────────────────┬────────────────────────┘
+            │                          │
+   ┌────────▼────────┐        ┌────────▼───────────────────────┐
+   │ CLI (`prim`)     │        │ MCP + HTTP (la instancia)      │
+   │ la administracion│        │ tools, resources, prompts      │
+   └────────┬────────┘        └────────┬───────────────────────┘
+            │                          │
+            └──────────┬───────────────┘
+                       │
+        ┌──────────────▼───────────────┐
+        │ HARNESS (por runtime)         │
+        │ el manifest, las instrucciones│
+        │ minimas, las skills, los      │
+        │ adapters, el installer        │
+        └──────────────┬───────────────┘
+                       │
+        ┌──────────────▼───────────────┐
+        │ AGENTES                       │
+        │ OAS: criterio y conversacion  │
+        │ CAG: Entry -> Playbooks ->    │
+        │       Skills                  │
+        └──────────────────────────────┘
 ```
 
-- **El Core** tiene la logica, las reglas y las garantias. Es lo unico que
-  se despliega una vez y lo que todos los agentes consultan.
-- **CLI y MCP** son dos interfaces del mismo Core. Ninguna reimplementa nada.
-- **Los agentes** mantienen el razonamiento, la conversacion y la
-  orquestacion. Reciben el metodo del Core y agregan el criterio.
-- **Los runtimes** son adaptadores: saben donde vive el Core y como se le
-  habla. Nada mas.
+Las reglas que lo sostienen:
 
-Las reglas que sostienen el diseno:
-
-1. **Una sola logica.** El CLI y el MCP son dos puertas a la misma libreria.
-2. **El Core aplica, el agente pide.** Los permisos, las validaciones y las
-   transiciones se resuelven en el Core. Un agente que se porta mal no puede
-   abrir un ticket que no le corresponde.
+1. **Una sola logica.** El dominio vive en el Core. El CLI, el MCP y el HTTP
+   lo invocan; ninguno lo reimplementa.
+2. **El Core aplica, el agente pide.** Permisos, validaciones y transiciones se
+   resuelven en el backend. Un agente que se porta mal no puede abrir un
+   ticket que no le corresponde.
 3. **El Core no depende del agente.** Ni del runtime, ni del protocolo, ni de
-   la memoria.
-4. **La memoria no es la fuente de verdad.** Es contexto y learning; las
-   politicas y los contratos se leen del Core, siempre vigentes.
+   la memoria. Y se puede usar sin un LLM.
+4. **Una instancia por organizacion.** Cada una en sus cuentas (Workers, Turso,
+   R2). No hay un Core compartido que centralice datos de varias
+   organizaciones.
+5. **La memoria no es la fuente de verdad.** Es contexto y learning. Las
+   reglas se leen del Core, siempre vigentes.
 
-## 3. Que queda en OAS, que queda en CAG, que pasa al Core
+### 2.2 La estructura de carpetas
 
-| Pieza | Hoy | Destino | Por que |
-|---|---|---|---|
-| La maquina de estados de los tickets | `tickets.rs` (el harness) | **Core** | Es el contrato de prim; `task.md` es su fuente y el Core lo aplica |
-| Las politicas (aprobacion, riesgo, permisos) | `tickets.rs` | **Core** | Son garantias: las aplica el Core, no el agente |
-| El DDL y el plegado del log | `core/src/schema/ddl.sql` + `ticket_store.rs` | **Core** | Ya son del core; lo que falta es la logica al lado del modelo |
-| El roster (personas, proyectos, equipos) | `ticket_store.rs` | **Core** | Es la identidad de la empresa, no del agente |
-| Los documentos, el RAG y la traza | `docs` | **Core** | Son capacidades de prim, no del harness |
-| Los estandares de codigo, testing, revision | `skills/estandar-codigo`, `testing`, `review` | **Core** (como contenido) | Son "las reglas y estandares de prim" del enunciado; se sirven por MCP y se copian al runtime |
-| El contrato de los tickets (la skill) | `skills/ticket/SKILL.md` | **Core** (como contenido) | Es la semantica del producto; la copia en el runtime es el respaldo |
-| La escalera del intake, la politica de aprobacion | `oas.md` | **Core** | Hoy estan duplicadas en tres sitios (P7) |
-| El protocolo de memoria | el marcador `ODD_MEMORY` | **Core** (como contenido) | Es una politica de prim, no del runtime |
-| El metodo de OAS (la entrevista, cuando preguntar) | `oas.md` + `grilling` | **OAS** | El dueno lo dijo: "OAS conduce la entrevista y decide que preguntar" |
-| El criterio de OAS | `oas.md` | **OAS** | El juicio es del agente |
-| El Entry | `agents/cag/instructions/entry.md` | **CAG** | Es la arquitectura que el dueno quiere conservar |
-| Los seis playbooks | `skills/{bug-fix,feature,refactor,infra,migracion,investigacion}` | **CAG** | Igual: se conservan |
-| Las skills de capacidad (testing, review, judgment, fix-forward, ...) | `harness/skills/` | **CAG** (con jerarquia) | El CAG combina las de prim, las de la empresa, las del proyecto y las del desarrollador |
-| El manifesto, las clases, el installer | `manifest.toml`, `installer/` | **Runtime** | Son el adaptador: por eso pueden ser Pi, ZeroClaw, Muse o Grok |
-| Los scripts de delegacion | `scripts/*.sh` | **CAG** + **Runtime** | `freeze-diff.sh` es neutral; `delegate.sh` conoce el comando del runtime |
+```
+prim/
+├── core/                       # PRIM CORE
+│   ├── docs/                   # la especificacion (CONCEPT, FABRIC, GOVERNANCE,
+│   │                           #   TICKETS, stack-selection, BOOTSTRAP)
+│   ├── schema/ddl.sql          # el DDL canonico
+│   ├── domain/                 # NUEVO: la logica de dominio
+│   │   ├── tickets/             #   la maquina de estados, las transiciones, los roles
+│   │   ├── policy/             #   la politica de aprobacion, el riesgo, los permisos
+│   │   ├── people/             #   el roster, la identidad, la pertenencia
+│   │   ├── knowledge/           #   los documentos, la busqueda, la ingesta
+│   │   ├── memory/             #   el acceso a la memoria (el protocolo, no el daemon)
+│   │   └── audit/              #   la trazabilidad
+│   ├── content/                # NUEVO: el contenido canonico (los estandares,
+│   │                           #   las plantillas, la politica, el protocolo de memoria)
+│   ├── api/                    # NUEVO: la superficie MCP y HTTP (las interfaces)
+│   └── deploy/                 # NUEVO: lo que despliega la instancia (wrangler, etc.)
+├── src/                        # el CLI principal (`prim`): la administracion
+├── harness/                    # el harness
+│   ├── manifest.toml           #   el registro de contenido, por rol y por runtime
+│   ├── instructions/           #   las instrucciones minimas, por rol
+│   ├── skills/                 #   las skills oficiales y las de cada agente
+│   ├── adapters/               #   NUEVO: un adapter por runtime (pi, zeroclaw, ...)
+│   ├── tools/                  #   las tools auxiliares (check_style, check_skill, visual)
+│   └── scripts/                #   delegar, el bucle del gate, los jueces
+├── rig/, files/                # el host: sin cambios
+└── core/, src/, harness/       # (el resto, sin cambios)
+```
 
-## 4. La configuracion empresarial del OAS y la jerarquia de skills del CAG
+### 2.3 Los limites entre Core, Harness y CLI
 
-### 4.1 OAS: el estandar de prim, con adaptacion controlada
-
-- **El estandar es del Core**: el Intake (que se responde en el chat y que se
-  abre un ticket), la definicion y la plantilla de un buen ticket, los criterios
-  de calidad y de validacion, los estados, las transiciones y los permisos, y
-  el metodo de la entrevista (como se conduce, que se pregunta).
-  El Core lo sirve (por MCP y por CLI) y lo aplica.
-- **La empresa lo adapta con un archivo explicito** (`prim.yaml` en la empresa
-  o en el proyecto), con tres niveles: el estandar del Core, la adaptacion de
-  la empresa (los roles, los PO, los equipos, whom se escala, como se nombra a
-  las preguntas) y el contexto del proyecto.
-- **Lo que no se puede relajar**: las garantias del Core. Son las politicas de
-  aprobacion (el codigo, la infra y el host los aprueba una persona), la
-  inmutabilidad del contrato con su huella, el modelo de permisos, la
-  obligacion de registrar la traza y las reglas de riesgo.
-  **La adaptacion puede endurecer, nunca aflojar**: el validador del Core
-  rechaza un archivo que contradiga una garantia, y lo dice con el nombre de
-  la garantia. No es una convencion: es codigo del Core.
-- El OAS decide **que preguntar y cuando**; el Core dice **como se valida** lo
-  que el OAS escribio. Ningun de los dos duplica al otro.
-
-### 4.2 CAG: la jerarquia de skills
-
-Cinco niveles, en orden de prioridad:
-
-| Nivel | De quien | Prioridad |
-|---|---|---|
-| 1. Prim | El Core (los estandares y las politicas) | No se puede sobrescribir |
-| 2. La empresa | Las reglas y convenciones de la empresa | Obligatorias: solo se endurecen |
-| 3. El proyecto | Las convenciones del repositorio | Especifican el nivel 2, con excepcion explicita |
-| 4. El desarrollador | Sus preferencias | Nunca pisan el nivel 2 |
-| 5. Las skills propias y externas | Marketplace y del agente | Se agregan al final |
-
-**El mecanismo**, sin capas nuevas:
-
-- Las skills viven en un arbol por nivel (`prim/`, `empresa/`, `proyecto/`,
-  `dev/`, `externas/`), y el instalador **resuelve por nivel**: copia el nivel
-  mas bajo al destino y cada nivel mas alto sobreescribe al anterior. Hoy el
-  instalador borra y copia (`installer/src/main.rs:271-276`), asi que el
-  sobreescribir por nivel es el mismo mecanismo con orden.
-- Dos skills del mismo nombre en niveles distintos dejan **una sola** en el
-  destino: la que gana por prioridad. Se acaban los nombres duplicados.
-- **Las politicas del Core no son skills**: son el contenido del Core y sus
-  controles en runtime. Por eso ninguna skill, de ningun nivel, puede
-  debilitarlas. El nivel 1 no es "una skill mas": es el Core.
-- La excepcion del nivel 3 (un proyecto que necesita apartarse de la regla de
-  la empresa) es **explicita**: el archivo del proyecto la declara y el
-  validador del Core la acepta solo si la regla de la empresa la permite.
-
-## 5. CLI, MCP y Engram
-
-### 5.1 CLI
-
-El binario `docs` de hoy, sin cambios de comportamiento: es la interfaz
-directa para una terminal. Le agregan los comandos de consulta del Core
-(`docs standard <id>`, `docs policy show`), para que una persona o un script
-puedan leer lo vigente sin pasar por un agente.
-
-### 5.2 MCP
-
-Un binario nuevo (`prim-mcp`) sobre la **misma libreria** que el CLI. Por
-capa del protocolo:
-
-| Capa | Que expone prim |
+| Puede vivir en... | Que va ahi |
 |---|---|
-| Tools | Las operaciones: los tickets (las de `core/docs/TICKETS.md` seccion 11), los documentos, la busqueda, el RAG, la traza, el roster |
-| Resources | Los estandares, la plantilla del contrato, la politica vigente, el estado de un ticket |
-| Prompts | Las plantillas: la entrevista, la definicion de un ticket |
-| Skills (extension) | Los comportamientos: los playbooks, el ODD, el metodo de la entrevista. Se descubren y se cargan bajo demanda, en la version que corre el servicio |
-| Elicitation (nucleo) | Las aprobaciones: el servidor pregunta a la persona y recibe una respuesta tipeada |
-| Tasks (extension) | Las operaciones largas, en segundo plano, con un handle durable |
+| **El Core** | La logica de dominio, las politicas, los contratos, las validaciones, el ticketing, la memoria (el protocolo), la auditoria, el acceso a Turso y R2, el contenido canonico |
+| **El harness** | El manifiesto, las instrucciones minimas de cada agente, las skills (oficiales y de cada agente), los adapters, las tools auxiliares, el installer, la configuracion del cliente de memoria |
+| **El CLI** | La administracion de la maquina (organizaciones, secretos, instalacion, diagnostico) y las operaciones que invoca el Core |
+| **El agente** | El razonamiento, la conversacion, la orquestacion y el criterio |
 
-Dos reglas que acotan el alcance:
+Regla de prueba: **si una regla se puede cumplir sin el agente, es del Core.**
+Y: **si algo cambia segun el runtime, es del harness.**
 
-- **La logica es una sola.** Las dos interfaces llaman a la misma libreria; no
-  hay una implementacion por protocolo.
-- **Nada opcional es obligatorio.** El nucleo del protocolo (tools, resources,
-  prompts) es la base. Las extensions se negocian: el cliente declara su
-  capacidad en cada request (`clientCapabilities`) y el servidor anuncia las
-  suyas en `server/discover`. Un cliente que no habla la extension no la ve y
-  sigue funcionando.
+### 2.4 Los flujos
 
-Con elicitation, ademas, se resuelve el problema que el verificador marco: la
-identidad de quien aprueba deja de ser un flag que afirma el que llama, y pasa
-a ser la sesion.
+**OAS y el Core** (el ejemplo del grilling):
 
-### 5.3 Engram
+1. OAS ve que hay que definir un ticket.
+2. Consulta al Core la definicion de un buen ticket, su plantilla y el metodo de
+   la entrevista (`resources` del Core).
+3. OAS conduce la entrevista: decide que preguntar y cuando.
+4. OAS usa las validaciones del Core (`tools` de validacion) sobre lo que
+   escribio.
+5. OAS crea el borrador (`tool` de apertura, con la sesion: el Core aplica los
+   permisos, los estados y la persistencia).
+6. El Core devuelve el ticket con su version y su huella.
 
-| Que | Donde | Por que |
+El Core no conduce la conversacion ni decide que preguntar: eso es del OAS.
+
+**CAG y el Core**:
+
+1. El CAG recibe un ticket `READY` (por el canal que corresponda).
+2. El Entry clasifica el trabajo y carga el playbook.
+3. El playbook usa las capacidades del Core cuando las necesita (el RAG, el
+   registro, la trazabilidad), siempre por la interfaz.
+4. El CAG **no** modifica el contrato: si necesita un cambio, lo pide (al
+   OAS, por el ticket).
+5. El Core aplica los permisos en cada operacion.
+
+### 2.5 Las interfaces
+
+Una sola logica, tres puertas.
+
+| Interfaz | Para quien | Que expone |
 |---|---|---|
-| El conocimiento oficial de prim (los estandares, los contratos, las politicas) | **El Core** | Es la fuente de verdad. Si estuviera en la memoria, un agente nuevo dependeria de lo que otro escribio |
-| El contexto de proyectos y el historial | **La memoria**, compartida y con su ambito | Es lo que evita consultas repetidas |
-| Los aprendizajes de cada agente | **La memoria**, con un ambito por agente | El OAS y el agente de codigo no mezclan lo que aprendieron |
+| **CLI** (`prim`, y los comandos del dominio) | Personas, scripts, agentes con terminal | Las operaciones del Core, y la administracion |
+| **MCP** | Los agentes | Pocas operaciones bien disenadas: `ticket.open`, `ticket.validate`, `ticket.transition`, `ticket.comment`, `ticket.search`, `knowledge.query`, `people.resolve`. Los recursos: los estandares, la plantilla, la politica. Los prompts: la entrevista |
+| **HTTP** | Las integraciones existentes (Discord, el Worker, los scripts) | Las mismas operaciones, con la misma autorizacion |
 
-El protocolo de memoria (consultar antes de explorar, guardar lo aprendido)
-deja de ser un marcador en un archivo del router (`router.md:50`) y pasa a ser
-**contenido del Core**, que cada runtime sirve. El cliente de memoria (la
-extension guard de Pi) es del adapter: se instala por runtime, y el
-comportamiento es el mismo.
+Reglas de diseno:
 
-La garantia: un agente nuevo consulta el Core y obtiene la informacion
-vigente, sin depender de la memoria de otro. La memoria es una
-optimizacion, nunca la fuente.
+- **Pocas operaciones, bien disenadas.** No decenas de tools: un nucleo de
+  operaciones de ticket, de conocimiento y de personas, con la carga progresiva
+  por recurso y por skill.
+- **La autorizacion en el backend.** El Core decide, no el prompt. La sesion
+  (Discord, el IdP, la CLI local) es la que porta la identidad.
+- **Nada opcional es obligatorio.** El nucleo del protocolo es la base; las
+  extensions (skills, tasks, apps) se negocian.
+- **Cada interfaz invoca los mismos servicios.** Una operacion de dominio es
+  una funcion; las tres interfaces la llaman.
 
-## 6. Que se reutiliza, que se modifica, que se elimina
+### 2.6 La configuracion por organizacion
 
-| Componente | Veredicto | Detalle |
+Cinco niveles, con un orden explicito:
+
+| Nivel | Donde | Que define |
 |---|---|---|
-| `tickets.rs`, `ticket_store.rs`, `requests.rs` | **Se reutilizan y se mudan** | Son la logica del Core; pasan a ser la libreria |
-| `core/src/schema/ddl.sql` | **Se conserva** | Ya es el modelo canonico; el Core lo aplica |
-| `core/docs/TICKETS.md` | **Se conserva** | Es la especificacion del contrato; el Core la aplica y la sirve |
-| El binario `docs` | **Se conserva** | Es el CLI del Core; mismo nombre y mismo comportamiento |
-| El nuevo `prim-mcp` | **Se agrega** | La segunda interfaz, sobre la misma libreria |
-| `manifest.toml` | **Se modifica** | El contenido se declara por rol, no por runtime; se agrega el asset del MCP |
-| `installer/` | **Se modifica** | Un adapter por runtime; la resolucion de skills por nivel; el contenido del Core por nivel tambien |
-| `agents/cag/instructions/entry.md` | **Se conserva** | El Entry sigue siendo el punto de entrada del CAG, y sigue siendo chico |
-| Los seis playbooks | **Se conservan** | Con la diferencia de que el Core tambien los sirve (para los runtimes que no los tengan locales) |
-| `skills/ticket/SKILL.md` | **Se conserva, pero pasa a ser contenido del Core** | Hoy esta triplicada (P7): el Core la tiene, y el runtime recibe la copia |
-| `agents/oas/instructions/oas.md` | **Se modifica** | Se achica: las reglas del producto pasan al Core; queda el criterio del OAS |
-| `common/instructions/{principles,router,style,communication,commits}.md` | **Se modifican** | Las politicas de prim pasan al Core; queda el minimo por runtime |
-| `harness/skills/odd/` | **Se conserva** | El metodo, con el matiz de que el Core tambien lo sirve |
-| El marcador `ODD_MEMORY` | **Se elimina** | El protocolo de memoria pasa a ser contenido del Core, no un marcador en un archivo |
-| `skills/playbooks/` (la de seis secciones) | **Ya no existe** | Se sustituyo por los seis playbooks |
-| `scripts/freeze-diff.sh` | **Se conserva** | Ya es neutral |
-| `scripts/delegate.sh` | **Se modifica** | La forma de lanzar el hijo pasa a ser la del adapter del runtime, no `pi` a pelo |
-| `scripts/fix-forward.sh`, `judgment.sh` | **Se modifican** | Dependen de `delegate.sh` |
-| `engram` (la extension guard de Pi) | **Se mueve al adapter** | El protocolo es del Core; el cliente, del runtime |
+| Universal de prim | El Core (versionado con el Core) | Las reglas que no dependen de nadie: la maquina de estados, la politica de aprobacion, las garantias |
+| De la organizacion | `config.yaml` de la organizacion (en su repo o en su config) | Sus roles, sus equipos, sus proyectos, sus PO, su calendario, sus canales |
+| Del proyecto | El repo del proyecto | Sus convenciones, su contexto |
+| Del agente | El harness (por runtime) | Las instrucciones minimas y el adapter |
+| Del usuario | Su entorno | Sus preferencias, sus skills personales |
 
-**No se elimina nada de valor**: el nucleo del ODD, los playbooks, las skills de
-capacidad, el modelo del core, el DDL y las garantias se conservan. Lo que se
-elimina es la duplicacion (P7) y el acoplamiento a Pi (P1-P5).
+Reglas:
 
-## 7. El plan de migracion incremental
+- **Las reglas universales no dependen de la configuracion de nadie.** Un
+  archivo de organizacion puede **endurecer** el estandar (mas aprobaciones,
+  mas restricciones), nunca aflojarlo. El validador del Core rechaza lo que
+  contradiga una garantia, y dice cual.
+- **Se reaprovecha `agent.steering`**: es el mecanismo que ya existe para las
+  instrucciones fijas del agente, y hoy no lo escribe ni lee nadie. Lo define
+  el Core, lo consume el adapter del harness.
+- **`config.yaml` pasa a leerse.** Hoy es una plantilla muda: el Core lo lee,
+  lo valida y lo usa. `prim config` lo muestra y lo explica.
 
-Cada fase es una unidad de trabajo con su criterio de aceptacion. La puerta
-del repo (`prim check --strict`) corre en todas: es el minimum.
+### 2.7 El modelo de memoria
 
-### F1. El Core como libreria (riesgo: bajo)
+Tres conceptos, con tres destinos:
 
-- El paquete de `docs` pasa a tener un target de libreria: la logica (el
-  modelo, el plegado, los tickets, las politicas, el roster, la traza) queda
-  en la libreria, y el binario queda como la CLI delgada que ya es.
-- El nombre del asset (`docs`) **no cambia**: no se tocan el instalador, el CI,
-  los scripts ni las skills que lo nombran.
-- **Aceptacion**: los tests del crate siguen en verde sin cambios de
-  comportamiento; el gate pasa; la salida de la CLI no cambia.
+| Que | Donde | Ambito |
+|---|---|---|
+| El conocimiento canonico (las reglas, los contratos, las plantillas, los procedimientos) | **El Core** | El de la organizacion |
+| El contexto de OAS (la informacion individual, las preferencias, el historial de trabajo) | La memoria | El de OAS |
+| La memoria de CAG (las decisiones, las convenciones, los errores, la continuidad por repositorio) | La memoria | El de CAG, por repositorio |
 
-### F2. La interfaz MCP (riesgo: medio)
+- **El Core nunca lee de la memoria para responder una politica.** La memoria
+  es una optimizacion (evita consultas repetidas), no la fuente.
+- **Un agente nuevo consulta el Core y obtiene la informacion vigente**, sin
+  depender de la memoria de otro agente.
+- **Engram hoy** es un daemon local atado a Pi. **Tether** solo existe
+  documentado, con un MCP sobre stdio y una replica en Turso (que calza con
+  "sin servicios persistentes"). La decision es D4.
 
-- El binario `prim-mcp` sobre la misma libreria, con tools, resources y
-  prompts. Elicitation para las aprobaciones. Las extensions (skills, tasks)
-  solo si el cliente las declara.
-- **Aceptacion**: el Inspector del MCP ve las tools; un test de paridad
-  demuestra que la CLI y el MCP producen el mismo ticket; el gate pasa.
+### 2.8 La estrategia de compatibilidad
 
-### F3. El Core sirve el contenido (riesgo: medio)
+Regla: **no se elimina ni se sustituye un componente porque cambie de
+lugar.** Cada cambio declara que hacia, como se conserva y como se garantiza
+la continuidad.
 
-- Los estandares, el contrato de los tickets, la politica de aprobacion y el
-  protocolo de memoria pasan al Core, como contenido que se sirve.
-- El bloque permanente del OAS deja de duplicar las reglas: las apunta.
-- Se borra el marcador `ODD_MEMORY`.
-- **Aceptacion**: el bloque siempre-cargado del OAS baja de palabras; un test
-  verifica que cada regla del bloque permanente del OAS exista en el Core (no
-  hay dos fuentes); el gate pasa.
+| Hoy | Como se preserva |
+|---|---|
+| `prim` (el CLI) | Sigue siendo el CLI principal, con los mismos comandos. Las operaciones del dominio se le agregan como llamadas al Core |
+| `docs` (el binario) | Se conserva como cliente del Core mientras el Core no este desplegado; su logica pasa al Core. El asset del release no cambia de nombre en esta primera etapa |
+| El installer y el manifiesto | Se conservan. El manifiesto suma el contenido por rol (hoy por runtime) y el installer suma un adapter por runtime |
+| Los hooks y el gate | Se conservan tal cual. `prim check` sigue siendo la puerta |
+| Las skills existentes | Se conservan. El installer deja de borrar para poder resolver por nivel |
+| Los adapters | `pi` se conserva; `zeroclaw` se agrega (es el que falta) |
+| La memoria | Se conserva el mecanismo (Engram) y se le agrega el ambito por agente; Tether se decide (D4) |
+| Los binarios publicados | Los nombres no cambian en la primera etapa: `prim`, `harness-install`, `visual`, `docs`, `embed`, `check_style` |
 
-### F4. La configuracion del OAS y la jerarquia del CAG (riesgo: medio)
+### 2.9 El plan de migracion por etapas
 
-- El archivo de configuracion de la empresa con sus niveles y su validador
-  (endurecer si; aflojar no).
-- Las skills por nivel, resueltas en la instalacion, con el overwrite por
-  nivel. Las politicas del Core, fuera del sistema de skills.
-- **Aceptacion**: los tests de precedencia y de validacion; la instalacion
-  deja una sola skill por nombre; el receipt sigue siendo exacto.
+| Etapa | Que | Riesgo | Aceptacion |
+|---|---|---|---|
+| M0 | **La decision de forma**: el idioma y el lugar del Core (D1, D2) | Bajo | La decision escrita y el esqueleto del proyecto nuevo |
+| M1 | **El Core, esqueleto**: el crate o paquete del dominio, con el DDL y la maquina de estados movidos desde el harness, **sin cambiar el comportamiento**. El CLI `docs` pasa a ser un cliente de la libreria | Medio | Los tests del dominio en verde; la salida del CLI identica; el gate pasa |
+| M2 | **La primera instancia**: el despliegue de una organizacion (Workers + Turso + R2) con la interfaz HTTP, y `prim config` que configura y valida | Alto | Una organizacion real con su instancia; `config.yaml` leido y validado |
+| M3 | **La interfaz MCP**: las mismas operaciones, servidas por MCP, con elicitation para las aprobaciones | Medio | El Inspector ve las operaciones; un test de paridad demuestra que CLI, HTTP y MCP dan lo mismo |
+| M4 | **El contenido canonico**: los estandares, el contrato de los tickets, la politica y el protocolo de memoria pasan al Core, que los sirve. Se borra la duplicacion | Medio | El bloque permanente del OAS baja; un guard verifica que no queden dos fuentes |
+| M5 | **La jerarquia**: el contenido por rol en el manifiesto, las skills por nivel, la configuracion por organizacion con su validador | Medio | Los tests de precedencia y de validacion; el installer resuelve por nivel |
+| M6 | **El adapter de ZeroClaw**: el OAS se instala de verdad, con sus instrucciones, sus skills y su memoria | Alto | El OAS instalado, con su prompt minimo, usando el Core |
+| M7 | **El cierre**: la documentacion de la arquitectura tal como quedo, la deprecacion de lo viejo y las notas de migracion | Bajo | La documentacion coincide con el codigo; el gate pasa |
 
-### F5. Los adapters por runtime (riesgo: alto)
+El orden tiene una logica: **primero la logica (M1), despues la instancia
+(M2), despues las interfaces (M3), despues el contenido (M4) y la jerarquia
+(M5), y al final los adapters (M6)**. El adapter del OAS es lo mas valioso
+(por fin se instala) y lo mas arriesgado (toca el prompt y la memoria), asi
+que va cuando lo demas ya esta.
 
-- El manifiesto selecciona el contenido por rol, y el installer tiene un
-  adapter por runtime. El primero, ZeroClaw (el OAS), que hoy no existe.
-- **Aceptacion**: `prim install --agents pi` se comporta como hoy (comparacion
-  del prompt instalado); el adapter de ZeroClaw instala el contenido del OAS
-  con su formato; el gate pasa.
+### 2.10 El mapa explicito: donde termina cada componente
 
-### F6. La memoria desacoplada (riesgo: medio)
+| Componente | Termina en | Como |
+|---|---|---|
+| `harness/tools/docs/src/tickets.rs` | **El Core** (`core/domain/tickets/`) | Se mueve; la maquina de estados no cambia |
+| `harness/tools/docs/src/ticket_store.rs` | **El Core** (`core/domain/`) | Se mueve; el DDL y el plegado, igual |
+| `harness/tools/docs/src/requests.rs` | **El Core** (`core/domain/knowledge/`) | Se mueve |
+| `harness/tools/docs/src/main.rs` (la parte de tickets) | **El CLI** (`prim`) | Se convierte en cliente del Core |
+| `harness/tools/docs` (documentos, RAG) | **El Core** (`core/domain/knowledge/`) | Se mueve; el embedding y la consulta, igual |
+| `harness/tools/embed` | **El Core** | Se mueve como servicio |
+| `harness/tools/{check_style,check_skill,visual}` | **El harness** | Se quedan |
+| `harness/skills/ticket/` | **El Core** (contenido) + copia en el harness | El Core lo sirve; el harness copia la version |
+| `harness/skills/{odd,bug-fix,feature,refactor,infra,migracion,investigacion}` | **El harness** | Se quedan; el CAG los carga |
+| El resto de `harness/skills/` | **El harness** | Se quedan, con jerarquia |
+| `harness/common/instructions/` | **El Core** (las reglas) + **el harness** (el minimo por runtime) | Se parte segun la regla de 2.3 |
+| `harness/agents/cag/instructions/entry.md` | **El harness** | Se queda, y apunta al Core para lo canonico |
+| `harness/agents/oas/instructions/oas.md` | **El harness** | Se achica: las reglas pasan al Core |
+| `harness/manifest.toml` | **El harness** | El contenido se declara por rol |
+| `harness/installer/` | **El harness** | Un adapter por runtime |
+| `harness/scripts/` | **El harness** | El comando del hijo, por adapter |
+| `src/` (el CLI `prim`) | **El CLI** | Se queda; suma las operaciones del Core |
+| `core/src/schema/ddl.sql` | **El Core** | Se queda |
+| `core/src/config.yaml` | **El Core** | Pasa a leerse y validarse |
+| `core/docs/` | **El Core** | Se corrige lo que contradice el codigo |
+| `rig/`, `files/` | **El host** | Sin cambios |
 
-- El protocolo de memoria, del Core. El cliente, por runtime. Los ambitos por
-  agente.
-- **Aceptacion**: dos ambitos no se mezclan; el Core no lee de la memoria para
-  responder una politica; el gate pasa.
+## Fase 3 — Decisiones, riesgos y alternativas
 
-### F7. El cierre (riesgo: bajo)
+### 3.1 Las decisiones que cambian el resultado
 
-- La documentacion de la arquitectura tal como quedo (no el diseno idealizado),
-  la deprecacion de los caminos viejos y las notas de migracion.
-- **Aceptacion**: la documentacion coincide con el codigo; el gate pasa.
+**D1. El idioma y el lugar del Core.**
+- (a) **Rust, con el mismo codigo para el Worker (wasm)**. Una sola
+  implementacion, los tests del dominio en `cargo test` (el gate ya los corre),
+  y el CLI lo puede invocar en proceso. El costo: el toolchain de wasm y una
+  capa de storage (el nativo habla libSQL, el Worker habla la API HTTP de
+  Turso).
+- (b) **TypeScript en el Worker**, que es donde vive. Sin toolchain de wasm y
+  con la API de Cloudflare de primera. El costo: el gate necesita un runner de
+  JS, y el CLI pasa a hablar HTTP con el Core (no lo puede invocar en proceso).
+- (c) **Rust como servicio local** en la maquina de la organizacion. El
+  costo: un proceso persistente mas, contra el axioma de no introducir
+  servicios.
+- *Recomendacion*: **(a)**, por el gate y por la unidad de la logica. La
+  capa de storage es inevitable en cualquier caso.
 
-### El orden y por que
+**D2. Donde vive el codigo del Core: `core/` o `harness/core/`.**
+- (a) **`core/`**, con el DDL y los documentos al lado. Es lo que el dueno
+  nombro ("Prim Core") y lo que hace legible el repo. Mueve codigo dentro del
+  arbol de prim.
+- (b) **`harness/core/`**, sin mover nada de lugar. Respeta al pie de la letra
+  el alcance ("el harness dentro de Prim") pero deja el Core con un nombre que
+  no lo dice y separado de su propia especificacion.
+- *Recomendacion*: **(a)**, y que el alcance de "el harness dentro de Prim" se
+  lea como "no reestructurar prim alrededor del harness" (que es lo que dice
+  el enunciado).
 
-F1 y F2 antes que todo lo demas: sin la libreria, el MCP seria una segunda
-implementacion (justo lo que el dueno prohibe). F3 antes que F4: primero la
-fuente unica, despues los niveles que la consumen. F5 al final: es el
-adapter, y solo tiene sentido cuando el contenido ya no depende del runtime.
+**D3. Que hace el Core en su primera version.**
+- (a) **Solo los tickets y la identidad** (el roster, la maquina de estados,
+  los permisos, la politica). Es el nucleo que el flujo de `task.md` necesita y
+  es donde esta la logica que hoy esta en el lugar equivocado.
+- (b) **Los tickets mas el RAG y la traza**: el Core completo de una vez, con
+  mas superficie y mas riesgo.
+- *Recomendacion*: **(a)** primero, con (b) como etapa siguiente.
 
-## Decisiones que pide el dueno
+**D4. La memoria: Tether, Engram, o los dos.**
+- (a) **Tether** (el MCP sobre stdio con la replica en Turso): lo que ya
+  eligio `stack-selection.md`, y encaja con "sin servicios persistentes".
+  Contra: no existe nada de el en el repo.
+- (b) **Engram** (el daemon local que ya se instala): existe y anda, pero es
+  un servicio persistente local y esta atado a Pi.
+- (c) **Los dos**, con roles distintos: Tether para la memoria de CAG por
+  repositorio, Engram para la memoria contextual de OAS.
+- *Recomendacion*: **(c)**, que es lo que la documentacion ya describe, pero
+  decidiendo **que se implementa primero** (Tether es lo que el Core necesita
+  para la memoria por proyecto; Engram ya esta instalado y alcanza para
+  mientras).
 
-- **D1. Donde vive el codigo del Core.** Recomendacion: `core/` (una libreria
-  al lado de su DDL y sus documentos), con los binarios `docs` (el CLI) y
-  `prim-mcp`. La alternativa: dejarlo en `harness/tools/docs` y llamar "Core" al
-  paquete, sin mover codigo. El primero es mas claro; el segundo respeta al
-  pie de la letra el alcance ("el harness dentro de Prim").
-- **D2. El nombre del CLI.** Recomendacion: no renombrar `docs` en esta
-  migracion (el asset del release, el instalador, el CI y las skills lo nombran).
-  Renombrar es trabajo sin valor ahora.
-- **D3. El formato de la configuracion de la empresa.** Recomendacion: YAML,
-  el mismo del Core (`core/src/config.yaml`), con el validador en el Core.
-- **D4. El orden de las fases.** Recomendacion: F1, F2, F3, F4, F5, F6, F7.
-  F5 (el adapter de ZeroClaw) es la que mas riesgo tiene y la que mas valor
-  da: es el OAS el que hoy no se instala.
+**D5. El nombre de la interfaz de linea de comandos del dominio.**
+- (a) **El CLI principal `prim`** gana los comandos del dominio (`prim ticket
+  ...`), y `docs` queda como cliente transitorio hasta que el Core este
+  desplegado.
+- (b) **`docs` se conserva como nombre** y `prim` lo invoca.
+- *Recomendacion*: **(a)**, con (b) como puente: el asset del release no
+  cambia de nombre en la primera etapa (compatibilidad, S32).
+
+**D6. Donde vive la regla de "el OAS es el unico que crea contratos".**
+- (a) **En el Core**, como permiso del backend: solo la sesion del OAS puede
+  abrir o cambiar un contrato.
+- (b) **En las instrucciones del OAS y del CAG**, como convencion.
+- *Recomendacion*: **(a)**, que es lo que pide el enunciado ("aplicar
+  autorizacion en el backend") y lo que ya senalo el verificador.
+
+### 3.2 Los riesgos
+
+| Riesgo | Donde | Como se contiene |
+|---|---|---|
+| El Core no se despliega y queda en el papel | M2 | Es la primera etapa con una organizacion real; el criterio de aceptacion es una instancia funcionando |
+| La logica se parte en dos (el Core y el harness) | M1, M4 | El guard de desincronizacion pasa a cubrir el par (codigo, contenido del Core) |
+| El prompt del agente crece | M4, M5 | Las instrucciones permanentes quedan en el minimo por rol; el resto se sirve |
+| Se rompe el CLI o el gate | M1, M3 | La paridad (CLI, HTTP, MCP) es un test, y el gate corre en cada etapa |
+| Se duplica la logica de nuevo, ahora en dos interfaces | M3 | Un test de paridad entre las tres interfaces |
+| El OAS se instala y no funciona | M6 | Es la etapa de mayor riesgo: se hace al final, con el Core ya en pie |
+| La memoria se rompe o se mezcla entre agentes | M5, M6 | Los ambitos por agente, con sus tests |
+
+### 3.3 Lo que este documento no decide
+
+El como exacto de cada etapa (los commits, los nombres, el orden interno) se
+define al empezar cada una, con el codigo delante. Lo que este documento
+decide es la arquitectura, el reparto y el orden.
+
+**Fase 3 cumplida: esperando la aprobacion del dueno para empezar M0.**
