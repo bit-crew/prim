@@ -424,6 +424,43 @@ skills en el runtime, por el harness. Lo demas (los tickets, el conocimiento, el
 roster) llega por MCP. A que agentes se les da soporte se decide por demanda,
 no por anticipado.
 
+**Que se puede automatizar y que no** (verificado contra la documentacion
+oficial de cada proveedor):
+
+| Componente | Lo que `prim install` automatiza | Lo que aporta la persona |
+|---|---|---|
+| **Discord** | Los canales, los roles, los permisos y los webhooks (`POST /guilds/{id}/channels`, `/roles`) | **Crear el servidor**: el endpoint `POST /guilds` fue dado de baja el 28 de julio de 2025. Y autorizar al bot con su enlace OAuth |
+| **Cloudflare** | El despliegue del Worker (`wrangler deploy`), el bucket de R2, las rutas DNS, las politicas de Access | Crear la cuenta, verificar el correo y sacar el primer API Token (siempre hace falta la UI) |
+| **Tailscale** | Los sub-tailnets, las auth keys y el registro de los nodos (con un OAuth client) | Crear la cuenta con su IdP y generar el OAuth client en el panel |
+| **Turso** | Las bases (`turso db create`) y los tokens (de escritura o de solo lectura) | El registro y el Platform API Token (`turso auth api-tokens mint`) |
+| **MCP** | El transporte, las cabeceras y el `.env.local` | Pegar el endpoint y el token en el cliente MCP |
+
+O sea: **el paso 2 se automatiza a partir del momento en que la persona creo
+las cuentas** (y el servidor de Discord). El instalador no puede crear cuentas
+de terceros: eso exige la verificacion de identidad del proveedor.
+
+**La proteccion, con precision** (importa, porque el paso 5 dice "protegido por
+Tailscale"):
+
+- **Un Worker es una URL publica.** Tailscale no puede ponerla detras: protege
+  la red de las maquinas, y expone servicios locales con `tailscale serve`
+  (solo del tailnet) o con `funnel` (publicos).
+- **El Core se protege con Cloudflare Access**: una politica de *Service Auth*
+  para las maquinas (los headers `CF-Access-Client-Id` y
+  `CF-Access-Client-Secret`, que van en el `.env.local`) y una politica *Allow*
+  para las personas, con el IdP de la organizacion.
+- **Tailscale** queda para la red privada de la organizacion: los nodos, las
+  ACLs y el acceso del hardware.
+- Y un detalle que hay que no olvidar: la ruta `*.workers.dev` puede **esquivar**
+  la politica de Access. Se desactiva (`workers_dev = false`) y el Worker se
+  expone solo por un dominio propio protegido.
+
+**Los datos que devuelve el paso 5** (para conectar el MCP): la URL del
+endpoint, el transporte (`streamable-http`), las cabeceras de autenticacion
+(el service token de Access) y el alcance de las operaciones. El SDK oficial de
+MCP corre sobre la Fetch API de los Workers, asi que el Core se sirve ahi sin
+runtime extra.
+
 
 ## Fase 3 — Decisiones, riesgos y alternativas
 
@@ -491,10 +528,26 @@ no por anticipado.
 - *Recomendacion*: **(a)**, que es lo que pide el enunciado ("aplicar
   autorizacion en el backend") y lo que ya senalo el verificador.
 
+**D7. Como se expone el Core y quien lo protege.**
+- (a) **Un Worker, protegido por Cloudflare Access** (service token para las
+  maquinas, IdP para las personas), con el tailnet de Tailscale para la red
+  privada de la organizacion. Es la opcion que encaja con la arquitectura ya
+  decidida (Workers, Turso, R2) y con el principio de cero servicios
+  persistentes. El costo: un Worker es una URL publica, y por eso el
+  `workers.dev` tiene que quedar desactivado.
+- (b) **Un servicio en una maquina del tailnet**, expuesto con `tailscale serve`.
+  La proteccion la da Tailscale de verdad, pero es un proceso persistente (contra
+  el axioma) y la maquina tiene que estar encendida.
+- *Recomendacion*: **(a)**, con (b) como la opcion para quien no quiera
+  exponer nada publico.
+
+
 ### 3.2 Los riesgos
 
 | Riesgo | Donde | Como se contiene |
 |---|---|---|
+| El Core queda expuesto: un Worker es una URL publica | M2 | Access con service token, `workers_dev = false` y dominio propio. La exposicion se verifica en la Fase 5 |
+| El alta depende de cuentas que solo crea la persona | M2 | El instalador pide solo lo que la API no puede hacer, y lo dice: servidor de Discord, el primer token de cada proveedor |
 | El Core no se despliega y queda en el papel | M2 | Es la primera etapa con una organizacion real; el criterio de aceptacion es una instancia funcionando |
 | La logica se parte en dos (el Core y el harness) | M1, M4 | El guard de desincronizacion pasa a cubrir el par (codigo, contenido del Core) |
 | El prompt del agente crece | M4, M5 | Las instrucciones permanentes quedan en el minimo por rol; el resto se sirve |
