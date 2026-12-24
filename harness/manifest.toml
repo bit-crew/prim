@@ -59,11 +59,9 @@ file = "agents/cag/instructions/entry.md"
 scope = "cag"
 always = true
 
-[[instructions]]
-id = "oas"
-file = "agents/oas/instructions/oas.md"
-scope = "oas"
-always = true
+# El OAS no tiene bloque permanente aca: su estandar operativo es canon del
+# Core (la skill `oas`), que el OAS recibe por MCP. El harness solo instala
+# el contenido del agente de codigo.
 
 # --- Agents (the technology adapters) ---
 #

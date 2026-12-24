@@ -1371,7 +1371,7 @@ mod tests {
     /// copia vuelve a aparecer, hay dos fuentes para la misma regla.
     #[test]
     fn el_harness_no_guarda_copias_del_canon() {
-        let canon = ["ticket", "research", "ingest", "grilling", "memory"];
+        let canon = ["ticket", "research", "ingest", "grilling", "memory", "oas"];
         for skill in canon {
             let ruta = Path::new("../skills").join(skill);
             assert!(

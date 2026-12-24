@@ -178,7 +178,7 @@ pub fn despachar(store: &Store, catalogo: &Catalogo, peticion: &Peticion) -> Res
         "ping" => Respuesta::resultado(id, json!({})),
         "tools/list" => Respuesta::resultado(id, json!({"tools": herramientas()})),
         "tools/call" => tools_call(store, id, peticion.params.as_ref()),
-        "resources/list" => Respuesta::resultado(id, recursos()),
+        "resources/list" => Respuesta::resultado(id, recursos(catalogo)),
         "resources/templates/list" => Respuesta::resultado(id, plantillas_de_recursos()),
         "resources/read" => resources_read(store, catalogo, id, peticion.params.as_ref()),
         "prompts/list" => Respuesta::resultado(id, prompts()),
@@ -778,29 +778,32 @@ fn people_resolve(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
 // ---------------------------------------------------------------------------
 
 /// Los recursos del servidor: los que no dependen de un id.
-fn recursos() -> Value {
-    json!({
-        "resources": [
-            {
-                "uri": "policy://tickets",
-                "name": "la política de los tickets",
-                "description": "los estados, las transiciones y quién puede qué, de las constantes del código",
-                "mimeType": "application/json",
-            },
-            {
-                "uri": "standard://ticket",
-                "name": "el estándar del ticket",
-                "description": "la skill del ticket: los estados, los permisos, los bloqueos y la versión",
-                "mimeType": "text/markdown",
-            },
-            {
-                "uri": "template://ticket",
-                "name": "la plantilla del ticket",
-                "description": "el esqueleto del contrato de un ticket",
-                "mimeType": "text/markdown",
-            },
-        ]
-    })
+///
+/// El canon va aparte: son los recursos de las skills, uno por skill, para
+/// el cliente que no habla la extension de skills.
+fn recursos(catalogo: &Catalogo) -> Value {
+    let mut lista = vec![
+        json!({
+            "uri": "policy://tickets",
+            "name": "la política de los tickets",
+            "description": "los estados, las transiciones y quién puede qué, de las constantes del código",
+            "mimeType": "application/json",
+        }),
+        json!({
+            "uri": "standard://ticket",
+            "name": "el estándar del ticket",
+            "description": "la skill del ticket: los estados, los permisos, los bloqueos y la versión",
+            "mimeType": "text/markdown",
+        }),
+        json!({
+            "uri": "template://ticket",
+            "name": "la plantilla del ticket",
+            "description": "el esqueleto del contrato de un ticket",
+            "mimeType": "text/markdown",
+        }),
+    ];
+    lista.extend(catalogo.recursos_canon());
+    json!({ "resources": lista })
 }
 
 /// Las plantillas de recursos: las URIs que llevan un id.
@@ -857,6 +860,23 @@ fn resources_read(
                 Err(mensaje) => Respuesta::error(id, ERROR_INTERNO, mensaje),
             }
         }
+        otra if otra.starts_with("prim://canon/") => match catalogo.canon(otra) {
+            Some(archivo) => Respuesta::resultado(
+                id,
+                json!({
+                    "contents": [{
+                        "uri": otra,
+                        "mimeType": archivo.mime(),
+                        "text": archivo.texto(),
+                    }]
+                }),
+            ),
+            None => Respuesta::error(
+                id,
+                ERROR_PARAMETROS_INVALIDOS,
+                format!("recurso desconocido: {otra}"),
+            ),
+        },
         otra if otra.starts_with("skill://") => match catalogo.archivo(otra) {
             Some(archivo) => Respuesta::resultado(
                 id,
@@ -1687,7 +1707,7 @@ mod tests {
             .get("skills")
             .and_then(Value::as_array)
             .expect("las skills");
-        assert_eq!(skills.len(), 5);
+        assert_eq!(skills.len(), 6);
         let nombres: Vec<&str> = skills
             .iter()
             .filter_map(|skill| {
@@ -1699,7 +1719,7 @@ mod tests {
             .collect();
         assert_eq!(
             nombres,
-            vec!["grilling", "ingest", "memory", "research", "ticket"]
+            vec!["grilling", "ingest", "memory", "oas", "research", "ticket"]
         );
         for skill in skills {
             let nombre = skill
@@ -1842,6 +1862,74 @@ mod tests {
             &catalogo,
             "skills/get",
             json!({"uri": "skill://inventada/SKILL.md"}),
+        );
+        let error = respuesta.error.expect("hay error");
+        assert_eq!(error.codigo, ERROR_PARAMETROS_INVALIDOS);
+    }
+
+    /// El canon se anuncia como recurso normal: uno por skill, para el
+    /// cliente que no habla la extension de skills.
+    #[test]
+    fn los_recursos_del_canon_se_anuncian() {
+        let base = BaseTemporal::nueva("canon-list");
+        let catalogo = Catalogo::embebido();
+        let valor = resultado(&llamar(&base.store, &catalogo, "resources/list", json!({})));
+        let recursos = valor
+            .get("resources")
+            .and_then(Value::as_array)
+            .expect("los recursos");
+        let canon: Vec<&str> = recursos
+            .iter()
+            .filter_map(|recurso| recurso.get("uri").and_then(Value::as_str))
+            .filter(|uri| uri.starts_with("prim://canon/"))
+            .collect();
+        assert_eq!(canon.len(), catalogo.skills().len(), "{canon:?}");
+        assert!(canon.contains(&"prim://canon/ticket"), "{canon:?}");
+        assert!(canon.contains(&"prim://canon/oas"), "{canon:?}");
+    }
+
+    /// El canon se lee por su URI de recurso: el mismo texto que la
+    /// extension de skills sirve.
+    #[test]
+    fn el_canon_se_trae_por_su_uri_de_recurso() {
+        let base = BaseTemporal::nueva("canon-read");
+        let catalogo = Catalogo::embebido();
+        let valor = resultado(&llamar(
+            &base.store,
+            &catalogo,
+            "resources/read",
+            json!({"uri": "prim://canon/ticket"}),
+        ));
+        let contenido = valor
+            .get("contents")
+            .and_then(Value::as_array)
+            .and_then(|c| c.first())
+            .expect("el contenido");
+        assert_eq!(
+            contenido.get("uri").and_then(Value::as_str),
+            Some("prim://canon/ticket")
+        );
+        assert_eq!(
+            contenido.get("mimeType").and_then(Value::as_str),
+            Some("text/markdown")
+        );
+        let texto = contenido
+            .get("text")
+            .and_then(Value::as_str)
+            .expect("el texto");
+        assert!(texto.contains("name: ticket"), "{texto}");
+    }
+
+    /// Un canon que no existe da el error de protocolo.
+    #[test]
+    fn un_canon_desconocido_da_el_error_de_protocolo() {
+        let base = BaseTemporal::nueva("canon-invalido");
+        let catalogo = Catalogo::embebido();
+        let respuesta = llamar(
+            &base.store,
+            &catalogo,
+            "resources/read",
+            json!({"uri": "prim://canon/inventada"}),
         );
         let error = respuesta.error.expect("hay error");
         assert_eq!(error.codigo, ERROR_PARAMETROS_INVALIDOS);

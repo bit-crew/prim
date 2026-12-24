@@ -783,15 +783,18 @@ es un Worker protegido por Cloudflare Access, con Tailscale para la red**.
 
 ### M6. El adapter del OAS y la superficie "todo por el MCP"
 
-- El Core sirve el canon **y** los procedimientos del agente de codigo (los
-  playbooks y las skills de capacidad) por la extension de skills y como
-  resources `prim://canon/<nombre>`.
-- El installer deja de instalar skills (el canon ni las del harness).
-- El bloque permanente de cada runtime queda en el minimo: el rol, los limites
-  y el puntero al Core.
-- El harness queda como el adapter: la conexion MCP (URL, transporte, token) y
-  la instruccion del OAS, que pasa al canon como la skill `oas`.
-- La memoria del OAS (su ambito) se suma al canon.
+- El estandar operativo del OAS pasa al canon: la skill `oas`. El OAS lo
+  recibe por MCP, y el harness borra su bloque permanente (`agents/oas`) y su
+  entrada en el manifiesto.
+- El Core genera el paquete de conexion -el endpoint, el transporte y el
+  token- en el formato que leen los clientes MCP: `prim-mcp --conexion`.
+- El canon se sirve tambien como resource normal: `prim://canon/<nombre>`,
+  para el cliente que no habla la extension de skills.
+- La memoria es un mix: Engram queda en el harness, para el agente de codigo
+  (en su maquina); el Core sirve la parte compartida, y el canon `memory`
+  dice que se publica al Core lo que es compartido.
+- El installer sigue instalando las skills del agente de codigo: el harness
+  es suyo y corre en el VPS.
 
 ### M6. El adapter del OAS (un runtime que habla MCP)
 

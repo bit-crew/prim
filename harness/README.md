@@ -33,11 +33,31 @@ use prim. El flujo no depende de ella.
 
 El canon (las reglas, los procedimientos y el contrato de los tickets) lo
 publica el Core y vive en `core/content/skills/`: `ticket`, `research`,
-`ingest`, `grilling` y `memory`. Llega al runtime por dos caminos: el MCP
+`ingest`, `grilling`, `memory` y `oas`. Llega al runtime por dos caminos: el MCP
 (la extension de skills) y, para los clientes que no la hablan, el binario
 `prim-mcp --install-skills <dir>`, que escribe los mismos bytes que el Core
-sirve. El harness no guarda una copia: las skills que son suyas estan en
-`skills/`, las del canon no.
+sirve. Aparte, cada skill se sirve tambien como recurso normal
+(`prim://canon/<nombre>`), para el cliente que no habla la extension. El
+harness no guarda una copia: las skills que son suyas estan en `skills/`, las
+del canon no.
+
+## El OAS: solo por MCP
+
+El OAS no se instala: no tiene skills en disco ni tools. Se conecta al Core y
+recibe todo por la conexion —el canon, las operaciones y la memoria
+compartida—. Su estandar operativo es la skill `oas` del canon, y el paquete
+de conexion lo imprime el Core:
+
+```sh
+prim-mcp --conexion
+```
+
+El bloque que sale es el que se pega en la configuracion MCP del cliente: el
+endpoint, el transporte (`streamable-http`) y el token. La URL y el token se
+leen del ambiente (`PRIM_MCP_URL` y `PRIM_MCP_TOKEN`).
+
+El agente de codigo, en cambio, corre en el VPS: el harness lo instala con sus
+skills, sus tools y su memoria local (Engram).
 
 ## El manifiesto: por rol, no por runtime
 

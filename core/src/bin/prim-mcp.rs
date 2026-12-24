@@ -15,6 +15,10 @@
 //! `--config` no levanta el servidor tampoco: muestra la configuracion de la
 //! organizacion (la capa de la empresa) y la valida contra las garantias del
 //! canon. Sale con codigo 1 si la configuracion contradice una garantia.
+//!
+//! `--conexion` no levanta el servidor tampoco: imprime el paquete de
+//! conexion —el endpoint, el transporte y el token— en el formato que leen
+//! los clientes MCP, comentado para una persona.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -26,6 +30,18 @@ use prim_core::domain::store;
 /// El puerto por defecto del transporte HTTP.
 const PUERTO_POR_DEFECTO: u16 = 8765;
 
+/// La variable que dice la URL del endpoint del Core.
+const VARIABLE_URL: &str = "PRIM_MCP_URL";
+
+/// La variable que dice el token de acceso al Core.
+const VARIABLE_TOKEN: &str = "PRIM_MCP_TOKEN";
+
+/// El transporte que habla el Core.
+const TRANSPORTE: &str = "streamable-http";
+
+/// El marcador del token que todavia no esta.
+const MARCADOR_TOKEN: &str = "<PRIM_MCP_TOKEN>";
+
 /// Las opciones del servidor.
 struct Opciones {
     /// `stdio` u `http`.
@@ -36,6 +52,8 @@ struct Opciones {
     contenido: Option<PathBuf>,
     /// El directorio donde se instalan las skills del canon, si lo hay.
     instalar_skills: Option<PathBuf>,
+    /// Si hay que imprimir el paquete de conexion.
+    mostrar_conexion: bool,
     /// Si hay que mostrar la configuracion de la organizacion.
     mostrar_config: bool,
     /// El archivo de la organizacion, si lo dice la linea de comandos.
@@ -53,6 +71,7 @@ fn uso() -> String {
      \x20 --puerto <n>       el puerto del transporte HTTP (8765)\n\
      \x20 --content <ruta>   las skills se leen de un directorio, no de las embebidas\n\
      \x20 --install-skills <dir>  escribe las skills del canon en <dir> y las lista\n\
+     \x20 --conexion      imprime el paquete de conexion para un cliente MCP\n\
      \x20 --config          muestra la configuracion de la organizacion y la valida\n\
      \x20 --org-config <ruta>  el archivo de la organizacion (PRIM_ORG_CONFIG)"
         .to_string()
@@ -78,6 +97,9 @@ fn ejecutar(args: &[String]) -> Result<(), String> {
     };
     if let Some(destino) = &opciones.instalar_skills {
         return instalar_skills(&catalogo, destino);
+    }
+    if opciones.mostrar_conexion {
+        return mostrar_conexion();
     }
     if opciones.mostrar_config {
         return mostrar_config(opciones.archivo_config.as_deref());
@@ -135,6 +157,75 @@ fn instalar_skills(catalogo: &skills::Catalogo, destino: &Path) -> Result<(), St
         println!("{}", skill.nombre);
     }
     Ok(())
+}
+
+/// Imprime el paquete de conexion al Core.
+///
+/// El paquete tiene lo que necesita un cliente MCP: el endpoint del Core, el
+/// transporte y el token. La URL y el token vienen del ambiente: la URL se
+/// puede pasar por argumento, pero el token no viaja por argv.
+///
+/// Sin token, el paquete sale con el marcador: la persona lo completa.
+fn mostrar_conexion() -> Result<(), String> {
+    let Some(url) = std::env::var(VARIABLE_URL)
+        .ok()
+        .map(|url| url.trim().to_string())
+        .filter(|url| !url.is_empty())
+    else {
+        return Err(format!(
+            "falta {VARIABLE_URL}: la URL del endpoint del Core (con el /mcp al final)"
+        ));
+    };
+    let token = std::env::var(VARIABLE_TOKEN)
+        .ok()
+        .map(|token| token.trim().to_string())
+        .filter(|token| !token.is_empty());
+    if token.is_none() {
+        eprintln!("prim-mcp: {VARIABLE_TOKEN} no esta definido: el token sale como marcador.");
+    }
+    println!(
+        "{}",
+        paquete_de_conexion(&url, token.as_deref().unwrap_or(MARCADOR_TOKEN))
+    );
+    Ok(())
+}
+
+/// El paquete de conexion: la configuracion que leen los clientes MCP.
+///
+/// El bloque del final es el que se pega: JSON valido, con el servidor
+/// `prim`. Los comentarios van arriba, para la persona que lo pega: el
+/// bloque no lleva comentarios porque JSON no los admite.
+fn paquete_de_conexion(url: &str, token: &str) -> String {
+    let configuracion = serde_json::json!({
+        "mcpServers": {
+            "prim": {
+                "type": "http",
+                "url": url,
+                "headers": {
+                    "Authorization": format!("Bearer {token}"),
+                },
+            }
+        }
+    });
+    format!(
+        "# El paquete de conexion al Core de Prim.\n\
+         #\n\
+         # Pegalo en la configuracion MCP de tu cliente (Pi, Claude, Muse, Grok).\n\
+         #\n\
+         # endpoint:   {url}\n\
+         # transporte: {TRANSPORTE}\n\
+         # token:      la cabecera Authorization, con el valor de {VARIABLE_TOKEN}\n\
+         #\n\
+         # El OAS no instala nada: con esta conexion alcanza. Lo que el Core\n\
+         # sirve —el canon, las operaciones y la memoria compartida— llega por aca.\n\
+         #\n\
+         # Algunos clientes escriben el transporte como \"streamable-http\" en vez\n\
+         # de \"http\": es lo mismo.\n\
+         {configuracion}\n",
+        url = url,
+        configuracion =
+            serde_json::to_string_pretty(&configuracion).unwrap_or_else(|_| "{}".to_string()),
+    )
 }
 
 /// Muestra la configuracion de la organizacion y la valida.
@@ -209,6 +300,7 @@ fn parsear(args: &[String]) -> Result<Opciones, String> {
     let mut contenido: Option<PathBuf> = None;
     let mut instalar_skills: Option<PathBuf> = None;
     let mut mostrar_config = false;
+    let mut mostrar_conexion = false;
     let mut archivo_config: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
@@ -238,6 +330,7 @@ fn parsear(args: &[String]) -> Result<Opciones, String> {
                 instalar_skills = Some(PathBuf::from(valor));
             }
             "--config" => mostrar_config = true,
+            "--conexion" => mostrar_conexion = true,
             "--org-config" => {
                 i += 1;
                 let valor = args
@@ -259,6 +352,45 @@ fn parsear(args: &[String]) -> Result<Opciones, String> {
         contenido,
         instalar_skills,
         mostrar_config,
+        mostrar_conexion,
         archivo_config,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// El paquete tiene el endpoint, el transporte y el token.
+    #[test]
+    fn el_paquete_tiene_el_endpoint_el_transporte_y_el_token() {
+        let texto = paquete_de_conexion("https://core.example/mcp", "secreto");
+        assert!(texto.contains("https://core.example/mcp"), "{texto}");
+        assert!(texto.contains(TRANSPORTE), "{texto}");
+        assert!(texto.contains("Bearer secreto"), "{texto}");
+    }
+
+    /// El bloque que se pega es JSON valido: los comentarios van aparte.
+    #[test]
+    fn el_bloque_del_cliente_es_json_valido() {
+        let texto = paquete_de_conexion("https://core.example/mcp", "secreto");
+        let (_, bloque) = texto.split_once("\n{").expect("el bloque del cliente");
+        let valor: serde_json::Value =
+            serde_json::from_str(&format!("{{{bloque}")).expect("json valido");
+        assert_eq!(
+            valor["mcpServers"]["prim"]["url"],
+            serde_json::json!("https://core.example/mcp")
+        );
+        assert_eq!(
+            valor["mcpServers"]["prim"]["headers"]["Authorization"],
+            serde_json::json!("Bearer secreto")
+        );
+    }
+
+    /// Sin token, el paquete sale con el marcador: la persona lo completa.
+    #[test]
+    fn sin_token_sale_el_marcador() {
+        let texto = paquete_de_conexion("https://core.example/mcp", MARCADOR_TOKEN);
+        assert!(texto.contains(MARCADOR_TOKEN), "{texto}");
+    }
 }

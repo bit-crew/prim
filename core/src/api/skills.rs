@@ -8,11 +8,18 @@
 //! Una skill es una carpeta con su `SKILL.md` —el frontmatter con el nombre
 //! y la descripcion— y sus archivos de apoyo. La URI de cada archivo es
 //! `skill://<nombre>/<ruta>`.
+//!
+//! El canon se sirve por las dos puertas: la extension de skills
+//! (`skill://<nombre>/SKILL.md`) y los recursos normales
+//! (`prim://canon/<nombre>`), para el cliente que no habla la extension.
 
 use std::path::Path;
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+
+/// El prefijo de la URI del canon: `prim://canon/<nombre>`.
+pub const PREFIJO_CANON: &str = "prim://canon/";
 
 /// El modulo que genero el build script: los archivos embebidos.
 mod embebido {
@@ -101,6 +108,14 @@ impl Skill {
     pub fn archivo(&self, ruta: &str) -> Option<&Archivo> {
         self.archivos.iter().find(|archivo| archivo.ruta == ruta)
     }
+
+    /// La URI del canon de la skill: `prim://canon/<nombre>`.
+    ///
+    /// Es la misma forma que la extension de skills, pero como recurso
+    /// normal: el cliente que no habla la extension la lee igual.
+    pub fn uri_canon(&self) -> String {
+        format!("{PREFIJO_CANON}{}", self.nombre)
+    }
 }
 
 /// El catalogo de skills que sirve el Core.
@@ -152,6 +167,42 @@ impl Catalogo {
             .iter()
             .flat_map(|skill| skill.archivos.iter())
             .find(|archivo| archivo.uri == uri)
+    }
+
+    /// El archivo del canon de una URI `prim://canon/<nombre>`.
+    ///
+    /// El canon de una skill es su `SKILL.md`: el texto que la define.
+    pub fn canon(&self, uri: &str) -> Option<&Archivo> {
+        let nombre = uri.strip_prefix(PREFIJO_CANON)?;
+        self.skills
+            .iter()
+            .find(|skill| skill.nombre == nombre)
+            .and_then(|skill| skill.principal())
+    }
+
+    /// Los recursos del canon: uno por skill, con su descripcion.
+    ///
+    /// Los anuncia `resources/list`, para que un cliente que no habla la
+    /// extension de skills los vea igual.
+    pub fn recursos_canon(&self) -> Vec<Value> {
+        self.skills
+            .iter()
+            .filter_map(|skill| {
+                let principal = skill.principal()?;
+                let descripcion = skill
+                    .frontmatter()
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                Some(json!({
+                    "uri": skill.uri_canon(),
+                    "name": skill.nombre,
+                    "description": descripcion,
+                    "mimeType": principal.mime(),
+                }))
+            })
+            .collect()
     }
 }
 
@@ -260,7 +311,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn el_catalogo_embebido_tiene_las_cinco_skills() {
+    fn el_catalogo_embebido_tiene_las_seis_skills() {
         let catalogo = Catalogo::embebido();
         let nombres: Vec<&str> = catalogo
             .skills()
@@ -269,8 +320,43 @@ mod tests {
             .collect();
         assert_eq!(
             nombres,
-            vec!["grilling", "ingest", "memory", "research", "ticket"]
+            vec!["grilling", "ingest", "memory", "oas", "research", "ticket"]
         );
+    }
+
+    /// El canon se sirve tambien como recurso normal: la misma skill, con
+    /// otra URI, para el cliente que no habla la extension de skills.
+    #[test]
+    fn el_canon_tiene_su_propia_uri() {
+        let catalogo = Catalogo::embebido();
+        for skill in catalogo.skills() {
+            let uri = skill.uri_canon();
+            assert_eq!(uri, format!("prim://canon/{}", skill.nombre));
+            let servido = catalogo.canon(&uri).expect("el canon se sirve");
+            let principal = skill.principal().expect("hay SKILL.md");
+            assert_eq!(servido.ruta, "SKILL.md");
+            assert_eq!(servido.texto(), principal.texto());
+        }
+    }
+
+    /// Los recursos del canon se anuncian todos: uno por skill.
+    #[test]
+    fn los_recursos_del_canon_estan_anunciados() {
+        let catalogo = Catalogo::embebido();
+        let recursos = catalogo.recursos_canon();
+        assert_eq!(recursos.len(), catalogo.skills().len());
+        for recurso in &recursos {
+            let uri = recurso
+                .get("uri")
+                .and_then(Value::as_str)
+                .expect("la uri del recurso");
+            assert!(uri.starts_with("prim://canon/"), "{uri}");
+            assert!(!recurso
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .is_empty());
+        }
     }
 
     #[test]

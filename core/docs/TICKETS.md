@@ -11,6 +11,10 @@ serves it as the skill `ticket`, by MCP and with `prim-mcp --install-skills`
 for the runtimes that do not speak the skills extension. This document is the
 model; the canon is how it is used.
 
+The operational standard of the OAS lives in `core/content/skills/oas/`: the
+Core serves it as the skill `oas`. The OAS works only through the Core, so it
+installs nothing: it connects and reads its standard there.
+
 ## 1. The decision, in one paragraph
 
 **Everything is events.** The ticket is an entity plus a chain of events in the

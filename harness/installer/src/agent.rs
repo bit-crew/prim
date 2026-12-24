@@ -1382,9 +1382,8 @@ role = "oas"
                 "style".to_string(),
                 "communication".to_string(),
                 "commits".to_string(),
-                "oas".to_string(),
             ],
-            "el asistente recibe las comunes y la del rol"
+            "el asistente no tiene bloque permanente: su estandar operativo es canon del Core"
         );
     }
 

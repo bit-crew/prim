@@ -1,7 +1,7 @@
 ---
 name: memory
-description: "El protocolo de memoria: consultar la memoria persistente antes de explorar y guardar lo aprendido despues. Cargar al empezar un trabajo y al cerrarlo."
-tags: [memoria, engram]
+description: "El protocolo de memoria: la memoria compartida que sirve el Core y la memoria local del agente de codigo. Consultar antes de explorar y publicar despues lo que es compartido. Cargar al empezar un trabajo y al cerrarlo."
+tags: [memoria, engram, turso]
 ---
 
 # Memoria
@@ -10,20 +10,40 @@ La memoria es lo que ya se sabe de antes: las decisiones, las convenciones y
 los errores que ya se pagaron. Se consulta antes de explorar y se escribe
 despues de trabajar.
 
+## Las dos memorias
+
+| | Quien la usa | Donde vive | Que hay |
+|---|---|---|---|
+| **La compartida** | los dos agentes | el Core (Turso) | el resumen y el contexto compartido |
+| **La local** | el agente de codigo | su maquina (Engram) | su trabajo, su historia, sus decisiones |
+
+**El OAS solo tiene la del Core.** No instala nada: se conecta al Core por
+MCP y recibe la memoria compartida.
+
+**El agente de codigo usa las dos.** Engram vive en su maquina —en el VPS— y
+es lo que le da continuidad entre sesiones: lo que ya investigated, lo que ya
+decidiste, los errores que ya pagaste.
+
 ## El protocolo
 
-Before exploring, query your persistent memory (Engram) for relevant prior
-decisions, conventions and bugs, so context accumulates across sessions
-instead of resetting. After significant work, save the decision or learning.
+Antes de explorar, consultá la memoria: la local (Engram) para lo tuyo, y la
+del Core para lo que es de todos. Después de un trabajo que dejó algo
+aprendido, guardalo.
 
-## Los ambitos
+## Qué se publica al Core
 
-La memoria tiene un ambito por capa: el canon de prim es del Core (lo que el
-Core publica), y el contexto del OAS y el del CAG van a la memoria de su
-capa.
+Lo local se queda local. Al Core va **lo que es compartido**, y solo eso:
 
-## Que se guarda
+- **La decisión**: qué se decidió y por qué.
+- **La convención aprendida**: la que aplica a todo el proyecto.
+- **El bloqueo levantado**: cómo se resolvió.
+- **El traspaso**: lo que el otro agente tiene que saber para seguir.
 
-- Una decision, con su porque: no solo lo que se hizo.
-- Un hallazgo que costo tiempo encontrar.
-- Lo que quedo pendiente, con el motivo.
+El resumen es lo que queda consultable: se escribe una vez y después sale de
+la base sin tokens.
+
+## La regla
+
+La memoria **nunca** reemplaza al Core como fuente de verdad de políticas,
+contratos y estándares. Si una regla está en el canon, se lee del canon: la
+memoria es contexto, no autoridad.
