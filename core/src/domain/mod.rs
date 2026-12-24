@@ -5,8 +5,11 @@
 //! - `schema`: los esquemas y su aplicación.
 //! - `tickets`: la máquina de estados, los permisos y la política.
 //! - `ticket_store`: la base de los tickets y el roster.
+//! - `memoria`: la memoria compartida: el ámbito, las operaciones y la
+//!   búsqueda de texto completo.
 //! - `requests`: la traza de peticiones.
 
+pub mod memoria;
 pub mod requests;
 pub mod schema;
 pub mod store;

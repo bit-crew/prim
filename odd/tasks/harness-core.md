@@ -914,3 +914,26 @@ gate en verde en cada uno. Cada commit deja el sistema funcionando.
   O sea: el harness sigue siendo del CAG (que corre en el VPS con sus skills y
   sus tools) y el OAS entra solo por MCP. Engram no sale; el Core suma la parte
   compartida.
+
+- L12 (2026-12-17, parent): **la memoria compartida, implementada** — D10 y la
+  seccion 2.7. La memoria es un servicio del Core, en Rust, por MCP, sobre la
+  misma base de los tickets: una tabla `memories` (`id` con prefijo `M-`, el
+  ambito `project:<id>` o `agent:<id>`, el tipo cerrado `decision`,
+  `convencion`, `historial` o `traspaso`, el titulo, el contenido, las
+  etiquetas, la fuente, el autor y las dos marcas de tiempo). Las operaciones
+  son cinco: `memory.remember`, `memory.recall`, `memory.list`,
+  `memory.publish` y `memory.forget`. **El ambito lo deriva el Core de quien
+  llama** (la sesion), no de lo que pida el cliente: el filtro se aplica
+  siempre, en el codigo del dominio, y el pedido de un ambito ajeno se
+  rechaza con el motivo (nadie lee el `agent:<id>` de otro; la
+  `memory.publish` es la unica puerta de salida, y sube la memoria al
+  proyecto en vez de copiarla). La busqueda es de texto completo y tiene dos
+  caminos: el indice del motor (FTS5 en el embebido, el FTS nativo de Turso
+  con `fts_match` y `fts_score` en la nube) y un `LIKE` de reserva cuando el
+  motor no tiene un indice usable; la respuesta dice cual contesto. El canon
+  `memory` se actualiza para nombrar las operaciones y para decir que el
+  agente de codigo guarda su cuaderno en Engram y publica al Core lo que es
+  compartido. Lo que queda pendiente: probar el camino de Turso contra una
+  instancia real (el codigo esta escrito en la sintaxis documentada de Turso,
+  pero el gate solo corre contra SQLite), y decidir si la busqueda semantica
+  (los vectores nativos de Turso) entra como la capa siguiente.

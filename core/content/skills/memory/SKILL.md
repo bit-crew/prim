@@ -22,28 +22,59 @@ MCP y recibe la memoria compartida.
 
 **El agente de codigo usa las dos.** Engram vive en su maquina —en el VPS— y
 es lo que le da continuidad entre sesiones: lo que ya investigated, lo que ya
-decidiste, los errores que ya pagaste.
+decidiste, los errores que ya pagaste. Engram es su cuaderno: lo que escribe
+ahi se queda ahi, y lo que es de todos lo publica al Core.
+
+## Las operaciones del Core
+
+La memoria compartida es un servicio del Core, en Rust, por MCP. Son cinco
+operaciones:
+
+| Operacion | Que hace |
+|---|---|
+| `memory.remember` | Guarda una memoria y devuelve su id (`M-001`) |
+| `memory.recall` | Busca por texto y devuelve lo que matchea |
+| `memory.list` | Lista las memorias de un ambito, de la mas nueva a la mas vieja |
+| `memory.publish` | Publica una memoria propia en el ambito compartido del proyecto |
+| `memory.forget` | Olvida una memoria: la saca de la base |
+
+Cada memoria tiene un tipo —`decision`, `convencion`, `historial` o
+`traspaso`—, un titulo, el texto y unas etiquetas.
+
+## Los ambitos
+
+El ambito lo decide el Core, segun quien llama. No es algo que el cliente
+pida:
+
+| Ambito | Que es |
+|---|---|
+| `project:<id>` | lo compartido del proyecto: lo que ven el OAS y el agente de codigo |
+| `agent:<id>` | lo privado de un agente: nadie mas lo lee |
+
+**Nadie lee el ambito de otro agente.** Si se pide uno que no es propio, el
+Core lo rechaza y dice por que. El `memory.publish` es la unica puerta de
+salida: sube una memoria propia al ambito del proyecto, sin copiarla.
 
 ## El protocolo
 
 Antes de explorar, consultá la memoria: la local (Engram) para lo tuyo, y la
-del Core para lo que es de todos. Después de un trabajo que dejó algo
+del Core para lo que es de todos. Despues de un trabajo que dejo algo
 aprendido, guardalo.
 
-## Qué se publica al Core
+## Que se publica al Core
 
 Lo local se queda local. Al Core va **lo que es compartido**, y solo eso:
 
-- **La decisión**: qué se decidió y por qué.
-- **La convención aprendida**: la que aplica a todo el proyecto.
-- **El bloqueo levantado**: cómo se resolvió.
+- **La decision**: que se decidio y por que.
+- **La convencion aprendida**: la que aplica a todo el proyecto.
+- **El bloqueo levantado**: como se resolvio.
 - **El traspaso**: lo que el otro agente tiene que saber para seguir.
 
-El resumen es lo que queda consultable: se escribe una vez y después sale de
+El resumen es lo que queda consultable: se escribe una vez y despues sale de
 la base sin tokens.
 
 ## La regla
 
-La memoria **nunca** reemplaza al Core como fuente de verdad de políticas,
-contratos y estándares. Si una regla está en el canon, se lee del canon: la
+La memoria **nunca** reemplaza al Core como fuente de verdad de politicas,
+contratos y estandares. Si una regla esta en el canon, se lee del canon: la
 memoria es contexto, no autoridad.

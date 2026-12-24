@@ -326,6 +326,9 @@ The service answers with the state folded from the log, so the clients (the
 agents through the harness, the front through the mini-apps) read the same
 thing.
 
+The shared memory is the other service of the Core, by the same MCP: it is in
+section 13.
+
 ## 12. What the schema needs
 
 - `entities.kind` gains `ticket`.
@@ -337,6 +340,9 @@ thing.
   `entities` rows, with the membership in the project's and the team's
   `feature_json`. It is the truth; the Discord role and the channel
   permissions are its projection.
+- The shared memory (section 13) lives in its own table, `memories`: the
+  scope, the type, the title, the content, the tags, the source and the
+  author.
 
 One implementation detail, not part of the model: the harness's tool keeps a
 **transient guard** (`ticket_claims`) to arbitrate the take atomically — the
@@ -344,7 +350,35 @@ One implementation detail, not part of the model: the harness's tool keeps a
 engines. The row is deleted once the event is written, so no state is
 duplicated outside the log.
 
-## 13. Open decisions
+## 13. The shared memory
+
+The memory is a service of the Core, in Rust, by MCP, over Turso (D10). It is
+not a daemon and not a dependency of the runtime: it is a table, five
+operations and a scope.
+
+| Operation | What it does |
+|---|---|
+| `memory.remember` | Writes a memory: a decision, a convention, a history or a handover |
+| `memory.recall` | Searches by text, full text |
+| `memory.list` | The memories of a scope, from the newest to the oldest |
+| `memory.publish` | Promotes a memory of the caller to the shared scope of the project |
+| `memory.forget` | Removes a memory from the base |
+
+The **scope comes from the session**, not from the client: `project:<id>` is
+the shared scope of the project and `agent:<id>` is the private one of an
+agent. The Core applies the filter, always, in its own code; a client that
+asks for a scope that is not its own is rejected with the reason. Nobody
+reads the scope of another agent.
+
+The search has two paths: the index of the engine —FTS5 in the embedded
+engine, the native FTS of Turso (`fts_match`, `fts_score`) in the cloud— and a
+`LIKE` fallback for a motor without a usable index. The answer says which one
+answered.
+
+Engram stays in the harness, for the code agent: its notebook is local, and
+what is shared is published to the Core.
+
+## 14. Open decisions
 
 - Where the approval policy lives (the file, and who edits it).
 - Whether the role vocabulary is per company or shared.

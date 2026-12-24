@@ -116,6 +116,25 @@ CREATE TABLE IF NOT EXISTS events (
     "CREATE INDEX IF NOT EXISTS idx_events_entity_ts ON events(entity, ts);",
     "CREATE INDEX IF NOT EXISTS idx_events_account ON events(account);",
     r#"
+-- La memoria compartida: el resumen y el contexto comun.
+--
+-- El ambito lo decide la sesion, no el cliente: `project:<id>` es lo
+-- compartido del proyecto y `agent:<id>` lo privado de un agente.
+CREATE TABLE IF NOT EXISTS memories (
+    id         TEXT PRIMARY KEY,
+    scope      TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    title      TEXT NOT NULL,
+    content    TEXT NOT NULL,
+    tags       TEXT NOT NULL DEFAULT '',
+    source     TEXT NOT NULL DEFAULT '',
+    author     TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"#,
+    "CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(scope);",
+    r#"
 -- La guarda del "tomar": una fila por ticket tomado.
 --
 -- No guarda estado: solo hace que dos takers no puedan tomar el mismo
