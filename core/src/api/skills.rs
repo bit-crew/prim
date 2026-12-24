@@ -260,14 +260,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn el_catalogo_embebido_tiene_las_cuatro_skills() {
+    fn el_catalogo_embebido_tiene_las_cinco_skills() {
         let catalogo = Catalogo::embebido();
         let nombres: Vec<&str> = catalogo
             .skills()
             .iter()
             .map(|skill| skill.nombre.as_str())
             .collect();
-        assert_eq!(nombres, vec!["grilling", "ingest", "research", "ticket"]);
+        assert_eq!(
+            nombres,
+            vec!["grilling", "ingest", "memory", "research", "ticket"]
+        );
     }
 
     #[test]

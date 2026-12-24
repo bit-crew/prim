@@ -1,0 +1,22 @@
+{
+  "kind": "gentle-pi.agent_model_profiles",
+  "version": 1,
+  "active": "barato",
+  "profiles": {
+    "barato": {
+      "orchestrator": { "model": "zai/glm-5.3", "thinking": "high" },
+      "gentle-ai-explore": { "model": "google/gemini-3.8-flash", "thinking": "medium" },
+      "gentle-ai-worker": { "model": "minimax/MiniMax-M3.1-Flash", "thinking": "medium" },
+      "gentle-ai-verify": { "model": "google/gemini-3.8-flash", "thinking": "medium" },
+      "jd-judge-a": { "model": "qwen-token-plan/deepseek-v4-pro", "thinking": "medium" },
+      "jd-judge-b": { "model": "qwen-token-plan/deepseek-v4-pro", "thinking": "medium" },
+      "jd-fix-agent": { "model": "minimax/MiniMax-M3.1-Flash", "thinking": "medium" },
+      "review-risk": { "model": "zai/glm-5.3", "thinking": "high" },
+      "review-resilience": { "model": "qwen-token-plan/deepseek-v4-pro", "thinking": "medium" },
+      "review-readability": { "model": "minimax/MiniMax-M3.1-Flash", "thinking": "low" },
+      "review-reliability": { "model": "qwen-token-plan/deepseek-v4-pro", "thinking": "medium" },
+      "review-refuter": { "model": "zai/glm-5.3", "thinking": "high" },
+      "review-validator": { "model": "qwen-token-plan/deepseek-v4-pro", "thinking": "medium" }
+    }
+  }
+}

@@ -6,6 +6,11 @@ Companions: [CONCEPT.md](./CONCEPT.md) (the axioms),
 [FABRIC.md](./FABRIC.md) (the data fabric),
 [GOVERNANCE.md](./GOVERNANCE.md) (permissions and access).
 
+The canon of the tickets lives in `core/content/skills/ticket/`: the Core
+serves it as the skill `ticket`, by MCP and with `prim-mcp --install-skills`
+for the runtimes that do not speak the skills extension. This document is the
+model; the canon is how it is used.
+
 ## 1. The decision, in one paragraph
 
 **Everything is events.** The ticket is an entity plus a chain of events in the

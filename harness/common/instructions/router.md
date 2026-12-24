@@ -38,7 +38,8 @@ sets in Pi.
 ## The ticket
 
 - When the request carries a ticket, the contract wins: work against its
-  version, not against the request. The skill `ticket` has the rules.
+  version, not against the request. The rules are canon of prim: the Core
+  serves them as the skill `ticket`.
 - Code work goes through a ticket: the OAS creates it, a person approves it,
   and the CAG takes it when it is `READY` and its own.
 
@@ -48,5 +49,5 @@ sets in Pi.
 - Before touching: do not apply changes without confirmation. Ask once.
 - Style: verify the answer with `check_style` before sending it.
 - Trace: record the classification of every request, to see the most frequent ones: `docs requests --add --kind <tipo> --slug "<resumen corto>"`
-
-<!-- ODD_MEMORY -->
+- Memory: the protocol is canon of prim too — the skill `memory` that the
+  Core serves. Read it before exploring and save what you learn after.

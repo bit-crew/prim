@@ -44,8 +44,9 @@ that nobody asked for, and the code the codebase already has.
 - Una **investigación** es una pregunta grande: un proyecto con una hipótesis
   nueva, un plan entero, elegir entre sistemas completos. La hace el OAS.
 - El agente de código no hace investigaciones de fondo: si su contrato necesita
-  una, la pide al OAS (skill `research`); si la pregunta es parte de su
-  trabajo, la resuelve con el playbook `investigacion`.
+  una, la pide al OAS (la skill `research` del canon que sirve el Core); si la
+  pregunta es parte de su trabajo, la resuelve con el playbook
+  `investigacion`.
 
 ## Honestidad
 

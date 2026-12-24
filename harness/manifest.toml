@@ -140,11 +140,6 @@ dir = "skills/judgment"
 scope = "cag"
 
 [[skills]]
-id = "ingest"
-dir = "skills/ingest"
-scope = "oas"
-
-[[skills]]
 id = "diagrams"
 dir = "skills/diagrams"
 scope = "common"
@@ -169,10 +164,9 @@ id = "cierre"
 dir = "skills/cierre"
 scope = "common"
 
-[[skills]]
-id = "research"
-dir = "skills/research"
-scope = "common"
+# El canon de prim (`ticket`, `research`, `ingest`, `grilling`, `memory`) no
+# se declara aca: lo publica el Core y lo instala el binario `prim-mcp`. Una
+# sola fuente, y el harness no guarda una copia.
 
 # --- Tools (the binaries an agent needs). The scope says who gets them: the
 # common ones go to everybody, the rest to the role that needs them. The
@@ -242,11 +236,6 @@ scope = "common"
 [[skills]]
 id = "odd"
 dir = "skills/odd"
-scope = "common"
-
-[[skills]]
-id = "ticket"
-dir = "skills/ticket"
 scope = "common"
 
 # Los playbooks: el tipo de trabajo decide cual carga Entry.

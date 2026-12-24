@@ -6,8 +6,13 @@
 //!
 //! `--content <ruta>` lee las skills de un directorio, en vez de las
 //! embebidas.
+//!
+//! `--install-skills <dir>` no levanta el servidor: escribe las skills del
+//! canon en `<dir>` y lista lo que escribio. Es la segunda entrega del canon:
+//! la primera es el MCP; esta es la copia que instala el harness en el
+//! runtime, hecha desde el Core y no a mano.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use prim_core::api::{http, mcp, skills, stdio};
@@ -24,6 +29,8 @@ struct Opciones {
     puerto: u16,
     /// El directorio del contenido, si lo hay.
     contenido: Option<PathBuf>,
+    /// El directorio donde se instalan las skills del canon, si lo hay.
+    instalar_skills: Option<PathBuf>,
 }
 
 /// El uso del binario.
@@ -35,7 +42,8 @@ fn uso() -> String {
      \x20 --stdio            JSON-RPC por stdin y stdout (el default)\n\
      \x20 --http             HTTP/1.1 en 127.0.0.1, en POST /mcp\n\
      \x20 --puerto <n>       el puerto del transporte HTTP (8765)\n\
-     \x20 --content <ruta>   las skills se leen de un directorio, no de las embebidas"
+     \x20 --content <ruta>   las skills se leen de un directorio, no de las embebidas\n\
+     \x20 --install-skills <dir>  escribe las skills del canon en <dir> y las lista"
         .to_string()
 }
 
@@ -57,6 +65,9 @@ fn ejecutar(args: &[String]) -> Result<(), String> {
         Some(ruta) => skills::Catalogo::de_directorio(ruta)?,
         None => skills::Catalogo::embebido(),
     };
+    if let Some(destino) = &opciones.instalar_skills {
+        return instalar_skills(&catalogo, destino);
+    }
     let store = store::open()?;
     match opciones.modo.as_str() {
         "http" => {
@@ -82,11 +93,42 @@ fn ejecutar(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// Escribe las skills del canon en un directorio.
+///
+/// Los bytes son los que el Core sirve: el digest que anuncia el MCP es el
+/// del archivo instalado. Cada skill se escribe en su carpeta, y lo que habia
+/// de antes se borra: la copia del canon no arrastra archivos viejos.
+///
+/// Por stdout sale el nombre de cada skill escrita, una por linea: el que
+/// instala el runtime usa esa lista para saber que dejo en disco.
+fn instalar_skills(catalogo: &skills::Catalogo, destino: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(destino)
+        .map_err(|e| format!("no se pudo crear {}: {e}", destino.display()))?;
+    for skill in catalogo.skills() {
+        let carpeta = destino.join(&skill.nombre);
+        let _ = std::fs::remove_dir_all(&carpeta);
+        std::fs::create_dir_all(&carpeta)
+            .map_err(|e| format!("no se pudo crear {}: {e}", carpeta.display()))?;
+        for archivo in &skill.archivos {
+            let path = carpeta.join(&archivo.ruta);
+            if let Some(padre) = path.parent() {
+                std::fs::create_dir_all(padre)
+                    .map_err(|e| format!("no se pudo crear {}: {e}", padre.display()))?;
+            }
+            std::fs::write(&path, &archivo.bytes)
+                .map_err(|e| format!("no se pudo escribir {}: {e}", path.display()))?;
+        }
+        println!("{}", skill.nombre);
+    }
+    Ok(())
+}
+
 /// Lee las opciones de la línea de comandos.
 fn parsear(args: &[String]) -> Result<Opciones, String> {
     let mut modo = "stdio".to_string();
     let mut puerto = PUERTO_POR_DEFECTO;
     let mut contenido: Option<PathBuf> = None;
+    let mut instalar_skills: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -107,6 +149,13 @@ fn parsear(args: &[String]) -> Result<Opciones, String> {
                     .ok_or_else(|| "falta la ruta del contenido".to_string())?;
                 contenido = Some(PathBuf::from(valor));
             }
+            "--install-skills" => {
+                i += 1;
+                let valor = args
+                    .get(i)
+                    .ok_or_else(|| "falta el directorio de instalacion".to_string())?;
+                instalar_skills = Some(PathBuf::from(valor));
+            }
             "-h" | "--help" => {
                 println!("{}", uso());
                 std::process::exit(0);
@@ -119,5 +168,6 @@ fn parsear(args: &[String]) -> Result<Opciones, String> {
         modo,
         puerto,
         contenido,
+        instalar_skills,
     })
 }

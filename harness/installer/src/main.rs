@@ -35,13 +35,23 @@ const RELEASE_BASE: &str = "https://github.com/bit-crew/prim/releases/download/l
 /// (repo, skill-name-or-"*")
 /// Las skills externas que el harness instala en la maquina.
 ///
-/// `grill-me` y `grilling` son la pareja: `grill-me` es la entrada que dispara
-/// la persona y `grilling` el procedimiento que llama. Instalar solo el
-/// procedimiento dejaba la entrada colgada.
+/// `grill-me` es la entrada que dispara la persona. El procedimiento que esa
+/// entrada llama (`grilling`) es canon de prim: lo publica el Core y lo
+/// instala el propio Core, asi que la copia del marketplace ya no se instala.
 ///
 /// Quien las usa lo deciden las instrucciones: la entrevista es del OAS, y el
 /// agente de codigo no entrevista (pregunta una vez o escala por el ticket).
 const EXTERNAL_SKILLS: &[(&str, &str)] = &[
+    ("mattpocock/skills", "grill-me"),
+    ("DietrichGebert/ponytail", "ponytail"),
+];
+
+/// Todas las skills externas, incluidas las que ya no se instalan.
+///
+/// El desinstalador usa esta lista: una copia vieja de `grilling` (la del
+/// marketplace, de antes de que el canon lo sirviera el Core) tiene que
+/// poder limpiarse igual.
+const EXTERNAL_SKILLS_TODAS: &[(&str, &str)] = &[
     ("mattpocock/skills", "grill-me"),
     ("mattpocock/skills", "grilling"),
     ("DietrichGebert/ponytail", "ponytail"),
@@ -141,6 +151,11 @@ fn run_skills_only() -> io::Result<()> {
                         .iter()
                         .map(|agent| agent.id.clone())
                         .collect();
+                    // El canon lo escribe el binario del Core: sin el, las
+                    // skills del canon no llegan al runtime.
+                    if let Err(reason) = install_tool("prim-mcp", "prim-mcp") {
+                        err(&format!("{reason} (continuo)."));
+                    }
                     let _ = install_skills(&dest, &manifest, &content, &agents);
                 }
                 Err(message) => err(&format!("{message} (continuo).")),
@@ -342,8 +357,9 @@ pub(crate) fn install_tool(id: &str, asset: &str) -> Result<(), String> {
 
 /// Installs the own + external skills into `dest`.
 ///
-/// The own skills are the ones of every agent that was installed; the external
-/// ones (from their sources) belong to the coding agent.
+/// The own skills are the ones of every agent that was installed; the canon
+/// comes from the Core; the external ones (from their sources) belong to the
+/// coding agent.
 pub(crate) fn install_skills(
     dest: &Path,
     manifest: &Manifest,
@@ -351,11 +367,104 @@ pub(crate) fn install_skills(
     installed: &[String],
 ) -> io::Result<()> {
     install_own_skills(dest, manifest, source, installed)?;
+    install_canonical_skills(dest);
     if installed.iter().any(|id| id == agent::PI_AGENT) {
         ensure_node();
         install_external_skills();
     }
     Ok(())
+}
+
+/// Installs the canon of prim: the skills the Core publishes.
+///
+/// The canon is not copied from the harness: the `prim-mcp` binary writes it,
+/// because the Core is its source. The bytes are the ones the Core serves by
+/// MCP, so the digest of the installed copy is the digest of the canon.
+///
+/// The binary lists what it wrote: that list is what goes into the receipt,
+/// so the uninstall removes exactly what was installed.
+fn install_canonical_skills(dest: &Path) {
+    let Some(bin) = prim_mcp_bin() else {
+        err("no se encontro prim-mcp; el canon no se instalo (continuo).");
+        return;
+    };
+    let Ok(output) = Command::new(&bin)
+        .arg("--install-skills")
+        .arg(dest)
+        .output()
+    else {
+        err("no se pudo ejecutar prim-mcp; el canon no se instalo (continuo).");
+        return;
+    };
+    if !output.status.success() {
+        err("prim-mcp no pudo escribir el canon (continuo).");
+        return;
+    }
+    let lista = String::from_utf8_lossy(&output.stdout).into_owned();
+    let mut n = 0;
+    for nombre in lista.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if !nombre
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        {
+            continue;
+        }
+        let dir = dest.join(nombre);
+        if !dir.is_dir() {
+            continue;
+        }
+        recordar_arbol(&dir);
+        n += 1;
+    }
+    log(&format!(
+        "{n} skills del canon instaladas en {}",
+        dest.display()
+    ));
+}
+
+/// The binary of the Core: the one that writes the canon.
+///
+/// It lives in `~/.local/bin` (the installer installs it as a tool) or
+/// somewhere on the PATH.
+fn prim_mcp_bin() -> Option<PathBuf> {
+    if let Some(home) = dirs::home_dir() {
+        let path = home.join(".local/bin/prim-mcp");
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|dir| dir.join("prim-mcp"))
+        .find(|p| p.is_file())
+}
+
+/// Records in the receipt what was written.
+///
+/// The files go first and the folder last: the uninstall removes the files
+/// and then the folder, which is empty by then.
+fn recordar_arbol(dir: &Path) {
+    let mut archivos = Vec::new();
+    recorrer_archivos(dir, &mut archivos);
+    for archivo in archivos {
+        receipt::record_file(&archivo);
+    }
+    receipt::record_dir(dir);
+}
+
+/// The files under a directory, recursively.
+fn recorrer_archivos(dir: &Path, salida: &mut Vec<PathBuf>) {
+    let Ok(entradas) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entrada in entradas.filter_map(|entrada| entrada.ok()) {
+        let path = entrada.path();
+        if path.is_dir() {
+            recorrer_archivos(&path, salida);
+        } else {
+            salida.push(path);
+        }
+    }
 }
 
 /// The embedding model: multilingual, small, Apache-2.0 (MIT for the model).
@@ -701,13 +810,15 @@ fn run_update() -> io::Result<()> {
 /// removes exactly that, and leaves alone what changed since the install.
 ///
 /// The external skills go through the skills CLI: they are installed from
-/// their own source, so their own command removes them.
+/// their own source, so their own command removes them. The list is the full
+/// one: a skill that the installer no longer installs can still have a copy
+/// left over from an earlier install.
 fn run_uninstall() -> io::Result<()> {
     let home = dirs::home_dir().ok_or_else(|| io::Error::other("sin HOME"))?;
 
     // External skills: remove by name via the skills CLI.
     if has_npx() {
-        for (_, skill) in EXTERNAL_SKILLS {
+        for (_, skill) in EXTERNAL_SKILLS_TODAS {
             log(&format!("Quitando skill externa {skill}..."));
             let _ = run_npx(&["-y", "skills", "remove", skill, "--yes"]);
         }
@@ -924,6 +1035,24 @@ mod tests {
             let got = parse_agents(list);
             let expected: Vec<String> = expected.iter().map(|x| x.to_string()).collect();
             assert_eq!(got, expected, "{name}");
+        }
+    }
+
+    /// El canon de prim no tiene copias en el harness.
+    ///
+    /// Las skills del canon las publica el Core y las instala el propio Core
+    /// (`prim-mcp --install-skills`). El harness guarda solo las suyas: si una
+    /// copia vuelve a aparecer, hay dos fuentes para la misma regla.
+    #[test]
+    fn el_harness_no_guarda_copias_del_canon() {
+        let canon = ["ticket", "research", "ingest", "grilling", "memory"];
+        for skill in canon {
+            let ruta = Path::new("../skills").join(skill);
+            assert!(
+                !ruta.exists(),
+                "el canon {skill} tiene una copia en el harness: {}",
+                ruta.display()
+            );
         }
     }
 

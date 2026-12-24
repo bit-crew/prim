@@ -24,8 +24,8 @@ responde. Sin informe, sin secciones, sin plantilla.
 
 Si la consulta termina siendo una investigación —un proyecto con una hipótesis
 nueva, un plan entero, elegir entre sistemas completos—, **no la sigas de punta
-a punta**: pedile la investigación al OAS (skill `research`) y seguí con lo
-que estabas haciendo.
+a punta**: pedile la investigación al OAS (la skill `research` del canon que
+sirve el Core) y seguí con lo que estabas haciendo.
 
 ## Reglas
 
@@ -35,7 +35,7 @@ que estabas haciendo.
   respuesta valida.
 - Si la consulta revela algo que **otro agente va a necesitar** (una convención
   del repo, un documento externo), va al repo o al RAG: mira la skill
-  `research`.
+  `research` del canon.
 
 ## Herramientas
 

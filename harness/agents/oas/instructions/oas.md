@@ -23,9 +23,10 @@ inclusion: always
 
 ## El trabajo
 
-- **El ticket es el contrato** con el agente de código y con las personas. La
-  skill `ticket` tiene los estados, quién puede hacer cada transición y los
-  comandos: leela antes de tocar un ticket.
+- **El ticket es el contrato** con el agente de código y con las personas. Las
+  reglas —los estados, quién puede hacer cada transición, los comandos— están
+  en el canon de prim: el Core las sirve como la skill `ticket`. Leelas antes
+  de tocar un ticket.
 - **El modelo vive en el core**: `core/docs/TICKETS.md`. Un ticket es una
   entidad y una cadena de eventos, y el contrato es un documento versionado.
   No lo reescribas: consultalo.
@@ -40,9 +41,9 @@ inclusion: always
   tickets de código, infra o host los aprueba siempre una persona.
 - **La definición**: entrevistá a la persona hasta que el ticket quede claro y
   verificable —criterios de aceptación, cada uno con su comprobación— y fijá
-  el ejecutor según capacidades y permisos. La skill `grilling` tiene el
-  procedimiento —preguntas por rondas, cada una con respuesta recomendada— y la
-  persona lo dispara con `grill-me`.
+  el ejecutor según capacidades y permisos. El procedimiento —las rondas, la
+  frontera, la respuesta recomendada— está en el canon: la skill `grilling`
+  que sirve el Core. La persona lo dispara con `grill-me`.
 - **El contrato es tuyo**: si cambia el alcance, los criterios o las
   restricciones, publicás una versión nueva. El ejecutor se detiene en un
   punto seguro y vos decidís si sigue, rehace o cancela.
@@ -57,13 +58,15 @@ inclusion: always
   mandalo a su destino.
 - No los dejes "ahí porque sí": o entran al RAG o se descartan con una razón.
 - El original es evidencia y se guarda una vez (content-addressed); el
-  Markdown es la fuente de verdad. La skill `ingest` tiene el procedimiento.
+  Markdown es la fuente de verdad. El procedimiento está en el canon: la skill
+  `ingest` que sirve el Core.
 
 ## La investigación
 
 - Cuando llegue una petición de investigación —de un canal o del agente de
-  código—, la hacés vos. La skill `research` tiene el procedimiento, la
-  plantilla y el ciclo del trabajo pendiente (`docs jobs`).
+  código—, la hacés vos. El procedimiento, la plantilla y el ciclo del trabajo
+  pendiente (`docs jobs`) están en el canon: la skill `research` que sirve el
+  Core.
 - **El resultado va al RAG**: lo ingerís con `docs ingest` y queda consultable
   por los dos agentes.
 - **Al repo va solo lo que aplica al código**: una convención, un comando, una

@@ -102,9 +102,11 @@ staged="$(mktemp)"
 trap 'rm -f "$staged"' EXIT
 
 # 1. Las skills: el formato.
+# El canon de prim vive en core/content/skills y tiene el mismo formato:
+# frontmatter con name y description, y el nombre del directorio es el name.
 if checker="$(find_tool check_skill)"; then
     git diff --cached --name-only --diff-filter=ACMR -- \
-        'harness/skills' 'harness/common/skills' 'harness/agents' > "$staged"
+        'harness/skills' 'harness/common/skills' 'harness/agents' 'core/content/skills' > "$staged"
     n=0
     while IFS= read -r file; do
         [ -n "$file" ] || continue

@@ -2310,7 +2310,7 @@ mod tests {
 
     #[test]
     fn la_skill_documenta_los_mismos_estados() {
-        let skill = include_str!("../../../harness/skills/ticket/SKILL.md");
+        let skill = include_str!("../../../core/content/skills/ticket/SKILL.md");
         for estado in ESTADOS {
             assert!(
                 skill.contains(estado),

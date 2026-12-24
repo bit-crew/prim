@@ -763,3 +763,21 @@ gate en verde en cada uno. Cada commit deja el sistema funcionando.
   ejemplo los estilos, colores, etc". Queda como la seccion 2.12: el canon en el
   MCP, la capa de la empresa en su configuracion (con el tema visual en el
   medio de la resolucion), y la regla de que el canon es el piso.
+
+- L6 (2026-12-17, parent): M4 — el canon de prim queda en un solo lugar: el
+  Core. Las copias del harness (`harness/skills/ticket`, `harness/skills/research`
+  y `harness/skills/ingest`) se borran; el canon vive en `core/content/skills/`
+  y lo publica el Core. El `grilling` del marketplace ya no se instala (el Core
+  sirve el suyo): la lista de skills externas se parte en la que se instala y la
+  que se limpia al desinstalar, para que una copia vieja se pueda borrar. El
+  canon llega al runtime por dos caminos: el MCP y `prim-mcp --install-skills
+  <dir>`, que escribe los mismos bytes que el Core sirve, asi que los digests
+  coinciden; el installer lo llama y lo que escribo queda en el receipt, para
+  que el uninstall borre exactamente eso. El protocolo de memoria deja de
+  inyectarse (salen el marcador `<!-- ODD_MEMORY -->` y `ODD_MEMORY_STEPS`) y
+  pasa al canon como la skill `memory`. El bloque permanente del OAS queda con
+  punteros al Core, no con las reglas. El hook de pre-commit revisa tambien las
+  skills del canon. Quedaron cuatro lugares fuera de las superficies
+  autorizadas que apuntaban a las copias: el `include_str!` del guard de
+  desincronizacion (en el dominio del Core y en el tool `docs`) y las dos
+  expectativas del catalogo de skills del Core, que ahora son cinco.

@@ -577,12 +577,11 @@ fn resolve_agents(manifest: &Manifest, wanted: &[String]) -> Vec<String> {
     }
 }
 
-/// The body of the managed block: the agent instructions, with the Memory
-/// Protocol placeholder already replaced by its text.
+/// The body of the managed block: the agent instructions.
 ///
-/// The Memory Protocol travels with the instructions on purpose: it is the
-/// fallback for the subagents, which the gentle-engram README says do not get
-/// the protocol injected in the prompt.
+/// The Memory Protocol is not injected here anymore: it is canon of prim, a
+/// skill of the Core (`memory`), and the Core serves it like the rest of the
+/// canon.
 fn instruction_body(manifest: &Manifest, content: &Path) -> String {
     let Some(agent) = manifest.agent(PI_AGENT) else {
         return String::new();
@@ -595,7 +594,7 @@ fn instruction_body(manifest: &Manifest, content: &Path) -> String {
             continue;
         };
         let text = strip_frontmatter(&raw);
-        body.push_str(&text.replace("<!-- ODD_MEMORY -->\n", ODD_MEMORY_STEPS));
+        body.push_str(&text);
         body.push_str("\n\n");
     }
     body
@@ -768,12 +767,6 @@ pub(crate) fn clone_content() -> Option<PathBuf> {
         None
     }
 }
-
-/// The Memory Protocol steps that replace the placeholder in the ODD.
-const ODD_MEMORY_STEPS: &str = "\
-   Before exploring, query your persistent memory (Engram) for relevant prior\n\
-   decisions, conventions and bugs, so context accumulates across sessions\n\
-   instead of resetting. After significant work, save the decision or learning.\n\n";
 
 /// Keeps Engram LOCAL only (intent assertion; local is the default).
 fn ensure_engram_local() {
@@ -1044,16 +1037,16 @@ role = "oas"
         assert!(!source.contains(&marker), "el builtin queda activo");
     }
 
-    /// The instruction body carries the Memory Protocol: the placeholder of
-    /// the document is replaced when writing, so the own ODD travels with its
-    /// memory policy.
+    /// The instruction body does not inject the Memory Protocol anymore: the
+    /// protocol is canon of prim, a skill of the Core, and not a text that
+    /// the installer writes into the instructions.
     #[test]
-    fn the_instruction_body_carries_the_memory_protocol() {
+    fn the_instruction_body_does_not_inject_the_memory_protocol() {
         let base = scratch("instruction-body");
         std::fs::create_dir_all(base.join("common/instructions")).expect("dir");
         std::fs::write(
             base.join("common/instructions/router.md"),
-            "---\nname: router\n---\n\nSteps.\n<!-- ODD_MEMORY -->\nMore.\n",
+            "---\nname: router\n---\n\nSteps.\nMore.\n",
         )
         .expect("router.md");
         std::fs::write(
@@ -1066,12 +1059,12 @@ role = "oas"
         let body = instruction_body(&manifest, &base);
 
         assert!(
-            !body.contains("<!-- ODD_MEMORY -->"),
-            "el placeholder se reemplaza: {body}"
+            body.contains("Steps."),
+            "el texto de la instruccion va: {body}"
         );
         assert!(
-            body.contains(ODD_MEMORY_STEPS),
-            "el Memory Protocol va adentro del ODD"
+            !body.contains("Before exploring"),
+            "el instalador ya no inyecta el Memory Protocol: {body}"
         );
         let _ = std::fs::remove_dir_all(&base);
     }
