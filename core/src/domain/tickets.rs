@@ -498,7 +498,10 @@ fn solo(actor: &str, quien: &str, motivo: &str) -> Result<(), String> {
 /// La máquina dice quién puede cada transición por rol; acá va lo que la
 /// máquina no sabe: quién es la persona, en qué proyecto está y a qué grupo
 /// pertenece.
-fn permiso_transicion(ctx: &Contexto, ticket: &Ticket, destino: &str) -> Result<(), String> {
+///
+/// Es público porque la interfaz —el MCP, el HTTP— lo llama: el permiso se
+/// aplica en el backend, no en el agente que pregunta.
+pub fn permiso_transicion(ctx: &Contexto, ticket: &Ticket, destino: &str) -> Result<(), String> {
     match ctx.actor.role.as_str() {
         "oas" | "auto" => Ok(()),
         "cag" => {
@@ -565,7 +568,10 @@ fn permiso_transicion(ctx: &Contexto, ticket: &Ticket, destino: &str) -> Result<
 }
 
 /// El permiso de abrir un ticket en un proyecto.
-fn permiso_abrir(ctx: &Contexto, proyecto: &str, rol: &str) -> Result<(), String> {
+///
+/// Es público porque la interfaz —el MCP, el HTTP— lo llama: la regla de
+/// quién abre un ticket es del dominio, no del agente que pregunta.
+pub fn permiso_abrir(ctx: &Contexto, proyecto: &str, rol: &str) -> Result<(), String> {
     match ctx.actor.role.as_str() {
         "oas" => Ok(()),
         "cag" => Err("abrir un ticket es del OAS o de una persona".to_string()),
@@ -590,7 +596,9 @@ fn permiso_abrir(ctx: &Contexto, proyecto: &str, rol: &str) -> Result<(), String
 }
 
 /// El permiso de comentar: el que puede ver el ticket puede comentar.
-fn permiso_comentar(ctx: &Contexto, ticket: &Ticket) -> Result<(), String> {
+///
+/// Es público porque la interfaz —el MCP, el HTTP— lo llama.
+pub fn permiso_comentar(ctx: &Contexto, ticket: &Ticket) -> Result<(), String> {
     if ctx.puede_ver(ticket) {
         Ok(())
     } else {
@@ -694,6 +702,237 @@ fn permiso_relacion(ctx: &Contexto, ticket: &Ticket) -> Result<(), String> {
         return Ok(());
     }
     permiso_bloquear(ctx, ticket)
+}
+
+// ---------------------------------------------------------------------------
+// La validación del contrato.
+// ---------------------------------------------------------------------------
+
+/// El resultado de validar un contrato: lo que le falta.
+///
+/// Solo informa: no cambia el comportamiento de nada, no escribe y no juzga
+/// el trabajo. La decisión de si el contrato está bien es del OAS.
+#[derive(Debug, Clone, Default)]
+pub struct Validacion {
+    /// Si el contrato cumple los criterios del estándar.
+    pub ok: bool,
+    /// Lo que le falta: cada punto, con su motivo.
+    pub faltantes: Vec<String>,
+}
+
+/// Las secciones que el contrato tiene que tener.
+///
+/// Son las de la plantilla del ticket: el estándar del contrato, en una
+/// lista. La plantilla es la fuente; esta lista es la que el código consulta,
+/// para que la validación no dependa de leer un archivo.
+const SECCIONES_DEL_CONTRATO: &[&str] = &[
+    "Problema / necesidad",
+    "Resultado esperado",
+    "Alcance",
+    "Fuera de alcance",
+    "Criterios de aceptación",
+    "Contexto y evidencia",
+    "Restricciones",
+    "Dependencias",
+    "Decisiones pendientes",
+    "Información técnica",
+    "Referencias",
+];
+
+/// Valida un contrato contra los criterios del estándar.
+///
+/// No cambia nada: informa qué le falta al contrato para estar bien. La
+/// decisión es del OAS, que es quien define.
+pub fn validar_contrato(contrato: &str) -> Validacion {
+    let mut faltantes = Vec::new();
+    if contrato.trim().is_empty() {
+        faltantes.push("el contrato está vacío".to_string());
+        return Validacion {
+            ok: false,
+            faltantes,
+        };
+    }
+    // El título: un encabezado de nivel 1.
+    if !contrato
+        .lines()
+        .any(|linea| linea.trim_start().starts_with("# "))
+    {
+        faltantes.push("falta el título (un encabezado de nivel 1)".to_string());
+    }
+    // Los datos: el tipo, el ejecutor y el riesgo.
+    for dato in ["Tipo:", "Ejecutor:", "Riesgo:"] {
+        if !contrato.lines().any(|linea| {
+            let texto = linea
+                .trim_start()
+                .trim_start_matches(['-', '*'])
+                .trim_start();
+            texto.starts_with(dato)
+        }) {
+            faltantes.push(format!("falta el dato «{dato}»"));
+        }
+    }
+    // Las secciones del estándar.
+    for seccion in SECCIONES_DEL_CONTRATO {
+        if !tiene_seccion(contrato, seccion) {
+            faltantes.push(format!("falta la sección «{seccion}»"));
+        }
+    }
+    // Y un criterio de aceptación con su comprobación: sin comprobación, el
+    // criterio no se puede verificar.
+    if !tiene_criterio_con_comprobacion(contrato) {
+        faltantes.push("falta un criterio de aceptación con su comprobación".to_string());
+    }
+    Validacion {
+        ok: faltantes.is_empty(),
+        faltantes,
+    }
+}
+
+/// Si el contrato tiene la sección dada.
+///
+/// La comparación no distingue mayúsculas, acentos ni signos: el título de
+/// la sección se busca tal cual, pero escrito como lo escriba quien redacta.
+fn tiene_seccion(contrato: &str, seccion: &str) -> bool {
+    let buscada = comparable(seccion);
+    contrato.lines().any(|linea| {
+        let titulo = linea.trim_start_matches('#').trim();
+        comparable(titulo) == buscada
+    })
+}
+
+/// Si hay un criterio de aceptación con su comprobación.
+///
+/// El criterio es un número y un punto; la comprobación es la línea que lo
+/// acompaña.
+fn tiene_criterio_con_comprobacion(contrato: &str) -> bool {
+    let mut hay_criterio = false;
+    let mut hay_comprobacion = false;
+    let mut dentro = false;
+    for linea in contrato.lines() {
+        if linea.trim_start().starts_with("## ") {
+            let titulo = linea.trim_start().trim_start_matches('#').trim();
+            dentro = comparable(titulo) == comparable("Criterios de aceptación");
+            continue;
+        }
+        if !dentro {
+            continue;
+        }
+        let texto = linea.trim_start();
+        if texto.starts_with('-') || texto.starts_with('*') {
+            let texto = texto.trim_start_matches(['-', '*']).trim_start();
+            if comparable(&texto[..texto.find(':').unwrap_or(texto.len())])
+                == comparable("Comprobación")
+            {
+                hay_comprobacion = true;
+            }
+            continue;
+        }
+        // Un criterio: un número y un punto.
+        if let Some((numero, _)) = texto.split_once(". ") {
+            if !numero.is_empty() && numero.chars().all(|c| c.is_ascii_digit()) {
+                hay_criterio = true;
+            }
+        }
+    }
+    hay_criterio && hay_comprobacion
+}
+
+/// El texto comparable: sin mayúsculas, sin acentos y con un solo espacio
+/// entre las palabras.
+fn comparable(texto: &str) -> String {
+    let mut out = String::new();
+    for c in texto.chars() {
+        let c = match c {
+            'á' | 'Á' => 'a',
+            'é' | 'É' => 'e',
+            'í' | 'Í' => 'i',
+            'ó' | 'Ó' => 'o',
+            'ú' | 'Ú' => 'u',
+            'ü' | 'Ü' => 'u',
+            'ñ' | 'Ñ' => 'n',
+            'ç' | 'Ç' => 'c',
+            otro => otro,
+        };
+        if c.is_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(' ');
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+// ---------------------------------------------------------------------------
+// El roster: la búsqueda.
+// ---------------------------------------------------------------------------
+
+/// Una persona del roster, con su nombre visible.
+///
+/// La identidad es el id de Discord: el nombre cambia, el id no. El rol va
+/// aparte: el rol manda en las reglas y la identidad cuenta en la traza.
+#[derive(Debug, Clone)]
+pub struct PersonaRoster {
+    /// El id de Discord: la identidad.
+    pub id: String,
+    /// El nombre visible.
+    pub nombre: String,
+    /// El rol de trabajo.
+    pub rol: String,
+    /// El equipo.
+    pub equipo: String,
+}
+
+/// Las personas del roster que matchean el texto.
+///
+/// El texto se busca en el nombre, en el id y en el rol: el nombre es lo que
+/// la gente dice y el id es la identidad. Un texto vacío las trae a todas.
+pub fn buscar_personas(store: &Store, texto: &str) -> Result<Vec<PersonaRoster>, String> {
+    let filas = store.query(
+        "SELECT entity_id, name, feature_json FROM entities WHERE kind IN ('worker', 'person') ORDER BY name ASC",
+        &[],
+    )?;
+    let buscada = texto.trim().to_lowercase();
+    let mut personas = Vec::new();
+    for fila in &filas {
+        let entity_id = fila[0].as_str().unwrap_or_default();
+        let nombre = fila[1].as_str().unwrap_or_default();
+        let features: serde_json::Value =
+            serde_json::from_str(fila[2].as_str().unwrap_or("{}")).unwrap_or_default();
+        let del_json = features
+            .get("discord_id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let id = if del_json.is_empty() {
+            entity_id
+                .strip_prefix("worker:")
+                .or_else(|| entity_id.strip_prefix("person:"))
+                .unwrap_or(entity_id)
+        } else {
+            del_json
+        };
+        let rol = features
+            .get("role")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let equipo = features
+            .get("team")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let coincide = buscada.is_empty()
+            || nombre.to_lowercase().contains(&buscada)
+            || id.to_lowercase().contains(&buscada)
+            || rol.to_lowercase().contains(&buscada);
+        if !coincide {
+            continue;
+        }
+        personas.push(PersonaRoster {
+            id: id.to_string(),
+            nombre: nombre.to_string(),
+            rol: rol.to_string(),
+            equipo: equipo.to_string(),
+        });
+    }
+    Ok(personas)
 }
 
 // ---------------------------------------------------------------------------
@@ -2522,5 +2761,84 @@ mod tests {
             .expect("proyecto");
         let ctx = contexto_de(&store, "111");
         assert!(permiso_transicion(&ctx, &codigo, "APPROVED").is_ok());
+    }
+
+    // -----------------------------------------------------------------------
+    // La validación del contrato y la búsqueda del roster.
+    // -----------------------------------------------------------------------
+
+    /// Un contrato con todo lo que el estándar pide.
+    fn contrato_completo() -> String {
+        let mut texto = String::from("# Agregar el comando de tickets\n\n");
+        texto.push_str("- Tipo: `codigo`\n- Ejecutor: `cag`\n- Riesgo: `bajo`\n\n");
+        for seccion in SECCIONES_DEL_CONTRATO {
+            texto.push_str(&format!("## {seccion}\n\n"));
+            if *seccion == "Criterios de aceptación" {
+                // El criterio va dentro de su sección: es lo que se verifica.
+                texto.push_str("1. El comando existe.\n   - Comprobación: `cargo test`\n\n");
+            } else {
+                texto.push_str("Texto de la sección.\n\n");
+            }
+        }
+        texto
+    }
+
+    #[test]
+    fn un_contrato_completo_no_le_falta_nada() {
+        let validacion = validar_contrato(&contrato_completo());
+        assert!(validacion.ok, "{:?}", validacion.faltantes);
+        assert!(validacion.faltantes.is_empty());
+    }
+
+    #[test]
+    fn un_contrato_vacio_no_pasa() {
+        let validacion = validar_contrato("   ");
+        assert!(!validacion.ok);
+        assert_eq!(validacion.faltantes.len(), 1);
+        assert!(validacion.faltantes[0].contains("vacío"));
+    }
+
+    #[test]
+    fn un_contrato_sin_criterios_no_pasa() {
+        let validacion = validar_contrato("# Un título\n\n## Alcance\n\nTexto.\n");
+        assert!(!validacion.ok);
+        assert!(
+            validacion
+                .faltantes
+                .iter()
+                .any(|falta| falta.contains("Criterios de aceptación")),
+            "{:?}",
+            validacion.faltantes
+        );
+        assert!(
+            !validacion
+                .faltantes
+                .iter()
+                .any(|falta| falta.contains("«Alcance»")),
+            "{:?}",
+            validacion.faltantes
+        );
+    }
+
+    #[test]
+    fn la_busqueda_del_roster_encuentra_a_la_persona() {
+        let store = base("roster-buscar");
+        roster(&store, "111", "developer", "alpha");
+        ticket_store::upsert_persona(&store, "222", "Beto", "diseñador", Some("core"))
+            .expect("no se pudo escribir");
+
+        let por_nombre = buscar_personas(&store, "beto").expect("busqueda");
+        assert_eq!(por_nombre.len(), 1);
+        assert_eq!(por_nombre[0].id, "222");
+        assert_eq!(por_nombre[0].rol, "diseñador");
+
+        // Por rol también: el rol es parte de lo que la gente dice.
+        let por_rol = buscar_personas(&store, "developer").expect("busqueda");
+        assert_eq!(por_rol.len(), 1);
+        assert_eq!(por_rol[0].id, "111");
+
+        // Y una persona que no está no aparece.
+        let nadie = buscar_personas(&store, "zeta").expect("busqueda");
+        assert!(nadie.is_empty());
     }
 }

@@ -12,4 +12,5 @@
 // el Core para que las interfaces no dependan de ella.
 pub use anydoc;
 
+pub mod api;
 pub mod domain;

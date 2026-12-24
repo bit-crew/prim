@@ -399,6 +399,45 @@ que va cuando lo demas ya esta.
 | `core/docs/` | **El Core** | Se corrige lo que contradice el codigo |
 | `rig/`, `files/` | **El host** | Sin cambios |
 
+### 2.12 El canon de prim y la capa de la empresa
+
+Dos capas, con una regla clara decedence: **el canon es el piso, la capa de
+la empresa es la extension**.
+
+**El canon de prim** (lo que el Core publica por el MCP, sin excepciones):
+
+| Que | Como se sirve |
+|---|---|
+| El formato del ticket y su plantilla | `standard://ticket`, `template://ticket` |
+| La definicion de una investigacion y de un ticket | `standard://ticket`, `standard://investigation` |
+| La maquina de estados, los estados, las transiciones y quien puede que | `policy://tickets` (de las constantes del codigo) |
+| Las preguntas para definir bien un requerimiento, con el metodo de la entrevista | La skill `grilling` (por la extension de skills) y el prompt `interview` |
+| Los procedimientos: investigar, ingerir, gestionar un ticket | Las skills `research`, `ingest`, `ticket` |
+| El tema visual por defecto | `theme://default` |
+
+**La capa de la empresa** (lo que cada empresa cambia, facil y sin tocar el
+canon): vive en su configuracion, no en el codigo.
+
+| Que | Donde |
+|---|---|
+| Los roles, los equipos, los proyectos, el PO, los canales | El archivo de configuracion de la organizacion |
+| **Los estilos y los colores** | El tema de la empresa, en su configuracion |
+| Sus propias skills y sus propias preguntas | Su repositorio o su configuracion, servidas como skills propias del Core |
+| Las reglas del equipo y del proyecto | El repositorio del proyecto |
+
+**El tema se resuelve en tres pasos**, y el del medio es nuevo:
+
+1. `<proyecto>/.harness/theme.yaml`: el override del proyecto. Gana.
+2. El tema de la empresa, que el Core sirve (`theme://company`).
+3. El tema por defecto de prim (`theme://default`).
+
+Hoy el orden es proyecto y default (`harness/tools/visual/src/lib.rs:85-90`): el
+paso 2 mete a la empresa en el medio, sin tocar el formato del archivo.
+
+**La regla de precedencia, en una frase**: el canon fija el minimo (los estados,
+los permisos, el formato); la empresa puede endurecerlo o extenderlo (mas
+aprobaciones, mas preguntas, su estilo), nunca aflojarlo.
+
 ### 2.11 El alta de una organizacion (el flujo que pidio el dueno)
 
 | # | Quien | Que pasa |
@@ -677,6 +716,8 @@ es un Worker protegido por Cloudflare Access, con Tailscale para la red**.
   Puede endurecer el estandar; nunca aflojarlo. El validador dice cual garantia
   contradice.
 - `agent.steering` pasa a ser real: lo define el Core, lo consume el adapter.
+- El tema visual: el orden de resolucion pasa a ser proyecto, empresa, canon
+  (2.12). La empresa lo cambia en su configuracion, sin tocar el canon.
 - **Aceptacion**: los tests de precedencia y de validacion; el installer
   resuelve por nivel y deja una sola skill por nombre; el receipt sigue exacto.
 
@@ -713,3 +754,12 @@ gate en verde en cada uno. Cada commit deja el sistema funcionando.
   que un cliente MCP cualquiera recibe el metodo del OAS sin tener las skills
   instaladas. El OAS conserva el criterio; el Core, las reglas y los
   procedimientos.
+
+- L5 (2026-12-17, user): el reparto final pedido — "hay cosas que son propias
+  de prim, como el formato de los tickets, la definicion de una investigacion
+  y de un ticket, la maquina de estados, las preguntas para definir bien el
+  requerimiento con grill me, etc, y estas todas van en el MCP. Otras cosas van
+  de acuerdo a cada empresa y seria ideal que se pueda modificar facilmente, por
+  ejemplo los estilos, colores, etc". Queda como la seccion 2.12: el canon en el
+  MCP, la capa de la empresa en su configuracion (con el tema visual en el
+  medio de la resolucion), y la regla de que el canon es el piso.

@@ -42,6 +42,7 @@ jobs:
             asset_docs: docs-x86_64-linux
             asset_embed: embed-x86_64-linux
             asset_check_style: check_style-x86_64-linux
+            asset_prim_mcp: prim-mcp-x86_64-linux
             apt_musl: ""
     runs-on: ${{ matrix.runner }}
     steps:
@@ -57,7 +58,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ${{ matrix.apt_musl }}
 
       - name: Build release (${{ matrix.target }})
-        run: cargo build --release -p harness-install -p visual -p docs -p embed -p check_style --target ${{ matrix.target }}
+        run: cargo build --release -p harness-install -p visual -p docs -p embed -p check_style -p prim-core --bin prim-mcp --target ${{ matrix.target }}
 
       - name: Smoke test (binaries execute and link)
         run: |
@@ -66,15 +67,18 @@ jobs:
           DOCS="$(pwd)/target/${{ matrix.target }}/release/docs"
           EMBED="$(pwd)/target/${{ matrix.target }}/release/embed"
           CHECK_STYLE="$(pwd)/target/${{ matrix.target }}/release/check_style"
+          PRIM_MCP="$(pwd)/target/${{ matrix.target }}/release/prim-mcp"
           test -x "$BIN"
           test -x "$VISUAL"
           test -x "$DOCS"
           test -x "$EMBED"
           test -x "$CHECK_STYLE"
+          test -x "$PRIM_MCP"
           "$VISUAL" --help
           "$DOCS" --help
           "$EMBED" --help
           "$CHECK_STYLE" --help
+          "$PRIM_MCP" --help
 
       - name: Stage artifacts + checksums
         run: |
@@ -98,6 +102,10 @@ jobs:
           cp "$OUT" "${{ matrix.asset_check_style }}"
           sha256sum "${{ matrix.asset_check_style }}" > "${{ matrix.asset_check_style }}.sha256"
           cat "${{ matrix.asset_check_style }}.sha256"
+          OUT="target/${{ matrix.target }}/release/prim-mcp"
+          cp "$OUT" "${{ matrix.asset_prim_mcp }}"
+          sha256sum "${{ matrix.asset_prim_mcp }}" > "${{ matrix.asset_prim_mcp }}.sha256"
+          cat "${{ matrix.asset_prim_mcp }}.sha256"
 
       - name: Publish "latest" prerelease
         uses: softprops/action-gh-release@v2

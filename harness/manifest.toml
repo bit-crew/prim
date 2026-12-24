@@ -190,6 +190,13 @@ scope = "common"
 asset = "docs"
 
 [[tools]]
+id = "prim-mcp"
+# La superficie del Core para los agentes: las operaciones del producto y las
+# skills del OAS, servidas por MCP.
+scope = "common"
+asset = "prim-mcp"
+
+[[tools]]
 id = "embed"
 scope = "oas"
 asset = "embed"
