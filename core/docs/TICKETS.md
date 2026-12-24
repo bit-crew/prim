@@ -357,15 +357,35 @@ section 13.
   `entities` rows, with the membership in the project's and the team's
   `feature_json`. It is the truth; the Discord role and the channel
   permissions are its projection.
-- The shared memory (section 13) lives in its own table, `memories`: the
-  scope, the type, the title, the content, the tags, the source and the
-  author.
+- The shared memory (section 13) is **a file in the organization's
+  repository** (`memoria.jsonl`, append-only, one JSON object per line): the
+  project, the kind, the title, the content, the tags, the author and the
+  date. The coding agent writes it in its own repository (append and commit,
+  no new credential); the Core only reads it, filtered by the projects of the
+  caller.
 
 One implementation detail, not part of the model: the harness's tool keeps a
 **transient guard** (`ticket_claims`) to arbitrate the take atomically — the
 `PRIMARY KEY` makes the second insert fail, in a single statement, on both
 engines. The row is deleted once the event is written, so no state is
 duplicated outside the log.
+
+### 12.1 The store: two engines, one schema
+
+The Core writes to one of two engines, with the same schema and the same
+code: a **local SQLite file** (the binary, the CLI, the code agent) and
+**Turso over HTTP** (the truth of the organization, and the Worker).
+
+The HTTP client is behind a seam (`domain::store::ClienteHttp`), so each
+runtime uses its own: `ureq` in the native binary, the **Fetch API** of the
+runtime in the Worker (the Worker has no SQLite and no sockets).
+
+The Worker has **no synchronous I/O**: the Fetch API is asynchronous and the
+domain is synchronous, so the operations that touch Turso from the Worker
+need the domain to become asynchronous. Until then, the Worker serves the
+canon and the protocol, and the Core can also be exposed from a machine of
+the tailnet (`tailscale serve`), where the native binary speaks the same MCP
+over HTTP. The deployment artifacts are in `core/deploy/`.
 
 ## 13. The shared memory
 
@@ -375,11 +395,11 @@ operations and a scope.
 
 | Operation | What it does |
 |---|---|
-| `memory.remember` | Writes a memory: a decision, a convention, a history or a handover |
-| `memory.recall` | Searches by text, full text |
-| `memory.list` | The memories of a scope, from the newest to the oldest |
-| `memory.publish` | Promotes a memory of the caller to the shared scope of the project |
-| `memory.forget` | Removes a memory from the base |
+| `memory.query` | Reads the shared notebook (`memoria.jsonl`) from the organization's repository and searches it by text, filtered by the projects of the caller |
+
+The write path does not exist yet: the coding agent appends to the file in its
+own repository, and the OAS only reads. The shared memory has no table and no
+schema: it is a file the organization can read, diff and version.
 
 The **scope comes from the session**, not from the client: `project:<id>` is
 the shared scope of the project and `agent:<id>` is the private one of an

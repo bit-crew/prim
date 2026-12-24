@@ -49,6 +49,9 @@ pub const GARANTIA_TEMA_FORMAS: &str = "tema: sin sombras, sin degradados, sin r
 pub const GARANTIA_TEMA_PALETA: &str = "tema: la paleta tiene los cinco roles";
 /// Lo que la configuracion declara existe: un rol, un equipo, un proyecto.
 pub const GARANTIA_DECLARACION: &str = "configuracion: lo que se declara existe";
+/// La plataforma del repositorio es una de las que el Core sabe leer.
+pub const GARANTIA_GOP_PLATAFORMA: &str =
+    "configuracion: la plataforma del repositorio es una de las soportadas";
 
 /// Los roles de una paleta: los que usa el material visual.
 pub const ROLES_DE_PALETA: [&str; 5] = ["background", "surface", "text", "muted", "accent"];
@@ -104,6 +107,54 @@ pub struct Configuracion {
     pub skills: Skills,
     /// El tema visual de la empresa.
     pub theme: Option<Tema>,
+    /// El repositorio de la organizacion: donde vive el cuaderno de la memoria.
+    pub gop: Gop,
+}
+
+/// El repositorio de la organizacion: la plataforma y el cuaderno.
+///
+/// Lo declara la empresa: donde vive el cuaderno de la memoria compartida y
+/// con que token se lee.
+///
+/// El token es un secreto: no se imprime, no viaja en la URL y no se escribe
+/// en ningun receipt. El archivo que lo declara tiene que ser solo del dueno
+/// (permisos 0600): el validador lo rechaza si no lo es.
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Gop {
+    /// La plataforma: `github`, `gitlab` o `codeberg`.
+    pub platform: String,
+    /// El repositorio: `dueno/nombre`.
+    pub repo: String,
+    /// El camino del cuaderno dentro del repositorio.
+    pub path: String,
+    /// La rama donde vive el cuaderno.
+    pub branch: String,
+    /// El token de lectura del repositorio.
+    pub token: String,
+    /// La base de la API, si se declara: una plataforma propia.
+    pub url: String,
+}
+
+impl std::fmt::Debug for Gop {
+    /// El token no se imprime: un `Debug` no es un lugar para un secreto.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Gop")
+            .field("platform", &self.platform)
+            .field("repo", &self.repo)
+            .field("path", &self.path)
+            .field("branch", &self.branch)
+            .field(
+                "token",
+                &if self.token.is_empty() {
+                    "(sin token)"
+                } else {
+                    "(presente)"
+                },
+            )
+            .field("url", &self.url)
+            .finish()
+    }
 }
 
 /// Lo que la organizacion le da al agente.
@@ -275,8 +326,10 @@ pub fn cargar() -> Result<Configuracion, String> {
 pub fn leer(path: &std::path::Path) -> Result<Configuracion, String> {
     let texto = std::fs::read_to_string(path)
         .map_err(|e| format!("no se pudo leer {}: {e}", path.display()))?;
-    serde_json::from_str(&texto)
-        .map_err(|e| format!("{} no es una configuracion valida: {e}", path.display()))
+    let config: Configuracion = serde_json::from_str(&texto)
+        .map_err(|e| format!("{} no es una configuracion valida: {e}", path.display()))?;
+    config.verificar_permisos(path)?;
+    Ok(config)
 }
 
 /// La configuracion effective: la que se lee y la que se valida.
@@ -312,7 +365,57 @@ impl Configuracion {
         self.validar_aprobaciones(&mut rechazos);
         self.validar_auto_aprobacion(&mut rechazos);
         self.validar_tema(&mut rechazos);
+        self.validar_gop(&mut rechazos);
         rechazos
+    }
+
+    /// El repositorio: la plataforma tiene que ser una de las que el Core
+    /// sabe leer.
+    fn validar_gop(&self, rechazos: &mut Vec<Rechazo>) {
+        let platform = self.gop.platform.trim();
+        if platform.is_empty() {
+            return;
+        }
+        if !crate::domain::memoria::PLATAFORMAS.contains(&platform) {
+            rechazos.push(Rechazo::nuevo(
+                GARANTIA_GOP_PLATAFORMA,
+                format!(
+                    "la plataforma \"{platform}\" del repositorio no es una de las soportadas ({})",
+                    crate::domain::memoria::PLATAFORMAS.join(", ")
+                ),
+            ));
+        }
+    }
+
+    /// El archivo con el token de lectura tiene que ser solo del dueno.
+    ///
+    /// Un secreto que puede leer cualquiera no es un secreto. Sin token, el
+    /// archivo puede tener los permisos que quiera.
+    #[cfg(unix)]
+    fn verificar_permisos(&self, path: &std::path::Path) -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+        if self.gop.token.trim().is_empty() {
+            return Ok(());
+        }
+        let permisos = std::fs::metadata(path)
+            .map_err(|e| format!("no se pudo leer los permisos de {}: {e}", path.display()))?
+            .permissions()
+            .mode()
+            & 0o777;
+        if permisos & 0o077 != 0 || permisos & 0o400 == 0 {
+            return Err(format!(
+                "{} tiene el token de lectura y esta en {permisos:o}: tiene que ser 600, solo del dueno",
+                path.display()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Los permisos del archivo: en los sistemas que no los tienen, no hay
+    /// nada que verificar.
+    #[cfg(not(unix))]
+    fn verificar_permisos(&self, _path: &std::path::Path) -> Result<(), String> {
+        Ok(())
     }
 
     /// Los roles: cada uno es de una persona o de un agente.
@@ -668,5 +771,69 @@ mod tests {
         let rechazo = Rechazo::nuevo(GARANTIA_APROBACION, "el rol \"cag\" aprueba");
         assert!(rechazo.mensaje().contains(GARANTIA_APROBACION));
         assert!(rechazo.mensaje().contains("cag"));
+    }
+
+    /// La configuracion que declara el repositorio de la memoria.
+    fn con_repo() -> &'static str {
+        r##"{
+          "gop": {
+            "platform": "github",
+            "repo": "acme/prim",
+            "path": "memoria.jsonl",
+            "branch": "main",
+            "token": "secreto"
+          }
+        }"##
+    }
+
+    /// El repositorio de la memoria se acepta: es una declaracion mas.
+    #[test]
+    fn el_repositorio_de_la_memoria_se_acepta() {
+        let config = config(con_repo());
+        assert_eq!(config.gop.platform, "github");
+        assert_eq!(config.gop.repo, "acme/prim");
+        assert!(config.validar().is_empty(), "{:?}", config.validar());
+    }
+
+    /// Una plataforma que el Core no sabe leer se rechaza.
+    #[test]
+    fn una_plataforma_desconocida_se_rechaza() {
+        let texto = r#"{ "gop": { "platform": "bitbucket" } }"#;
+        let rechazos = config(texto).validar();
+        assert_eq!(rechazos.len(), 1, "{rechazos:?}");
+        assert_eq!(rechazos[0].garantia, GARANTIA_GOP_PLATAFORMA);
+        assert!(rechazos[0].detalle.contains("bitbucket"), "{rechazos:?}");
+    }
+
+    /// El token no se imprime: un `Debug` no es un lugar para un secreto.
+    #[test]
+    fn el_token_no_se_imprime() {
+        let config = config(con_repo());
+        let impreso = format!("{:?}", config.gop);
+        assert!(!impreso.contains("secreto"), "{impreso}");
+        assert!(impreso.contains("presente"), "{impreso}");
+    }
+
+    /// El archivo con el token tiene que ser solo del dueno.
+    #[cfg(unix)]
+    #[test]
+    fn el_archivo_con_el_token_tiene_que_ser_600() {
+        use std::os::unix::fs::PermissionsExt;
+        let carpeta =
+            std::env::temp_dir().join(format!("prim-config-{}", crate::domain::store::unique()));
+        std::fs::create_dir_all(&carpeta).expect("no se pudo crear la carpeta");
+        let ruta = carpeta.join("org.json");
+        std::fs::write(&ruta, con_repo()).expect("no se pudo escribir el archivo");
+        // Con permisos abiertos: el archivo con un secreto no se lee.
+        std::fs::set_permissions(&ruta, std::fs::Permissions::from_mode(0o644))
+            .expect("no se pudieron cambiar los permisos");
+        let error = leer(&ruta).expect_err("el archivo abierto deberia estar rechazado");
+        assert!(error.contains("600"), "{error}");
+        // Solo del dueno: se lee.
+        std::fs::set_permissions(&ruta, std::fs::Permissions::from_mode(0o600))
+            .expect("no se pudieron cambiar los permisos");
+        let config = leer(&ruta).expect("lee");
+        assert_eq!(config.gop.token, "secreto");
+        let _ = std::fs::remove_dir_all(&carpeta);
     }
 }

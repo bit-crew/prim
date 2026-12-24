@@ -1,0 +1,19 @@
+[package]
+name = "prim-core-worker"
+version = "0.1.0"
+edition = "2021"
+description = "El modulo wasm del Core: el adaptador de la plataforma para el Worker"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+prim-core = { path = "../../" }
+serde_json = "1"
+wasm-bindgen = "0.2"
+
+# Este crate es el adaptador de la plataforma: vive en `core/deploy/` y no es
+# miembro del workspace de prim (que lo compila para el host). El workspace
+# propio lo saca de la arbol de prim sin tocar el `Cargo.toml` de la raiz.
+[workspace]

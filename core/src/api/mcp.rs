@@ -390,34 +390,10 @@ fn herramientas_nombradas() -> Vec<Tool> {
             handler: knowledge_render,
         },
         Tool {
-            nombre: "memory.remember",
-            descripcion: "Guarda una memoria: una decisión, una convención, un historial o un traspaso. El ámbito lo decide la sesión —el compartido del proyecto o el privado del agente—, no el cliente. Devuelve el id.",
-            esquema: esquema_de_recordar,
-            handler: memory_remember,
-        },
-        Tool {
-            nombre: "memory.recall",
-            descripcion: "Busca en la memoria por texto y devuelve lo que matchea, con el motor que lo trajo. Solo lo que la sesión puede ver.",
-            esquema: esquema_de_recuperar,
-            handler: memory_recall,
-        },
-        Tool {
-            nombre: "memory.list",
-            descripcion: "Lista las memorias de un ámbito, de la más nueva a la más vieja. Sin ámbito: las de la sesión.",
-            esquema: esquema_de_listar,
-            handler: memory_list,
-        },
-        Tool {
-            nombre: "memory.publish",
-            descripcion: "Publica una memoria en el ámbito compartido del proyecto. La sube: cambia de ámbito, no se copia.",
-            esquema: esquema_de_publicar,
-            handler: memory_publish,
-        },
-        Tool {
-            nombre: "memory.forget",
-            descripcion: "Olvida una memoria: la saca de la base. Solo la propia o la que escribió quien llama.",
-            esquema: esquema_de_olvidar,
-            handler: memory_forget,
+            nombre: "memory.query",
+            descripcion: "Consulta la memoria compartida: el cuaderno del repositorio de la organizacion (memoria.jsonl). Busca por texto y devuelve lo que matchea, con el repo y la rama de donde salio. Solo lo de los proyectos de quien llama.",
+            esquema: esquema_de_consultar_memoria,
+            handler: memory_query,
         },
     ]
 }
@@ -742,77 +718,18 @@ fn esquema_de_renderizar() -> Value {
     })
 }
 
-/// El esquema de `memory.remember`.
-fn esquema_de_recordar() -> Value {
+/// El esquema de `memory.query`.
+fn esquema_de_consultar_memoria() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "scope": {"type": "string", "description": "el ámbito: «project:<id>» compartido o «agent:<id>» privado; si no se dice, el privado de la sesión"},
+            "query": {"type": "string", "description": "el texto que se busca; vacío: todo lo visible"},
+            "project": {"type": "string", "description": "un proyecto: tiene que ser uno de los de quien llama"},
             "kind": {"type": "string", "enum": memoria::KINDS, "description": "el tipo de memoria"},
-            "title": {"type": "string", "description": "de qué se trata, en una línea"},
-            "content": {"type": "string", "description": "el texto: el resumen y el contexto"},
-            "tags": {"type": "string", "description": "las etiquetas, separadas por comas"},
-            "source": {"type": "string", "description": "de dónde salió: el ticket, la sesión, el agente"},
-            "author": {"type": "string", "description": "quién la escribe; por defecto, la identidad de la sesión"},
-            "actor": {"type": "string", "enum": tickets::ACTORES, "description": "el rol de quien llama"},
-            "as": {"type": "string", "description": "la identidad de quien llama"},
-        },
-        "required": ["kind", "title", "content"],
-    })
-}
-
-/// El esquema de `memory.recall`.
-fn esquema_de_recuperar() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "query": {"type": "string", "description": "el texto que se busca"},
-            "scope": {"type": "string", "description": "el ámbito: si no se dice, todos los de la sesión"},
             "limit": {"type": "integer", "description": "cuántas memorias, como mucho"},
             "actor": {"type": "string", "enum": tickets::ACTORES, "description": "el rol de quien llama"},
             "as": {"type": "string", "description": "la identidad de quien llama"},
         },
-        "required": ["query"],
-    })
-}
-
-/// El esquema de `memory.list`.
-fn esquema_de_listar() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "scope": {"type": "string", "description": "el ámbito: si no se dice, todos los de la sesión"},
-            "limit": {"type": "integer", "description": "cuántas memorias, como mucho"},
-            "actor": {"type": "string", "enum": tickets::ACTORES, "description": "el rol de quien llama"},
-            "as": {"type": "string", "description": "la identidad de quien llama"},
-        },
-    })
-}
-
-/// El esquema de `memory.publish`.
-fn esquema_de_publicar() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "id": {"type": "string", "description": "el id de la memoria: M-001"},
-            "scope": {"type": "string", "description": "el ámbito de destino: «project:<id>»"},
-            "actor": {"type": "string", "enum": tickets::ACTORES, "description": "el rol de quien llama"},
-            "as": {"type": "string", "description": "la identidad de quien llama"},
-        },
-        "required": ["id", "scope"],
-    })
-}
-
-/// El esquema de `memory.forget`.
-fn esquema_de_olvidar() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "id": {"type": "string", "description": "el id de la memoria: M-001"},
-            "actor": {"type": "string", "enum": tickets::ACTORES, "description": "el rol de quien llama"},
-            "as": {"type": "string", "description": "la identidad de quien llama"},
-        },
-        "required": ["id"],
     })
 }
 
@@ -1370,9 +1287,9 @@ fn knowledge_render(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
     }))
 }
 
-/// La sesion de la llamada: el actor y el ambito que puede usar.
+/// La sesion de la llamada: el actor y los proyectos que puede ver.
 ///
-/// El ambito lo deriva el Core de quien llama: el cliente pide, el Core
+/// Los proyectos los deriva el Core de quien llama: el cliente pide, el Core
 /// decide.
 fn sesion_de(store: &Store, args: &Value) -> Result<memoria::Sesion, ErrorDeTool> {
     let actor = actor_de(args)?;
@@ -1387,81 +1304,78 @@ fn limite_de(args: &Value) -> usize {
         .clamp(1, 200) as usize
 }
 
-/// Guarda una memoria: el mismo camino que el resto del dominio.
-fn memory_remember(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
-    let sesion = sesion_de(store, args)?;
-    let kind = requerido(args, "kind")?;
-    let titulo = requerido(args, "title")?;
-    let contenido = requerido(args, "content")?;
-    if !memoria::KINDS.contains(&kind.as_str()) {
-        return Err(param(format!(
-            "tipo desconocido: {kind} (valores: {})",
-            memoria::KINDS.join(", ")
-        )));
+/// El repositorio de la memoria: lo que declara la organizacion.
+///
+/// Sin declaracion, no hay memoria: el Core no adivina donde esta el
+/// cuaderno.
+fn repo_de_memoria(config: &crate::config::Configuracion) -> Result<memoria::Repositorio, String> {
+    let gop = &config.gop;
+    if gop.platform.trim().is_empty() || gop.repo.trim().is_empty() {
+        return Err(
+            "la organización no declara el repositorio de la memoria (gop.platform y gop.repo)"
+                .to_string(),
+        );
     }
-    let scope = opcional(args, "scope").unwrap_or_else(|| sesion.scope_propio());
-    let nueva = memoria::Nueva {
-        scope,
-        kind,
-        title: titulo,
-        content: contenido,
-        tags: opcional(args, "tags").unwrap_or_default(),
-        source: opcional(args, "source").unwrap_or_default(),
-        author: opcional(args, "author").unwrap_or_default(),
+    let path = if gop.path.trim().is_empty() {
+        memoria::ARCHIVO.to_string()
+    } else {
+        gop.path.trim().to_string()
     };
-    let id = memoria::recordar(store, &sesion, &nueva).map_err(dominio)?;
-    Ok(json!({
-        "id": id,
-        "scope": nueva.scope,
-        "kind": nueva.kind,
-    }))
+    let branch = if gop.branch.trim().is_empty() {
+        memoria::RAMA_POR_DEFECTO.to_string()
+    } else {
+        gop.branch.trim().to_string()
+    };
+    Ok(memoria::Repositorio {
+        platform: gop.platform.trim().to_string(),
+        repo: gop.repo.trim().to_string(),
+        path,
+        branch,
+        token: gop.token.trim().to_string(),
+        base: gop.url.trim().to_string(),
+    })
 }
 
-/// Busca en la memoria: el mismo camino que el resto del dominio.
-fn memory_recall(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
+/// Consulta la memoria compartida: el cuaderno del repositorio.
+///
+/// El Core baja el archivo, filtra por los proyectos de quien llama y busca
+/// por texto. La respuesta dice de donde salio: el repo y la rama.
+fn memory_query(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
     let sesion = sesion_de(store, args)?;
-    let texto = requerido(args, "query")?;
-    let scope = opcional(args, "scope");
+    let kind = opcional(args, "kind");
+    if let Some(kind) = &kind {
+        if !memoria::KINDS.contains(&kind.as_str()) {
+            return Err(param(format!(
+                "tipo desconocido: {kind} (valores: {})",
+                memoria::KINDS.join(", ")
+            )));
+        }
+    }
+    let texto = opcional(args, "query").unwrap_or_default();
+    let proyecto = opcional(args, "project");
     let limite = limite_de(args);
-    let (memorias, motor) =
-        memoria::recuperar(store, &sesion, &texto, scope.as_deref(), limite).map_err(dominio)?;
+    let config = crate::config::cargar().map_err(dominio)?;
+    let repo = repo_de_memoria(&config).map_err(dominio)?;
+    let cuaderno = memoria::bajar(&repo).map_err(dominio)?;
+    let consulta = memoria::consultar(
+        &repo,
+        &sesion,
+        &texto,
+        proyecto.as_deref(),
+        kind.as_deref(),
+        limite,
+        &cuaderno,
+    )
+    .map_err(dominio)?;
     Ok(json!({
-        "memories": memorias.iter().map(|memoria| memoria.a_json()).collect::<Vec<_>>(),
-        "engine": motor,
-    }))
-}
-
-/// Lista las memorias de un ambito.
-fn memory_list(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
-    let sesion = sesion_de(store, args)?;
-    let scope = opcional(args, "scope");
-    let limite = limite_de(args);
-    let memorias = memoria::listar(store, &sesion, scope.as_deref(), limite).map_err(dominio)?;
-    Ok(json!({
-        "memories": memorias.iter().map(|memoria| memoria.a_json()).collect::<Vec<_>>(),
-    }))
-}
-
-/// Publica una memoria en el ambito compartido.
-fn memory_publish(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
-    let sesion = sesion_de(store, args)?;
-    let id = requerido(args, "id")?;
-    let destino = requerido(args, "scope")?;
-    let id = memoria::publicar(store, &sesion, &id, &destino).map_err(dominio)?;
-    Ok(json!({
-        "id": id,
-        "scope": destino,
-    }))
-}
-
-/// Olvida una memoria.
-fn memory_forget(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
-    let sesion = sesion_de(store, args)?;
-    let id = requerido(args, "id")?;
-    memoria::olvidar(store, &sesion, &id).map_err(dominio)?;
-    Ok(json!({
-        "id": id,
-        "forgotten": true,
+        "memories": consulta.memorias.iter().map(|memoria| memoria.a_json()).collect::<Vec<_>>(),
+        "source": {
+            "platform": consulta.plataforma,
+            "repo": consulta.repo,
+            "branch": consulta.rama,
+            "path": consulta.ruta,
+        },
+        "skipped_lines": consulta.descartadas,
     }))
 }
 
@@ -1963,7 +1877,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("la lista de tools");
-        assert_eq!(tools.len(), 20);
+        assert_eq!(tools.len(), 16);
         let nombres: Vec<&str> = tools
             .iter()
             .filter_map(|tool| tool.get("name").and_then(Value::as_str))
@@ -1986,11 +1900,7 @@ mod tests {
                 "knowledge.query",
                 "knowledge.get",
                 "knowledge.render",
-                "memory.remember",
-                "memory.recall",
-                "memory.list",
-                "memory.publish",
-                "memory.forget",
+                "memory.query",
             ]
         );
         for tool in tools {
@@ -2361,170 +2271,74 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // La memoria: las operaciones del Core, por MCP.
+    // La memoria: la consulta del cuaderno, por MCP.
     // -----------------------------------------------------------------------
 
-    /// Un proyecto del roster, para el ambito compartido.
-    fn proyecto_alpha(store: &Store) {
-        ticket_store::upsert_proyecto(store, "alpha", "Alpha", Some("111"), None)
-            .expect("proyecto");
-    }
-
     #[test]
-    fn recordar_y_recuperar_una_memoria_por_mcp() {
-        let base = BaseTemporal::nueva("memoria-remember");
+    fn la_memoria_se_consulta_y_no_se_escribe() {
+        let base = BaseTemporal::nueva("memoria-query");
         let catalogo = Catalogo::embebido();
-        let valor = tool(
-            &base.store,
-            &catalogo,
+        let valor = resultado(&llamar(&base.store, &catalogo, "tools/list", json!({})));
+        let tools = valor
+            .get("tools")
+            .and_then(Value::as_array)
+            .expect("la lista de tools");
+        let nombres: Vec<&str> = tools
+            .iter()
+            .filter_map(|tool| tool.get("name").and_then(Value::as_str))
+            .collect();
+        assert!(nombres.contains(&"memory.query"), "{nombres:?}");
+        for idolo in [
             "memory.remember",
-            json!({
-                "kind": "decision",
-                "title": "La memoria vive en Turso",
-                "content": "La memoria compartida es un servicio del Core, sobre Turso.",
-                "actor": "oas",
-            }),
-        );
-        assert_eq!(valor.get("id").and_then(Value::as_str), Some("M-001"));
-        // Sin ambito, la memoria queda en el privado de la sesion.
-        assert_eq!(
-            valor.get("scope").and_then(Value::as_str),
-            Some("agent:oas")
-        );
-        let valor = tool(
-            &base.store,
-            &catalogo,
             "memory.recall",
-            json!({"query": "Turso", "actor": "oas"}),
-        );
-        let memorias = valor
-            .get("memories")
-            .and_then(Value::as_array)
-            .expect("las memorias");
-        assert_eq!(memorias.len(), 1);
-        assert_eq!(
-            memorias[0].get("title").and_then(Value::as_str),
-            Some("La memoria vive en Turso")
-        );
-        assert!(valor.get("engine").and_then(Value::as_str).is_some());
-    }
-
-    #[test]
-    fn el_ambito_de_otra_sesion_no_se_puede_escribir() {
-        let base = BaseTemporal::nueva("memoria-ambito");
-        let catalogo = Catalogo::embebido();
-        let rechazado = tool_rechazada(
-            &base.store,
-            &catalogo,
-            "memory.remember",
-            json!({
-                "scope": "agent:cag",
-                "kind": "decision",
-                "title": "Una memoria de otro",
-                "content": "No debería estar.",
-                "actor": "oas",
-            }),
-        );
-        let texto = rechazado
-            .get("content")
-            .and_then(Value::as_array)
-            .and_then(|c| c.first())
-            .and_then(|c| c.get("text"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        assert!(texto.contains("agent:cag"), "{texto}");
-        // Y no se escribio nada.
-        let valor = tool(
-            &base.store,
-            &catalogo,
             "memory.list",
-            json!({"actor": "oas"}),
-        );
-        assert!(valor
-            .get("memories")
-            .and_then(Value::as_array)
-            .expect("las memorias")
-            .is_empty());
-    }
-
-    #[test]
-    fn publicar_una_memoria_por_mcp() {
-        let base = BaseTemporal::nueva("memoria-publicar");
-        let catalogo = Catalogo::embebido();
-        proyecto_alpha(&base.store);
-        let valor = tool(
-            &base.store,
-            &catalogo,
-            "memory.remember",
-            json!({
-                "kind": "decision",
-                "title": "La memoria vive en Turso",
-                "content": "La memoria compartida es un servicio del Core.",
-                "actor": "oas",
-            }),
-        );
-        let id = valor.get("id").and_then(Value::as_str).expect("el id");
-        let valor = tool(
-            &base.store,
-            &catalogo,
             "memory.publish",
-            json!({"id": id, "scope": "project:alpha", "actor": "oas"}),
-        );
-        assert_eq!(
-            valor.get("scope").and_then(Value::as_str),
-            Some("project:alpha")
-        );
-        // Ahora la memoria es del proyecto.
-        let valor = tool(
-            &base.store,
-            &catalogo,
-            "memory.list",
-            json!({"scope": "project:alpha", "actor": "oas"}),
-        );
-        let memorias = valor
-            .get("memories")
-            .and_then(Value::as_array)
-            .expect("las memorias");
-        assert_eq!(memorias.len(), 1);
-        assert_eq!(
-            memorias[0].get("scope").and_then(Value::as_str),
-            Some("project:alpha")
-        );
+            "memory.forget",
+        ] {
+            assert!(!nombres.contains(&idolo), "{nombres:?}");
+        }
     }
 
     #[test]
-    fn olvidar_una_memoria_por_mcp() {
-        let base = BaseTemporal::nueva("memoria-olvidar");
+    fn un_tipo_desconocido_se_rechaza() {
+        let base = BaseTemporal::nueva("memoria-tipo");
         let catalogo = Catalogo::embebido();
-        let valor = tool(
+        let respuesta = llamar(
             &base.store,
             &catalogo,
-            "memory.remember",
+            "tools/call",
             json!({
-                "kind": "historial",
-                "title": "La memoria vive en Turso",
-                "content": "La memoria compartida es un servicio del Core.",
-                "actor": "oas",
+                "name": "memory.query",
+                "arguments": {"query": "Turso", "kind": "inventado", "actor": "oas"},
             }),
         );
-        let id = valor.get("id").and_then(Value::as_str).expect("el id");
-        tool(
-            &base.store,
-            &catalogo,
-            "memory.forget",
-            json!({"id": id, "actor": "oas"}),
-        );
-        let valor = tool(
-            &base.store,
-            &catalogo,
-            "memory.recall",
-            json!({"query": "Turso", "actor": "oas"}),
-        );
-        assert!(valor
-            .get("memories")
-            .and_then(Value::as_array)
-            .expect("las memorias")
-            .is_empty());
+        let error = respuesta.error.expect("hay error");
+        assert_eq!(error.codigo, ERROR_PARAMETROS_INVALIDOS);
+        assert!(error.mensaje.contains("inventado"), "{}", error.mensaje);
+    }
+
+    #[test]
+    fn el_repositorio_de_la_memoria_lo_declara_la_organizacion() {
+        let config = crate::config::Configuracion::default();
+        let error = repo_de_memoria(&config).expect_err("sin declaracion deberia fallar");
+        assert!(error.contains("gop"), "{error}");
+        let config = crate::config::Configuracion {
+            gop: crate::config::Gop {
+                platform: "github".to_string(),
+                repo: "acme/prim".to_string(),
+                path: String::new(),
+                branch: String::new(),
+                token: "secreto".to_string(),
+                url: String::new(),
+            },
+            ..Default::default()
+        };
+        let repo = repo_de_memoria(&config).expect("repo");
+        assert_eq!(repo.platform, "github");
+        assert_eq!(repo.repo, "acme/prim");
+        // Sin declaracion, los valores por defecto del canon.
+        assert_eq!(repo.path, memoria::ARCHIVO);
+        assert_eq!(repo.branch, memoria::RAMA_POR_DEFECTO);
     }
 
     #[test]

@@ -8,11 +8,37 @@ license = "MIT"
 [lib]
 name = "prim_core"
 path = "src/lib.rs"
+# La libreria es un rlib: el binario, el CLI y el modulo wasm del Worker la
+# usan igual. El modulo del Worker (un cdylib con los exports de
+# wasm-bindgen) vive en `core/deploy/worker`, que es el adaptador de la
+# plataforma (D9).
+crate-type = ["rlib"]
 
 [dependencies]
-anydoc = "0.2"
-rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+
+# El motor local, el cliente HTTP nativo y la extraccion de documentos son
+# solo del binario: en el Worker no hay SQLite, no hay archivos y el cliente
+# HTTP es la Fetch API del runtime.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+anydoc = "0.2"
+rusqlite = { version = "0.37", features = ["bundled"] }
 ureq = { version = "3", features = ["json"] }
+
+# Lo que necesita el modulo wasm: el puente con el runtime y la Fetch API.
+# El `ureq` sin TLS es para el codigo del dominio que llama a una API por
+# HTTP: en el Worker ese camino no se usa (el Store va por la Fetch API).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+ureq = { version = "3", default-features = false, features = ["json"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Headers",
+    "Request",
+    "RequestInit",
+    "RequestMode",
+    "Response",
+] }

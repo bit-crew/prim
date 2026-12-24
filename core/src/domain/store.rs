@@ -3,12 +3,167 @@
 //! El store es la puerta de escritura del dominio: lo usan los tickets, el
 //! roster y la traza de peticiones. Es una abstracción mínima: un archivo
 //! SQLite local por defecto, Turso por su API HTTP cuando el DSN lo dice.
+//!
+//! Los dos runtimes comparten el mismo codigo del dominio, y lo que cambia
+//! entre ellos queda atras de una costura: el motor local (SQLite) solo existe
+//! fuera del Worker, y el cliente HTTP es `ureq` en el binario y la Fetch API
+//! del runtime en el modulo wasm.
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::{JsCast, JsValue};
+
 use super::schema;
+
+// ---------------------------------------------------------------------------
+// El motor local: SQLite, solo fuera del Worker.
+// ---------------------------------------------------------------------------
+
+/// El motor local: un archivo SQLite.
+///
+/// En el Worker no hay SQLite, asi que el tipo es un marcador: el mismo
+/// codigo del dominio compila en los dos runtimes, y `Store::open` rechaza
+/// el DSN de un archivo local en el Worker.
+#[cfg(not(target_arch = "wasm32"))]
+pub type MotorLocal = rusqlite::Connection;
+
+/// En el Worker no hay motor local: el unico camino es Turso.
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug)]
+pub struct MotorLocal;
+
+// ---------------------------------------------------------------------------
+// El cliente HTTP: la costura entre el binario y el Worker.
+// ---------------------------------------------------------------------------
+
+/// El cliente HTTP del Store.
+///
+/// El Store habla con Turso por su API HTTP. El cliente esta detras de un
+/// trait para que cada runtime use el suyo —`ureq` en el binario, la Fetch API
+/// del Worker— sin que el dominio se entere de la diferencia.
+pub trait ClienteHttp {
+    /// POST de un cuerpo JSON; devuelve la respuesta ya parseada.
+    fn post(&self, url: &str, autorizacion: &str, cuerpo: &Value) -> Result<Value, String>;
+}
+
+/// El cliente HTTP del binario: `ureq`.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Default)]
+pub struct ClienteUreq;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ClienteHttp for ClienteUreq {
+    fn post(&self, url: &str, autorizacion: &str, cuerpo: &Value) -> Result<Value, String> {
+        let respuesta = ureq::post(url)
+            .header("Authorization", autorizacion)
+            .send_json(cuerpo)
+            .map_err(|e| format!("no se pudo hablar con Turso: {e}"))?;
+        respuesta
+            .into_body()
+            .read_json()
+            .map_err(|e| format!("respuesta inválida de Turso: {e}"))
+    }
+}
+
+/// El cliente HTTP del Worker: la Fetch API del runtime.
+///
+/// La Fetch API es asincrona: por eso la peticion real esta en
+/// `post_async`, que es la que usa el entry point del modulo wasm. El metodo
+/// sincrono del trait no puede existir en el Worker —el runtime no tiene I/O
+/// sincrono— asi que lo dice, en vez de fingir que la peticion salio.
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug, Default)]
+pub struct ClienteFetch;
+
+#[cfg(target_arch = "wasm32")]
+impl ClienteFetch {
+    /// La peticion asincrona: la Fetch API del runtime.
+    pub async fn post_async(
+        &self,
+        url: &str,
+        autorizacion: &str,
+        cuerpo: &Value,
+    ) -> Result<Value, String> {
+        let texto = serde_json::to_string(cuerpo)
+            .map_err(|e| format!("no se pudo armar el cuerpo de la petición: {e}"))?;
+        let init = web_sys::RequestInit::new();
+        init.set_method("POST");
+        init.set_headers(&cabeceras(autorizacion)?);
+        init.set_body(&JsValue::from_str(&texto));
+        let peticion = web_sys::Request::new_with_str_and_init(url, &init)
+            .map_err(|e| format!("no se pudo armar la petición: {e:?}"))?;
+        let respuesta = fetch(&peticion).await?;
+        let promesa = respuesta
+            .text()
+            .map_err(|e| format!("no se pudo leer la respuesta: {e:?}"))?;
+        let promesa = js_sys::Promise::from(promesa);
+        let cuerpo: String = wasm_bindgen_futures::JsFuture::from(promesa)
+            .await
+            .map_err(|e| format!("no se pudo leer la respuesta: {e:?}"))?
+            .as_string()
+            .ok_or("la respuesta de Turso no es texto".to_string())?;
+        serde_json::from_str(&cuerpo).map_err(|e| format!("respuesta inválida de Turso: {e}"))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl ClienteHttp for ClienteFetch {
+    fn post(&self, url: &str, _autorizacion: &str, _cuerpo: &Value) -> Result<Value, String> {
+        Err(format!(
+            "el runtime del Worker no tiene I/O sincronico: la petición a {url} tiene que salir por ClienteFetch::post_async"
+        ))
+    }
+}
+
+/// La cabecera de autorizacion, como la espera la Fetch API.
+#[cfg(target_arch = "wasm32")]
+fn cabeceras(autorizacion: &str) -> Result<JsValue, String> {
+    let cabeceras = web_sys::Headers::new().map_err(|e| format!("cabeceras: {e:?}"))?;
+    cabeceras
+        .set("Authorization", autorizacion)
+        .map_err(|e| format!("cabeceras: {e:?}"))?;
+    cabeceras
+        .set("Content-Type", "application/json")
+        .map_err(|e| format!("cabeceras: {e:?}"))?;
+    Ok(JsValue::from(cabeceras))
+}
+
+/// La llamada al `fetch` global del runtime.
+#[cfg(target_arch = "wasm32")]
+async fn fetch(peticion: &web_sys::Request) -> Result<web_sys::Response, String> {
+    let global = js_sys::global();
+    let funcion = js_sys::Reflect::get(&global, &JsValue::from_str("fetch"))
+        .map_err(|e| format!("el runtime no expone fetch: {e:?}"))?;
+    let funcion: js_sys::Function = funcion
+        .dyn_into()
+        .map_err(|_| "el fetch del runtime no es una función".to_string())?;
+    let promesa = funcion
+        .call1(&global, peticion.as_ref())
+        .map_err(|e| format!("no se pudo llamar a fetch: {e:?}"))?;
+    let promesa = js_sys::Promise::from(promesa);
+    let valor: JsValue = wasm_bindgen_futures::JsFuture::from(promesa)
+        .await
+        .map_err(|e| format!("no se pudo hablar con Turso: {e:?}"))?;
+    let respuesta: web_sys::Response = valor
+        .dyn_into()
+        .map_err(|_| "la respuesta del runtime no es una Response".to_string())?;
+    Ok(respuesta)
+}
+
+/// El cliente HTTP del runtime: `ureq` en el binario, la Fetch API en el Worker.
+#[cfg(not(target_arch = "wasm32"))]
+fn cliente() -> &'static dyn ClienteHttp {
+    &ClienteUreq
+}
+
+/// El cliente HTTP del runtime: `ureq` en el binario, la Fetch API en el Worker.
+#[cfg(target_arch = "wasm32")]
+fn cliente() -> &'static dyn ClienteHttp {
+    &ClienteFetch
+}
 
 // ---------------------------------------------------------------------------
 // La base: SQLite local o Turso, con el mismo esquema.
@@ -17,7 +172,7 @@ use super::schema;
 /// La base de los documentos.
 pub enum Store {
     /// Un archivo SQLite local.
-    Sqlite(rusqlite::Connection),
+    Sqlite(MotorLocal),
     /// Turso, por su API HTTP.
     Turso {
         /// La base, sin el esquema `libsql://`.
@@ -45,10 +200,21 @@ impl Store {
                 .map_err(|_| "falta el token de Turso (PRIM_DOCS_TOKEN)".to_string())?;
             return Ok(Store::Turso { base, token });
         }
-        let path = dsn.trim_start_matches("file:");
-        let connection = rusqlite::Connection::open(path)
-            .map_err(|e| format!("no se pudo abrir {path}: {e}"))?;
-        Ok(Store::Sqlite(connection))
+        // El motor local es solo del binario: en el Worker el DSN tiene que
+        // ser de Turso.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let path = dsn.trim_start_matches("file:");
+            let connection = rusqlite::Connection::open(path)
+                .map_err(|e| format!("no se pudo abrir {path}: {e}"))?;
+            Ok(Store::Sqlite(connection))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Err(format!(
+                "en el Worker no hay SQLite: el DSN tiene que ser de Turso (libsql://), no {dsn}"
+            ))
+        }
     }
 
     /// Crea la tabla si no esta y agrega las columnas nuevas.
@@ -59,6 +225,7 @@ impl Store {
     /// Corre una consulta y devuelve las filas.
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Vec<Value>>, String> {
         match self {
+            #[cfg(not(target_arch = "wasm32"))]
             Store::Sqlite(connection) => {
                 let mut statement = connection
                     .prepare(sql)
@@ -77,13 +244,16 @@ impl Store {
                 }
                 Ok(out)
             }
-            Store::Turso { base, token } => turso_query(base, token, sql, params),
+            #[cfg(target_arch = "wasm32")]
+            Store::Sqlite(_) => Err(SIN_SQLITE.to_string()),
+            Store::Turso { base, token } => turso_query(cliente(), base, token, sql, params),
         }
     }
 
     /// Corre una sentencia que no devuelve filas.
     pub fn execute(&self, sql: &str, params: &[Value]) -> Result<(), String> {
         match self {
+            #[cfg(not(target_arch = "wasm32"))]
             Store::Sqlite(connection) => connection
                 .execute(
                     sql,
@@ -91,7 +261,11 @@ impl Store {
                 )
                 .map(|_| ())
                 .map_err(|e| format!("no se pudo escribir: {e}")),
-            Store::Turso { base, token } => turso_query(base, token, sql, params).map(|_| ()),
+            #[cfg(target_arch = "wasm32")]
+            Store::Sqlite(_) => Err(SIN_SQLITE.to_string()),
+            Store::Turso { base, token } => {
+                turso_query(cliente(), base, token, sql, params).map(|_| ())
+            }
         }
     }
 }
@@ -103,8 +277,16 @@ pub fn open() -> Result<Store, String> {
     Ok(store)
 }
 
+/// El mensaje del Worker cuando se le pide el motor local.
+#[cfg(target_arch = "wasm32")]
+const SIN_SQLITE: &str = "en el Worker no hay SQLite: el unico camino es Turso";
+
 /// Una consulta contra Turso, por su API de pipeline.
+///
+/// El cliente HTTP va por parametro: asi el binario usa `ureq`, el Worker
+/// usa la Fetch API, y el test usa el suyo.
 pub fn turso_query(
+    cliente: &dyn ClienteHttp,
     base: &str,
     token: &str,
     sql: &str,
@@ -117,14 +299,11 @@ pub fn turso_query(
             {"type": "close"}
         ]
     });
-    let response = ureq::post(&format!("https://{base}/v2/pipeline"))
-        .header("Authorization", &format!("Bearer {token}"))
-        .send_json(request)
-        .map_err(|e| format!("no se pudo hablar con Turso: {e}"))?;
-    let body: Value = response
-        .into_body()
-        .read_json()
-        .map_err(|e| format!("respuesta inválida de Turso: {e}"))?;
+    let body = cliente.post(
+        &format!("https://{base}/v2/pipeline"),
+        &format!("Bearer {token}"),
+        &request,
+    )?;
     // Turso puede mandar el error de la sentencia arriba de todo.
     if let Some(error) = body.get("error") {
         let mensaje = error
@@ -155,14 +334,29 @@ pub fn turso_query(
             continue;
         };
         for row in items {
-            let values = row.as_array().cloned().unwrap_or_default();
-            rows.push(values);
+            let valores = row.as_array().cloned().unwrap_or_default();
+            rows.push(valores.iter().map(valor_de_celda).collect());
         }
     }
     Ok(rows)
 }
 
+/// El valor de una celda de Turso.
+///
+/// La API HTTP devuelve las celdas tipadas: `{"type": "text", "value": "x"}`.
+/// El dominio las ve como valores planos: una celda nula es `null` y una de
+/// texto es el texto.
+fn valor_de_celda(celda: &Value) -> Value {
+    if let Value::Object(campos) = celda {
+        if campos.contains_key("type") {
+            return campos.get("value").cloned().unwrap_or(Value::Null);
+        }
+    }
+    celda.clone()
+}
+
 /// Un valor JSON para SQLite.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn to_sqlite(value: &Value) -> rusqlite::types::Value {
     match value {
         Value::Null => rusqlite::types::Value::Null,
@@ -177,6 +371,7 @@ pub fn to_sqlite(value: &Value) -> rusqlite::types::Value {
 }
 
 /// Un valor de SQLite para JSON.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn from_sqlite(value: rusqlite::types::ValueRef<'_>) -> Value {
     match value {
         rusqlite::types::ValueRef::Null => Value::Null,
@@ -303,6 +498,109 @@ pub fn unique() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un cliente HTTP de mentira: devuelve lo que el test quiere y deja
+    /// registrado lo que le pidieron.
+    struct ClienteFalso {
+        /// Lo que contesta.
+        respuesta: Result<Value, String>,
+        /// Lo que le pidieron: la url, la cabecera y el cuerpo.
+        llamadas: std::cell::RefCell<Vec<(String, String, Value)>>,
+    }
+
+    impl ClienteFalso {
+        fn nuevo(respuesta: Result<Value, String>) -> ClienteFalso {
+            ClienteFalso {
+                respuesta,
+                llamadas: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl ClienteHttp for ClienteFalso {
+        fn post(&self, url: &str, autorizacion: &str, cuerpo: &Value) -> Result<Value, String> {
+            self.llamadas.borrow_mut().push((
+                url.to_string(),
+                autorizacion.to_string(),
+                cuerpo.clone(),
+            ));
+            self.respuesta.clone()
+        }
+    }
+
+    /// La consulta a Turso va al endpoint del pipeline, con el token y el
+    /// pipeline de una sentencia.
+    #[test]
+    fn la_consulta_a_turso_via_al_pipeline_con_el_token() {
+        let cliente = ClienteFalso::nuevo(Ok(serde_json::json!({
+            "results": [{"response": {"result": {"rows": [[{"type": "text", "value": "Turso"}]]}}}]
+        })));
+        let filas = turso_query(
+            &cliente,
+            "db-org.turso.io",
+            "secreto",
+            "SELECT 1",
+            &[Value::from("x")],
+        )
+        .expect("consulta");
+        let llamadas = cliente.llamadas.borrow();
+        assert_eq!(llamadas.len(), 1);
+        assert_eq!(llamadas[0].0, "https://db-org.turso.io/v2/pipeline");
+        assert_eq!(llamadas[0].1, "Bearer secreto");
+        let peticiones = llamadas[0].2["requests"].as_array().expect("requests");
+        assert_eq!(peticiones[0]["stmt"]["sql"], serde_json::json!("SELECT 1"));
+        assert_eq!(peticiones[0]["stmt"]["args"][0], serde_json::json!("x"));
+        // Las celdas tipadas de Turso salen como valores planos.
+        assert_eq!(filas, vec![vec![Value::from("Turso")]]);
+    }
+
+    /// Una celda nula de Turso es `null`, no un objeto.
+    #[test]
+    fn la_celda_nula_de_turso_es_null() {
+        let cliente = ClienteFalso::nuevo(Ok(serde_json::json!({
+            "results": [{"response": {"result": {"rows": [[{"type": "null"}]]}}}]
+        })));
+        let filas =
+            turso_query(&cliente, "db.turso.io", "secreto", "SELECT 1", &[]).expect("consulta");
+        assert_eq!(filas, vec![vec![Value::Null]]);
+    }
+
+    /// Un error de Turso es un error: una escritura rechazada por el motor no
+    /// puede parecer una escritura hecha.
+    #[test]
+    fn el_error_de_turso_es_un_error() {
+        let cliente = ClienteFalso::nuevo(Ok(serde_json::json!({
+            "error": {"message": "no such table: tickets"}
+        })));
+        let error =
+            turso_query(&cliente, "db.turso.io", "secreto", "SELECT 1", &[]).expect_err("error");
+        assert!(error.contains("no such table: tickets"), "{error}");
+    }
+
+    /// El error de la sentencia dentro del pipeline tambien es un error.
+    #[test]
+    fn el_error_de_la_sentencia_es_un_error() {
+        let cliente = ClienteFalso::nuevo(Ok(serde_json::json!({
+            "results": [{"error": {"message": "constraint failed"}}]
+        })));
+        let error =
+            turso_query(&cliente, "db.turso.io", "secreto", "INSERT", &[]).expect_err("error");
+        assert!(error.contains("constraint failed"), "{error}");
+    }
+
+    /// Un DSN de Turso es Turso: el Store no lo confunde con un archivo.
+    #[test]
+    fn un_dsn_de_turso_es_turso() {
+        std::env::set_var("PRIM_DOCS_TOKEN", "secreto");
+        let store = Store::open("libsql://db-org.turso.io").expect("base");
+        match store {
+            Store::Turso { base, token } => {
+                assert_eq!(base, "db-org.turso.io");
+                assert_eq!(token, "secreto");
+            }
+            _ => panic!("un DSN de Turso tiene que ser Turso"),
+        }
+    }
 
     #[test]
     fn a_local_file_opens_as_sqlite() {

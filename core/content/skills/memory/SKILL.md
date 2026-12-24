@@ -1,7 +1,7 @@
 ---
 name: memory
-description: "El protocolo de memoria: la memoria compartida que sirve el Core y la memoria local del agente de codigo. Consultar antes de explorar y publicar despues lo que es compartido. Cargar al empezar un trabajo y al cerrarlo."
-tags: [memoria, engram, turso]
+description: "El protocolo de memoria: el cuaderno compartido en el repositorio de la organizacion (memoria.jsonl) y el cuaderno local del agente de codigo (Engram). Consultar antes de explorar y publicar despues lo que es compartido. Cargar al empezar un trabajo y al cerrarlo."
+tags: [memoria, engram, jsonl]
 ---
 
 # Memoria
@@ -14,64 +14,74 @@ despues de trabajar.
 
 | | Quien la usa | Donde vive | Que hay |
 |---|---|---|---|
-| **La compartida** | los dos agentes | el Core (Turso) | el resumen y el contexto compartido |
+| **La compartida** | los dos agentes | el repositorio de la organizacion (`memoria.jsonl`, en git) | lo que es de todos |
 | **La local** | el agente de codigo | su maquina (Engram) | su trabajo, su historia, sus decisiones |
 
-**El OAS solo tiene la del Core.** No instala nada: se conecta al Core por
-MCP y recibe la memoria compartida.
+**El OAS solo tiene la compartida.** No instala nada: se conecta al Core por
+MCP y consulta el cuaderno.
 
 **El agente de codigo usa las dos.** Engram vive en su maquina —en el VPS— y
-es lo que le da continuidad entre sesiones: lo que ya investigated, lo que ya
+es lo que le da continuidad entre sesiones: lo que ya investigaste, lo que ya
 decidiste, los errores que ya pagaste. Engram es su cuaderno: lo que escribe
-ahi se queda ahi, y lo que es de todos lo publica al Core.
+ahi se queda ahi, y lo que es de todos lo publica al cuaderno del repo.
 
-## Las operaciones del Core
+## El cuaderno compartido
 
-La memoria compartida es un servicio del Core, en Rust, por MCP. Son cinco
-operaciones:
+El cuaderno es un archivo: `memoria.jsonl`, en el repositorio de la
+organizacion, en git. Es append-only: una linea JSON por memoria y las lineas
+no se reescriben.
 
-| Operacion | Que hace |
-|---|---|
-| `memory.remember` | Guarda una memoria y devuelve su id (`M-001`) |
-| `memory.recall` | Busca por texto y devuelve lo que matchea |
-| `memory.list` | Lista las memorias de un ambito, de la mas nueva a la mas vieja |
-| `memory.publish` | Publica una memoria propia en el ambito compartido del proyecto |
-| `memory.forget` | Olvida una memoria: la saca de la base |
+```json
+{"project": "<id del proyecto>", "kind": "decision|convencion|historial|traspaso", "title": "...", "content": "...", "tags": "...", "author": "<identidad>", "at": "<ISO8601>"}
+```
 
-Cada memoria tiene un tipo —`decision`, `convencion`, `historial` o
-`traspaso`—, un titulo, el texto y unas etiquetas.
+No hay esquema y no hay migraciones: lo que no esta, no esta. El tipo es un
+vocabulario cerrado: `decision`, `convencion`, `historial`, `traspaso`.
 
-## Los ambitos
+## Quien escribe y quien lee
 
-El ambito lo decide el Core, segun quien llama. No es algo que el cliente
-pida:
+| | Que hace | Como |
+|---|---|---|
+| **El agente de codigo** | escribe | hace append de la linea en su repo y commitea |
+| **El OAS** | lee | consulta el cuaderno por el Core (`memory.query`) |
 
-| Ambito | Que es |
-|---|---|
-| `project:<id>` | lo compartido del proyecto: lo que ven el OAS y el agente de codigo |
-| `agent:<id>` | lo privado de un agente: nadie mas lo lee |
+El agente de codigo escribe **en su maquina**, con las credenciales que ya
+tiene del repo: no hay credenciales nuevas y el Core no escribe.
 
-**Nadie lee el ambito de otro agente.** Si se pide uno que no es propio, el
-Core lo rechaza y dice por que. El `memory.publish` es la unica puerta de
-salida: sube una memoria propia al ambito del proyecto, sin copiarla.
+El Core **solo lee**: baja el archivo por la API de la plataforma —github,
+gitlab o codeberg—, filtra por los proyectos de quien llama y busca por
+texto. La respuesta dice de donde salio: el repo y la rama. El token de
+lectura lo declara la organizacion (`gop.token`), con permisos 0600.
+
+**El camino de escritura del Core todavia no existe.** Cuando exista, el OAS
+podra publicar al cuaderno. Por ahora no: el OAS consulta y no escribe.
+
+## La consulta
+
+Una sola tool: `memory.query`. Devuelve las memorias que matchean con el
+texto, con el repo y la rama de donde salieron.
+
+El filtro lo aplica el Core, no el cliente: un agente ve el cuaderno entero
+—pertenece a la organizacion— y una persona ve solo los proyectos donde
+esta. Es la misma regla de los tickets.
 
 ## El protocolo
 
-Antes de explorar, consultá la memoria: la local (Engram) para lo tuyo, y la
-del Core para lo que es de todos. Despues de un trabajo que dejo algo
-aprendido, guardalo.
+Antes de explorar, consultá la memoria: la local (Engram) para lo tuyo, y el
+cuaderno compartido para lo que es de todos. Despues de un trabajo que dejo
+algo aprendido, guardalo.
 
-## Que se publica al Core
+## Que se publica al cuaderno
 
-Lo local se queda local. Al Core va **lo que es compartido**, y solo eso:
+Lo local se queda local. Al cuaderno va **lo que es compartido**, y solo eso:
 
 - **La decision**: que se decidio y por que.
 - **La convencion aprendida**: la que aplica a todo el proyecto.
 - **El bloqueo levantado**: como se resolvio.
 - **El traspaso**: lo que el otro agente tiene que saber para seguir.
 
-El resumen es lo que queda consultable: se escribe una vez y despues sale de
-la base sin tokens.
+El resumen es lo que queda consultable: se escribe una vez y despues sale del
+cuaderno sin tokens.
 
 ## La regla
 

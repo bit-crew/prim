@@ -1,43 +1,42 @@
-//! La memoria compartida: el resumen y el contexto comun.
+//! La memoria compartida: el cuaderno del repositorio de la organizacion.
 //!
-//! La memoria es un servicio del Core (D10): una tabla, cinco operaciones y
-//! un ambito que lo deriva de quien llama. No es un daemon ni una extension
-//! del runtime: es la parte compartida de la memoria, la que consultan por
-//! MCP el OAS y el agente de codigo.
+//! La memoria ya no es una tabla: es un archivo JSONL, en el repositorio de
+//! la organizacion, y vive en git.
 //!
-//! - El ambito (`project:<id>` compartido, `agent:<id>` privado) lo decide la
-//!   sesion, no el cliente: el Core aplica el filtro, siempre, en su codigo.
-//! - La busqueda es de texto completo: FTS5 en el motor embebido y el FTS
-//!   nativo de Turso en la nube. Si el motor no tiene el indice, la busqueda
-//!   cae a un `LIKE` y lo dice.
-//! - Los tipos son un vocabulario cerrado: `decision`, `convencion`,
-//!   `historial` y `traspaso`.
+//! - El que escribe es el **agente de codigo**, en su maquina: hace append de
+//!   una linea y commitea. No hay credenciales nuevas: el agente ya tiene
+//!   las del repo.
+//! - El Core **solo lee**: baja el archivo por la API de la plataforma, lo
+//!   filtra por los proyectos de quien llama y busca por texto.
+//! - El camino de escritura del Core todavia no existe: cuando exista, el
+//!   OAS podra publicar al cuaderno. Por ahora no.
+//!
+//! La linea de una memoria es un JSON sin esquema:
+//! `{"project", "kind", "title", "content", "tags", "author", "at"}`. No hay
+//! migraciones: lo que no esta, no esta.
 
 use serde_json::{json, Value};
-use std::collections::HashMap;
 
-use super::store::{timestamp, Store};
+use super::store::Store;
 use super::tickets;
 
 /// Los tipos de memoria: el vocabulario es cerrado.
 pub const KINDS: &[&str] = &["decision", "convencion", "historial", "traspaso"];
 
-/// El prefijo del id de una memoria: `M-001`.
-pub const PREFIJO: &str = "M-";
+/// El nombre del cuaderno: `memoria.jsonl`.
+pub const ARCHIVO: &str = "memoria.jsonl";
 
-/// El prefijo del ambito compartido.
-pub const PREFIJO_PROYECTO: &str = "project:";
+/// La rama por defecto del cuaderno.
+pub const RAMA_POR_DEFECTO: &str = "main";
 
-/// El prefijo del ambito privado.
-pub const PREFIJO_AGENTE: &str = "agent:";
+/// Las plataformas que el Core sabe leer.
+pub const PLATAFORMAS: &[&str] = &["github", "gitlab", "codeberg"];
 
-/// Una memoria: lo que se recuerda.
-#[derive(Debug, Clone)]
+/// Una memoria: una linea del cuaderno.
+#[derive(Debug, Clone, Default)]
 pub struct Memoria {
-    /// El identificador: `M-001`.
-    pub id: String,
-    /// El ambito: `project:<id>` o `agent:<id>`.
-    pub scope: String,
+    /// El proyecto al que pertenece: vacio es de la organizacion.
+    pub project: String,
     /// El tipo: `decision`, `convencion`, `historial` o `traspaso`.
     pub kind: String,
     /// El titulo: de que se trata, en una linea.
@@ -46,54 +45,215 @@ pub struct Memoria {
     pub content: String,
     /// Las etiquetas: separadas por comas.
     pub tags: String,
-    /// De donde salio: el ticket, la sesion, el agente.
-    pub source: String,
     /// Quien la escribio.
     pub author: String,
-    /// Cuando se creo.
-    pub created_at: String,
-    /// Cuando se movio por ultima vez.
-    pub updated_at: String,
+    /// Cuando se escribio, en ISO 8601.
+    pub at: String,
 }
 
 impl Memoria {
     /// La memoria, en JSON: lo que ve el cliente.
     pub fn a_json(&self) -> Value {
         json!({
-            "id": self.id,
-            "scope": self.scope,
+            "project": self.project,
             "kind": self.kind,
             "title": self.title,
             "content": self.content,
             "tags": self.tags,
-            "source": self.source,
             "author": self.author,
-            "created_at": self.created_at,
-            "updated_at": self.updated_at,
+            "at": self.at,
         })
+    }
+
+    /// El texto donde se busca: el titulo, el contenido y las etiquetas.
+    fn texto(&self) -> String {
+        format!("{}\n{}\n{}", self.title, self.content, self.tags).to_lowercase()
     }
 }
 
-/// Una memoria nueva: lo que escribe quien recuerda.
-#[derive(Debug, Clone, Default)]
-pub struct Nueva {
-    /// El ambito donde queda.
-    pub scope: String,
-    /// El tipo.
-    pub kind: String,
-    /// El titulo.
-    pub title: String,
-    /// El contenido.
-    pub content: String,
-    /// Las etiquetas.
-    pub tags: String,
-    /// De donde salio.
-    pub source: String,
-    /// Quien la escribe.
-    pub author: String,
+/// El repositorio de la organizacion: donde vive el cuaderno.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Repositorio {
+    /// La plataforma: `github`, `gitlab` o `codeberg`.
+    pub platform: String,
+    /// El repositorio: `dueno/nombre`.
+    pub repo: String,
+    /// El camino del cuaderno dentro del repositorio.
+    pub path: String,
+    /// La rama donde vive.
+    pub branch: String,
+    /// El token de lectura. Nunca se imprime.
+    pub token: String,
+    /// La base de la API, si se declara: una plataforma propia.
+    pub base: String,
 }
 
-/// La sesion que llama: quien es y donde puede escribir.
+impl std::fmt::Debug for Repositorio {
+    /// El token no se imprime: un `Debug` no es un lugar para un secreto.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Repositorio")
+            .field("platform", &self.platform)
+            .field("repo", &self.repo)
+            .field("path", &self.path)
+            .field("branch", &self.branch)
+            .field(
+                "token",
+                &if self.token.is_empty() {
+                    "(sin token)"
+                } else {
+                    "(presente)"
+                },
+            )
+            .field("base", &self.base)
+            .finish()
+    }
+}
+
+impl Repositorio {
+    /// La URL del archivo en la API de la plataforma.
+    ///
+    /// El token nunca viaja en la URL: va en la cabecera, y la URL se puede
+    /// mostrar sin filtrar nada.
+    pub fn url(&self) -> Result<String, String> {
+        let base = if self.base.trim().is_empty() {
+            base_de(&self.platform)?
+        } else {
+            self.base.trim().trim_end_matches('/').to_string()
+        };
+        let rama = codificar(self.branch.trim());
+        let ruta = codificar_segmentos(self.path.trim());
+        Ok(match self.platform.trim() {
+            "github" | "codeberg" => {
+                format!(
+                    "{base}/repos/{}/contents/{ruta}?ref={rama}",
+                    self.repo.trim()
+                )
+            }
+            "gitlab" => format!(
+                "{base}/projects/{}/repository/files/{}/raw?ref={rama}",
+                codificar(self.repo.trim()),
+                codificar(self.path.trim())
+            ),
+            otra => {
+                return Err(format!(
+                    "plataforma desconocida: {otra} (valores: {})",
+                    PLATAFORMAS.join(", ")
+                ))
+            }
+        })
+    }
+
+    /// Las cabeceras de la peticion: el tipo de contenido y el token.
+    pub fn cabeceras(&self) -> Vec<(&'static str, String)> {
+        let mut cabeceras: Vec<(&'static str, String)> = Vec::new();
+        match self.platform.trim() {
+            "github" => cabeceras.push(("Accept", "application/vnd.github.raw".to_string())),
+            "gitlab" => cabeceras.push(("Accept", "text/plain".to_string())),
+            "codeberg" => cabeceras.push(("Accept", "application/vnd.gitea.raw".to_string())),
+            _ => {}
+        }
+        let token = self.token.trim();
+        if !token.is_empty() {
+            match self.platform.trim() {
+                "gitlab" => cabeceras.push(("PRIVATE-TOKEN", token.to_string())),
+                "codeberg" => cabeceras.push(("Authorization", format!("token {token}"))),
+                _ => cabeceras.push(("Authorization", format!("Bearer {token}"))),
+            }
+        }
+        cabeceras
+    }
+}
+
+/// La base de la API de cada plataforma.
+fn base_de(platform: &str) -> Result<String, String> {
+    match platform.trim() {
+        "github" => Ok("https://api.github.com".to_string()),
+        "gitlab" => Ok("https://gitlab.com/api/v4".to_string()),
+        "codeberg" => Ok("https://codeberg.org/api/v1".to_string()),
+        otra => Err(format!(
+            "plataforma desconocida: {otra} (valores: {})",
+            PLATAFORMAS.join(", ")
+        )),
+    }
+}
+
+/// El codigo de un caracter en un porcentaje de la URL.
+fn codificar(texto: &str) -> String {
+    let mut salida = String::with_capacity(texto.len());
+    for byte in texto.as_bytes() {
+        let caracter = *byte as char;
+        if caracter.is_ascii_alphanumeric() || "-._~".contains(caracter) {
+            salida.push(caracter);
+        } else {
+            salida.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    salida
+}
+
+/// El codigo de una ruta: cada segmento, con las barras enteras.
+fn codificar_segmentos(ruta: &str) -> String {
+    ruta.split('/').map(codificar).collect::<Vec<_>>().join("/")
+}
+
+/// El cuaderno: las memorias y las lineas que no se pudieron leer.
+#[derive(Debug, Clone, Default)]
+pub struct Cuaderno {
+    /// Las memorias, en el orden del archivo.
+    pub memorias: Vec<Memoria>,
+    /// Cuantas lineas se saltaron por no ser una memoria.
+    pub descartadas: usize,
+}
+
+/// Lee el cuaderno: una memoria por linea.
+///
+/// Una linea que no se puede leer no tapa el archivo: se salta y se cuenta.
+pub fn leer(texto: &str) -> Cuaderno {
+    let mut cuaderno = Cuaderno::default();
+    for linea in texto.lines() {
+        let linea = linea.trim();
+        if linea.is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Value>(linea) {
+            Ok(valor) => match memoria_de(&valor) {
+                Some(memoria) => cuaderno.memorias.push(memoria),
+                None => cuaderno.descartadas += 1,
+            },
+            Err(_) => cuaderno.descartadas += 1,
+        }
+    }
+    cuaderno
+}
+
+/// La memoria de un JSON: sin `project`, `kind`, `title` y `content` no hay
+/// memoria.
+fn memoria_de(valor: &Value) -> Option<Memoria> {
+    let project = valor.get("project")?.as_str()?.to_string();
+    let kind = valor.get("kind")?.as_str()?.to_string();
+    let title = valor.get("title")?.as_str()?.to_string();
+    let content = valor.get("content")?.as_str()?.to_string();
+    Some(Memoria {
+        project,
+        kind,
+        title,
+        content,
+        tags: texto_opcional(valor, "tags"),
+        author: texto_opcional(valor, "author"),
+        at: texto_opcional(valor, "at"),
+    })
+}
+
+/// Un texto del JSON, si esta.
+fn texto_opcional(valor: &Value, clave: &str) -> String {
+    valor
+        .get(clave)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// La sesion que llama: quien es y que proyectos ve.
 #[derive(Debug, Clone)]
 pub struct Sesion {
     /// El rol de quien llama: `oas`, `cag` o `persona`.
@@ -102,6 +262,11 @@ pub struct Sesion {
     pub identidad: String,
     /// Los proyectos donde lo compartido es suyo.
     pub proyectos: Vec<String>,
+    /// Si es un agente de la organizacion: ve el cuaderno entero.
+    ///
+    /// Un agente pertenece a la organizacion, y la organizacion es duena del
+    /// cuaderno. Una persona ve solo los proyectos donde esta.
+    pub organizacion: bool,
 }
 
 impl Sesion {
@@ -121,7 +286,7 @@ impl Sesion {
     ///
     /// Los proyectos de la sesion salen del roster: una persona tiene los
     /// proyectos donde esta; un agente tiene los de la organizacion, que es
-    /// lo que administra. El ambito privado es siempre el suyo.
+    /// lo que administra.
     pub fn de_contexto(ctx: &tickets::Contexto) -> Sesion {
         let identidad = match (ctx.actor.role.as_str(), ctx.persona.as_ref()) {
             ("persona", Some(persona)) => persona.id.clone(),
@@ -147,948 +312,502 @@ impl Sesion {
             rol: ctx.actor.role.clone(),
             identidad,
             proyectos,
+            organizacion: ctx.actor.role != "persona",
         }
-    }
-
-    /// El ambito privado de la sesion: `agent:<identidad>`.
-    pub fn scope_propio(&self) -> String {
-        format!("{PREFIJO_AGENTE}{}", self.identidad)
-    }
-
-    /// Los ambitos que la sesion puede usar: el suyo y los de sus proyectos.
-    pub fn scopes(&self) -> Vec<String> {
-        let mut scopes = vec![self.scope_propio()];
-        for proyecto in &self.proyectos {
-            scopes.push(format!("{PREFIJO_PROYECTO}{proyecto}"));
-        }
-        scopes
-    }
-
-    /// Si la sesion puede usar ese ambito.
-    pub fn permitido(&self, scope: &str) -> bool {
-        self.scopes().iter().any(|propio| propio == scope)
-    }
-
-    /// El motivo del rechazo: lo que el que llama tiene que entender.
-    pub fn motivo(&self, scope: &str) -> String {
-        if !es_scope(scope) {
-            return format!("el ámbito «{scope}» no es válido: es «project:<id>» o «agent:<id>»");
-        }
-        if scope.starts_with(PREFIJO_AGENTE) {
-            return format!("el ámbito «{scope}» es de otro agente: cada agente solo usa el suyo");
-        }
-        format!(
-            "no perteneces al proyecto «{}»: ese ámbito no es tuyo",
-            scope.trim_start_matches(PREFIJO_PROYECTO)
-        )
     }
 }
 
-/// La memoria nueva, en el ambito de la sesion.
+/// Las memorias que quien llama puede ver.
 ///
-/// El ambito lo aplica el dominio: si la sesion no puede usar ese ambito, no
-/// se escribe nada y se dice por que.
-pub fn recordar(store: &Store, sesion: &Sesion, nueva: &Nueva) -> Result<String, String> {
-    if !KINDS.contains(&nueva.kind.as_str()) {
-        return Err(format!(
-            "tipo desconocido: {} (valores: {})",
-            nueva.kind,
-            KINDS.join(", ")
-        ));
-    }
-    if !es_scope(&nueva.scope) {
-        return Err(format!(
-            "el ámbito «{}» no es válido: es «project:<id>» o «agent:<id>»",
-            nueva.scope
-        ));
-    }
-    if !sesion.permitido(&nueva.scope) {
-        return Err(sesion.motivo(&nueva.scope));
-    }
-    if nueva.title.trim().is_empty() {
-        return Err("el título está vacío".to_string());
-    }
-    if nueva.content.trim().is_empty() {
-        return Err("el contenido está vacío".to_string());
-    }
-    let id = siguiente_id(store)?;
-    let ahora = timestamp();
-    let autor = if nueva.author.trim().is_empty() {
-        sesion.identidad.clone()
-    } else {
-        nueva.author.clone()
-    };
-    store.execute(
-        "INSERT INTO memories (id, scope, kind, title, content, tags, source, author, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        &[
-            Value::from(id.clone()),
-            Value::from(nueva.scope.clone()),
-            Value::from(nueva.kind.clone()),
-            Value::from(nueva.title.clone()),
-            Value::from(nueva.content.clone()),
-            Value::from(nueva.tags.clone()),
-            Value::from(nueva.source.clone()),
-            Value::from(autor),
-            Value::from(ahora.clone()),
-            Value::from(ahora),
-        ],
-    )?;
-    sincronizar_indice(store, &id, &nueva.title, &nueva.content, &nueva.tags);
-    Ok(id)
-}
-
-/// Las memorias que matchean con el texto, y el motor que las trajo.
-///
-/// El ambito lo aplica el dominio: el filtro va en el codigo, nunca en el
-/// texto de la consulta del cliente.
-pub fn recuperar(
-    store: &Store,
-    sesion: &Sesion,
-    texto: &str,
-    scope: Option<&str>,
-    limite: usize,
-) -> Result<(Vec<Memoria>, &'static str), String> {
-    let scopes = scopes_autorizados(sesion, scope)?;
-    let limite = limite.clamp(1, 200);
-    buscar(store, texto, &scopes, limite)
-}
-
-/// Las memorias del ambito, de la mas nueva a la mas vieja.
-pub fn listar(
-    store: &Store,
-    sesion: &Sesion,
-    scope: Option<&str>,
-    limite: usize,
-) -> Result<Vec<Memoria>, String> {
-    let scopes = scopes_autorizados(sesion, scope)?;
-    let limite = limite.clamp(1, 200);
-    let (placeholders, mut params) = in_clause(&scopes);
-    let sql = format!(
-        "SELECT id, scope, kind, title, content, tags, source, author, created_at, updated_at FROM memories WHERE scope IN ({placeholders}) ORDER BY updated_at DESC, id DESC LIMIT ?"
-    );
-    params.push(Value::from(limite as i64));
-    let rows = store.query(&sql, &params)?;
-    Ok(rows
+/// El filtro lo aplica el Core, nunca el cliente: las memorias de los
+/// proyectos donde no esta quien llama no existen para ella. Una memoria sin
+/// proyecto es de la organizacion: la ven todos.
+pub fn visibles(memorias: &[Memoria], sesion: &Sesion) -> Vec<Memoria> {
+    memorias
         .iter()
-        .map(|fila| memoria_de(fila))
-        .filter(|memoria| scopes.contains(&memoria.scope))
-        .collect())
-}
-
-/// Sube una memoria al ambito compartido.
-///
-/// La promocion es explicita: la memoria cambia de ambito, no se copia, y su
-/// id no cambia. El destino es el compartido del proyecto: lo privado no es
-/// un destino.
-pub fn publicar(
-    store: &Store,
-    sesion: &Sesion,
-    id: &str,
-    scope_destino: &str,
-) -> Result<String, String> {
-    let memoria = obtener(store, id)?;
-    if !sesion.permitido(&memoria.scope) {
-        return Err(sesion.motivo(&memoria.scope));
-    }
-    if !scope_destino.starts_with(PREFIJO_PROYECTO) {
-        return Err(format!(
-            "publicar es para la compartida: el destino es «project:<id>», no «{scope_destino}»"
-        ));
-    }
-    if !es_scope(scope_destino) {
-        return Err(format!(
-            "el ámbito «{scope_destino}» no es válido: es «project:<id>» o «agent:<id>»"
-        ));
-    }
-    if !sesion.permitido(scope_destino) {
-        return Err(sesion.motivo(scope_destino));
-    }
-    if memoria.scope == scope_destino {
-        return Err(format!(
-            "la memoria {id} ya es compartida: está en «{scope_destino}»"
-        ));
-    }
-    store.execute(
-        "UPDATE memories SET scope = ?, updated_at = ? WHERE id = ?",
-        &[
-            Value::from(scope_destino),
-            Value::from(timestamp()),
-            Value::from(id),
-        ],
-    )?;
-    Ok(id.to_string())
-}
-
-/// Olvida una memoria.
-///
-/// Se olvida lo propio y lo que se escribio; lo demas es del OAS.
-pub fn olvidar(store: &Store, sesion: &Sesion, id: &str) -> Result<(), String> {
-    let memoria = obtener(store, id)?;
-    if !sesion.permitido(&memoria.scope) {
-        return Err(sesion.motivo(&memoria.scope));
-    }
-    let propia = memoria.scope == sesion.scope_propio();
-    let autor = !memoria.author.is_empty() && memoria.author == sesion.identidad;
-    if !(propia || autor || sesion.rol == "oas") {
-        return Err(format!("la memoria {id} no es tuya: no la podés olvidar"));
-    }
-    store.execute("DELETE FROM memories WHERE id = ?", &[Value::from(id)])?;
-    quitar_del_indice(store, id);
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// La busqueda: el indice del motor, o el LIKE de reserva.
-// ---------------------------------------------------------------------------
-
-/// La busqueda de texto completo, con el filtro de ambito del dominio.
-///
-/// El motor decide: FTS5 en el embebido, el FTS nativo de Turso en la nube.
-/// Si el motor no tiene el indice, o no lo puede usar, la busqueda cae a un
-/// `LIKE` y lo dice en el motor que devuelve.
-fn buscar(
-    store: &Store,
-    texto: &str,
-    scopes: &[String],
-    limite: usize,
-) -> Result<(Vec<Memoria>, &'static str), String> {
-    let consulta = consulta_fts(texto);
-    if consulta.is_empty() {
-        return Ok((Vec::new(), "like"));
-    }
-    match indexar(store) {
-        Ok(motor) => match candidatos(store, motor, &consulta, limite) {
-            Ok(ids) => {
-                let memorias = cargar(store, &ids, scopes)?;
-                Ok((memorias.into_iter().take(limite).collect(), motor))
-            }
-            Err(_) => Ok((buscar_con_like(store, texto, scopes, limite)?, "like")),
-        },
-        Err(_) => Ok((buscar_con_like(store, texto, scopes, limite)?, "like")),
-    }
-}
-
-/// Los ids que matchean con la consulta, en el orden del indice.
-///
-/// El indice no trae el ambito: el filtro va en el codigo, en `cargar`. Por
-/// eso se piden mas candidatos: los que no son del ambito se descartan
-/// despues.
-fn candidatos(
-    store: &Store,
-    motor: &str,
-    consulta: &str,
-    limite: usize,
-) -> Result<Vec<String>, String> {
-    let sql = match motor {
-        "fts5" => {
-            "SELECT id FROM memories_fts WHERE memories_fts MATCH ? ORDER BY memories_fts.rank LIMIT ?"
-        }
-        _ => {
-            "SELECT id FROM memories_fts WHERE fts_match(memories_fts, 'title content tags', ?) ORDER BY fts_score(memories_fts) DESC LIMIT ?"
-        }
-    };
-    let filas = store.query(
-        sql,
-        &[
-            Value::from(consulta),
-            Value::from((limite * 4).max(50) as i64),
-        ],
-    )?;
-    Ok(ids_de(&filas))
-}
-
-/// Las memorias de los ids, en el orden de los ids y del ambito.
-///
-/// El ambito se verifica aca: el filtro es del Core, no del cliente.
-fn cargar(store: &Store, ids: &[String], scopes: &[String]) -> Result<Vec<Memoria>, String> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let (placeholders, params) = in_clause(ids);
-    let sql = format!(
-        "SELECT id, scope, kind, title, content, tags, source, author, created_at, updated_at FROM memories WHERE id IN ({placeholders})"
-    );
-    let filas = store.query(&sql, &params)?;
-    let mut por_id: HashMap<String, Memoria> = HashMap::new();
-    for fila in &filas {
-        let memoria = memoria_de(fila);
-        por_id.insert(memoria.id.clone(), memoria);
-    }
-    Ok(ids
-        .iter()
-        .filter_map(|id| por_id.get(id))
-        .filter(|memoria| scopes.contains(&memoria.scope))
-        .cloned()
-        .collect())
-}
-
-/// La busqueda de reserva: un `LIKE` sobre el titulo, el contenido y las
-/// etiquetas. No necesita indice: funciona en cualquier motor.
-fn buscar_con_like(
-    store: &Store,
-    texto: &str,
-    scopes: &[String],
-    limite: usize,
-) -> Result<Vec<Memoria>, String> {
-    let (placeholders, mut params) = in_clause(scopes);
-    let patron = patron_de(texto);
-    let sql = format!(
-        "SELECT id FROM memories WHERE scope IN ({placeholders}) AND (title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\') ORDER BY updated_at DESC, id DESC LIMIT ?"
-    );
-    params.push(Value::from(patron.clone()));
-    params.push(Value::from(patron.clone()));
-    params.push(Value::from(patron));
-    params.push(Value::from(limite as i64));
-    let filas = store.query(&sql, &params)?;
-    let ids = ids_de(&filas);
-    cargar(store, &ids, scopes)
-}
-
-/// El indice de texto completo del motor, listo para buscar.
-///
-/// En SQLite es FTS5: una tabla con el id, el titulo, el contenido y las
-/// etiquetas. En Turso es el FTS nativo, con la misma forma. El indice se
-/// crea y se puebla desde la base: asi no queda ninguna memoria afuera.
-fn indexar(store: &Store) -> Result<&'static str, String> {
-    match store {
-        Store::Sqlite(_) => indexar_sqlite(store),
-        Store::Turso { .. } => indexar_turso(store),
-    }
-}
-
-/// El indice FTS5 de SQLite.
-fn indexar_sqlite(store: &Store) -> Result<&'static str, String> {
-    if !existe_indice(store)? {
-        store.execute(
-            "CREATE VIRTUAL TABLE memories_fts USING fts5(id UNINDEXED, title, content, tags)",
-            &[],
-        )?;
-        poblar_indice(store)?;
-    }
-    Ok("fts5")
-}
-
-/// El indice nativo de Turso: se crea y se puebla desde la base.
-fn indexar_turso(store: &Store) -> Result<&'static str, String> {
-    if !existe_indice(store)? {
-        store.execute(
-            "CREATE VIRTUAL TABLE memories_fts USING fts(id, title, content, tags)",
-            &[],
-        )?;
-        poblar_indice(store)?;
-    }
-    Ok("turso")
-}
-
-/// Pone todas las memorias de la base en el indice.
-fn poblar_indice(store: &Store) -> Result<(), String> {
-    let filas = store.query("SELECT id, title, content, tags FROM memories", &[])?;
-    for fila in &filas {
-        insertar_en_indice(
-            store,
-            &texto_de(fila, 0),
-            &texto_de(fila, 1),
-            &texto_de(fila, 2),
-            &texto_de(fila, 3),
-        )?;
-    }
-    Ok(())
-}
-
-/// El indice al dia con la base.
-///
-/// El FTS de SQLite se actualiza fila por fila. El de Turso no: se rehace
-/// entero, que es lo que garantiza que el indice y la base digan lo mismo.
-fn sincronizar_indice(store: &Store, id: &str, titulo: &str, contenido: &str, tags: &str) {
-    match store {
-        Store::Sqlite(_) => {
-            // Si el indice no existe, se crea y se puebla desde la base: la
-            // memoria nueva ya entra en el.
-            match indexar(store) {
-                Ok(_) => {}
-                Err(error) => {
-                    eprintln!("aviso: no se pudo crear el índice de la memoria: {error}");
-                    tirar_indice(store);
-                    return;
-                }
-            }
-            if let Err(error) = insertar_en_indice(store, id, titulo, contenido, tags) {
-                eprintln!("aviso: no se pudo actualizar el índice de la memoria: {error}");
-                // Un indice que no se puede actualizar no sirve: se tira y la
-                // proxima busqueda lo rehace desde la base.
-                tirar_indice(store);
-            }
-        }
-        Store::Turso { .. } => {
-            if let Err(error) = rehacer_indice(store) {
-                eprintln!("aviso: no se pudo rehacer el índice de la memoria: {error}");
-                tirar_indice(store);
-            }
-        }
-    }
-}
-
-/// Saca una memoria del indice.
-fn quitar_del_indice(store: &Store, id: &str) {
-    match store {
-        Store::Sqlite(_) => {
-            if let Err(error) = store.execute(
-                "DELETE FROM memories_fts WHERE rowid = ?",
-                &[Value::from(rowid_de(id))],
-            ) {
-                eprintln!("aviso: no se pudo actualizar el índice de la memoria: {error}");
-                tirar_indice(store);
-            }
-        }
-        Store::Turso { .. } => {
-            if let Err(error) = rehacer_indice(store) {
-                eprintln!("aviso: no se pudo rehacer el índice de la memoria: {error}");
-                tirar_indice(store);
-            }
-        }
-    }
-}
-
-/// Rehace el indice de Turso: se tira y se puebla desde la base.
-fn rehacer_indice(store: &Store) -> Result<(), String> {
-    store.execute("DROP TABLE IF EXISTS memories_fts", &[])?;
-    store.execute(
-        "CREATE VIRTUAL TABLE memories_fts USING fts(id, title, content, tags)",
-        &[],
-    )?;
-    poblar_indice(store)
-}
-
-/// Tira el indice: la proxima busqueda lo rehace desde la base.
-fn tirar_indice(store: &Store) {
-    let _ = store.execute("DROP TABLE IF EXISTS memories_fts", &[]);
-}
-
-/// Inserta una memoria en el indice.
-fn insertar_en_indice(
-    store: &Store,
-    id: &str,
-    titulo: &str,
-    contenido: &str,
-    tags: &str,
-) -> Result<(), String> {
-    match store {
-        Store::Sqlite(_) => store.execute(
-            "INSERT INTO memories_fts (rowid, id, title, content, tags) VALUES (?, ?, ?, ?, ?)",
-            &[
-                Value::from(rowid_de(id)),
-                Value::from(id),
-                Value::from(titulo),
-                Value::from(contenido),
-                Value::from(tags),
-            ],
-        ),
-        Store::Turso { .. } => store.execute(
-            "INSERT INTO memories_fts (id, title, content, tags) VALUES (?, ?, ?, ?)",
-            &[
-                Value::from(id),
-                Value::from(titulo),
-                Value::from(contenido),
-                Value::from(tags),
-            ],
-        ),
-    }
-}
-
-/// Si el indice existe en la base.
-fn existe_indice(store: &Store) -> Result<bool, String> {
-    let filas = store.query(
-        "SELECT COUNT(*) FROM sqlite_master WHERE name = 'memories_fts'",
-        &[],
-    )?;
-    Ok(filas
-        .first()
-        .and_then(|fila| fila[0].as_i64())
-        .unwrap_or_default()
-        > 0)
-}
-
-/// El numero del id: el `M-001` es el 1. Es el rowid del indice.
-fn rowid_de(id: &str) -> i64 {
-    id.strip_prefix(PREFIJO)
-        .and_then(|numero| numero.parse::<i64>().ok())
-        .unwrap_or_default()
-}
-
-/// La consulta del indice: cada palabra entre comillas, unida con AND.
-///
-/// Las comillas sacan del medio la sintaxis del indice: lo que escribe el
-/// cliente se busca, no se ejecuta.
-fn consulta_fts(texto: &str) -> String {
-    texto
-        .split_whitespace()
-        .map(|token| {
-            token
-                .chars()
-                .filter(|caracter| caracter.is_alphanumeric() || *caracter == '_')
-                .collect::<String>()
+        .filter(|memoria| {
+            sesion.organizacion
+                || memoria.project.is_empty()
+                || sesion.proyectos.contains(&memoria.project)
         })
-        .filter(|token| !token.is_empty())
-        .map(|token| format!("\"{token}\""))
-        .collect::<Vec<_>>()
-        .join(" AND ")
-}
-
-/// El patron del `LIKE`: el texto en el medio, con los comodines escapados.
-fn patron_de(texto: &str) -> String {
-    let escapado = texto
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_");
-    format!("%{escapado}%")
-}
-
-// ---------------------------------------------------------------------------
-// Los helpers.
-// ---------------------------------------------------------------------------
-
-/// Los ambitos que la sesion puede usar.
-///
-/// Con ambito: solo ese, y tiene que ser suyo. Sin ambito: todos los que
-/// puede usar.
-fn scopes_autorizados(sesion: &Sesion, scope: Option<&str>) -> Result<Vec<String>, String> {
-    match scope {
-        Some(scope) => {
-            if !sesion.permitido(scope) {
-                return Err(sesion.motivo(scope));
-            }
-            Ok(vec![scope.to_string()])
-        }
-        None => Ok(sesion.scopes()),
-    }
-}
-
-/// El siguiente id de memoria: `M-001`, `M-002`, ...
-fn siguiente_id(store: &Store) -> Result<String, String> {
-    let filas = store.query("SELECT id FROM memories", &[])?;
-    let mayor = filas
-        .iter()
-        .filter_map(|fila| fila[0].as_str())
-        .filter_map(|id| id.strip_prefix(PREFIJO))
-        .filter_map(|numero| numero.parse::<i64>().ok())
-        .max()
-        .unwrap_or(0);
-    Ok(format!("{PREFIJO}{:03}", mayor + 1))
-}
-
-/// Una memoria por su id.
-fn obtener(store: &Store, id: &str) -> Result<Memoria, String> {
-    let filas = store.query(
-        "SELECT id, scope, kind, title, content, tags, source, author, created_at, updated_at FROM memories WHERE id = ?",
-        &[Value::from(id)],
-    )?;
-    filas
-        .first()
-        .map(|fila| memoria_de(fila))
-        .ok_or_else(|| format!("no está la memoria {id}"))
-}
-
-/// La memoria de una fila.
-fn memoria_de(fila: &[Value]) -> Memoria {
-    Memoria {
-        id: texto_de(fila, 0),
-        scope: texto_de(fila, 1),
-        kind: texto_de(fila, 2),
-        title: texto_de(fila, 3),
-        content: texto_de(fila, 4),
-        tags: texto_de(fila, 5),
-        source: texto_de(fila, 6),
-        author: texto_de(fila, 7),
-        created_at: texto_de(fila, 8),
-        updated_at: texto_de(fila, 9),
-    }
-}
-
-/// El texto de una celda.
-fn texto_de(fila: &[Value], indice: usize) -> String {
-    fila.get(indice)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string()
-}
-
-/// Los ids de una lista de filas.
-fn ids_de(filas: &[Vec<Value>]) -> Vec<String> {
-    filas
-        .iter()
-        .filter_map(|fila| fila[0].as_str().map(str::to_string))
+        .cloned()
         .collect()
 }
 
-/// Los placeholders y los parametros de un `IN (...)`.
-fn in_clause(valores: &[String]) -> (String, Vec<Value>) {
-    let placeholders = valores.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
-    let params = valores.iter().map(|v| Value::from(v.clone())).collect();
-    (placeholders, params)
+/// Las memorias que matchean con el texto.
+///
+/// Cada palabra del texto tiene que aparecer en el titulo, el contenido o las
+/// etiquetas. Sin texto: todas.
+pub fn buscar(memorias: &[Memoria], texto: &str) -> Vec<Memoria> {
+    let palabras: Vec<String> = texto
+        .split_whitespace()
+        .map(|palabra| palabra.to_lowercase())
+        .collect();
+    memorias
+        .iter()
+        .filter(|memoria| {
+            let texto = memoria.texto();
+            palabras
+                .iter()
+                .all(|palabra| texto.contains(palabra.as_str()))
+        })
+        .cloned()
+        .collect()
 }
 
-/// Si el ambito tiene la forma del ambito.
-fn es_scope(scope: &str) -> bool {
-    for prefijo in [PREFIJO_PROYECTO, PREFIJO_AGENTE] {
-        if let Some(rest) = scope.strip_prefix(prefijo) {
-            return !rest.trim().is_empty();
+/// La consulta: lo que se leyo, lo que se vio y de donde salio.
+#[derive(Debug, Clone)]
+pub struct Consulta {
+    /// Las memorias que matchean, de la mas nueva a la mas vieja.
+    pub memorias: Vec<Memoria>,
+    /// De donde salio: el repositorio.
+    pub repo: String,
+    /// De donde salio: la rama.
+    pub rama: String,
+    /// De donde salio: la plataforma.
+    pub plataforma: String,
+    /// De donde salio: el archivo.
+    pub ruta: String,
+    /// Cuantas lineas del cuaderno no se pudieron leer.
+    pub descartadas: usize,
+}
+
+/// La consulta completa: filtra lo visible, busca el texto y ordena.
+///
+/// El filtro de proyecto lo aplica el dominio: si quien llama pide uno que no
+/// es suyo, la consulta se rechaza.
+pub fn consultar(
+    repo: &Repositorio,
+    sesion: &Sesion,
+    texto: &str,
+    proyecto: Option<&str>,
+    kind: Option<&str>,
+    limite: usize,
+    cuaderno: &str,
+) -> Result<Consulta, String> {
+    if let Some(proyecto) = proyecto {
+        if !sesion.organizacion && !sesion.proyectos.iter().any(|propio| propio == proyecto) {
+            return Err(format!(
+                "no perteneces al proyecto «{proyecto}»: ese filtro no es tuyo"
+            ));
         }
     }
-    false
+    let leido = leer(cuaderno);
+    let mut memorias = visibles(&leido.memorias, sesion);
+    if let Some(proyecto) = proyecto {
+        memorias.retain(|memoria| memoria.project == proyecto);
+    }
+    if let Some(kind) = kind {
+        memorias.retain(|memoria| memoria.kind == kind);
+    }
+    let mut memorias = buscar(&memorias, texto);
+    memorias.sort_by(|a, b| b.at.cmp(&a.at));
+    let limite = limite.clamp(1, 200);
+    Ok(Consulta {
+        memorias: memorias.into_iter().take(limite).collect(),
+        repo: repo.repo.clone(),
+        rama: repo.branch.clone(),
+        plataforma: repo.platform.clone(),
+        ruta: repo.path.clone(),
+        descartadas: leido.descartadas,
+    })
+}
+
+/// Baja el cuaderno del repositorio: el texto crudo.
+///
+/// Si la plataforma no lo da crudo y lo manda en base64, se decodifica a
+/// mano: no hacen falta dependencias nuevas.
+pub fn bajar(repo: &Repositorio) -> Result<String, String> {
+    let url = repo.url()?;
+    let mut peticion = ureq::get(&url);
+    for (nombre, valor) in repo.cabeceras() {
+        peticion = peticion.header(nombre, valor);
+    }
+    match peticion.call() {
+        Ok(respuesta) => {
+            let cuerpo = respuesta
+                .into_body()
+                .read_to_string()
+                .map_err(|e| format!("no se pudo leer la respuesta de {}: {e}", repo.repo))?;
+            Ok(contenido_crudo(&cuerpo))
+        }
+        Err(ureq::Error::StatusCode(codigo)) => {
+            Err(format!("la plataforma respondió {codigo} al pedir {url}"))
+        }
+        Err(e) => Err(format!("no se pudo leer {ARCHIVO} de {}: {e}", repo.repo)),
+    }
+}
+
+/// El contenido crudo: si la plataforma lo mando en base64, se decodifica.
+fn contenido_crudo(cuerpo: &str) -> String {
+    let Ok(valor) = serde_json::from_str::<Value>(cuerpo.trim()) else {
+        return cuerpo.to_string();
+    };
+    let es_base64 = valor.get("encoding").and_then(Value::as_str) == Some("base64");
+    match (es_base64, valor.get("content").and_then(Value::as_str)) {
+        (true, Some(contenido)) => {
+            decodificar_base64(contenido).unwrap_or_else(|_| cuerpo.to_string())
+        }
+        _ => cuerpo.to_string(),
+    }
+}
+
+/// El base64 de ahi: se decodifica a mano, sin dependencias.
+///
+/// El alfabeto es el de siempre, con los espacios y el relleno de `=`saltados.
+fn decodificar_base64(texto: &str) -> Result<String, String> {
+    let mut salida: Vec<u8> = Vec::new();
+    let mut acumulado: u32 = 0;
+    let mut bits: u32 = 0;
+    for caracter in texto.chars() {
+        if caracter.is_whitespace() || caracter == '=' {
+            continue;
+        }
+        let valor =
+            valor_de_base64(caracter).ok_or_else(|| format!("base64 inválido: {caracter}"))?;
+        acumulado = ((acumulado << 6) | valor) & 0x00ff_ffff;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            salida.push(((acumulado >> bits) & 0xff) as u8);
+        }
+    }
+    String::from_utf8(salida).map_err(|e| format!("el base64 no es texto UTF-8: {e}"))
+}
+
+/// El valor de un caracter del alfabeto base64.
+fn valor_de_base64(caracter: char) -> Option<u32> {
+    match caracter {
+        'A'..='Z' => Some(caracter as u32 - 'A' as u32),
+        'a'..='z' => Some(caracter as u32 - 'a' as u32 + 26),
+        '0'..='9' => Some(caracter as u32 - '0' as u32 + 52),
+        '+' => Some(62),
+        '/' => Some(63),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::ticket_store;
-    use std::path::PathBuf;
+    use std::io::{Read, Write};
 
-    /// Una base de prueba, en una carpeta temporal que se borra al caerse.
-    struct BaseTemporal {
-        /// La base.
-        store: Store,
-        /// La carpeta donde vive.
-        carpeta: PathBuf,
+    /// Una linea de memoria, tal como la escribe el agente.
+    fn linea(proyecto: &str, kind: &str, titulo: &str, contenido: &str, at: &str) -> String {
+        json!({
+            "project": proyecto,
+            "kind": kind,
+            "title": titulo,
+            "content": contenido,
+            "tags": "memoria",
+            "author": "cag",
+            "at": at,
+        })
+        .to_string()
     }
 
-    impl BaseTemporal {
-        /// La base nueva, con el esquema listo.
-        fn nueva(nombre: &str) -> BaseTemporal {
-            let carpeta = std::env::temp_dir().join(format!(
-                "prim-memoria-{nombre}-{}",
-                crate::domain::store::unique()
-            ));
-            std::fs::create_dir_all(&carpeta).expect("no se pudo crear la carpeta");
-            let ruta = carpeta.join("memoria.db");
-            let store = Store::open(&ruta.to_string_lossy()).expect("no se pudo abrir la base");
-            store.migrate().expect("no se pudo crear el esquema");
-            BaseTemporal { store, carpeta }
+    /// Un cuaderno con tres memorias: de dos proyectos y una de la
+    /// organizacion.
+    fn cuaderno() -> String {
+        [
+            linea(
+                "alpha",
+                "decision",
+                "La memoria vive en el repo",
+                "El cuaderno es un archivo JSONL en git.",
+                "2026-12-17T10:00:00Z",
+            ),
+            linea(
+                "beta",
+                "convencion",
+                "Los comentarios en espanol",
+                "El codigo se comenta en espanol.",
+                "2026-12-18T10:00:00Z",
+            ),
+            linea(
+                "",
+                "traspaso",
+                "El traspaso de la semana",
+                "Lo que el otro agente tiene que saber.",
+                "2026-12-19T10:00:00Z",
+            ),
+        ]
+        .join("\n")
+    }
+
+    /// Una sesion de persona: los proyectos que se le pasan.
+    fn sesion(proyectos: &[&str]) -> Sesion {
+        Sesion {
+            rol: "persona".to_string(),
+            identidad: "111".to_string(),
+            proyectos: proyectos.iter().map(|p| p.to_string()).collect(),
+            organizacion: false,
         }
     }
 
-    impl Drop for BaseTemporal {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.carpeta);
+    /// Una sesion de agente: ve el cuaderno entero.
+    fn agente() -> Sesion {
+        Sesion {
+            rol: "cag".to_string(),
+            identidad: "cag".to_string(),
+            proyectos: Vec::new(),
+            organizacion: true,
         }
     }
 
-    /// La sesion de un agente.
-    fn agente(store: &Store, rol: &str) -> Sesion {
-        Sesion::de_actor(
-            store,
-            &tickets::Actor {
-                role: rol.to_string(),
-                id: None,
-                work_role: None,
-            },
-        )
-        .expect("sesión")
-    }
-
-    /// La sesion de una persona, con su roster.
-    fn persona(store: &Store, id: &str) -> Sesion {
-        Sesion::de_actor(
-            store,
-            &tickets::Actor {
-                role: "persona".to_string(),
-                id: Some(id.to_string()),
-                work_role: None,
-            },
-        )
-        .expect("sesión")
-    }
-
-    /// Una memoria nueva, del titulo y del contenido.
-    fn nueva(scope: &str, kind: &str, titulo: &str, contenido: &str) -> Nueva {
-        Nueva {
-            scope: scope.to_string(),
-            kind: kind.to_string(),
-            title: titulo.to_string(),
-            content: contenido.to_string(),
-            tags: String::new(),
-            source: String::new(),
-            author: String::new(),
+    /// El repositorio de la organizacion.
+    fn repo() -> Repositorio {
+        Repositorio {
+            platform: "github".to_string(),
+            repo: "acme/prim".to_string(),
+            path: ARCHIVO.to_string(),
+            branch: RAMA_POR_DEFECTO.to_string(),
+            token: "secreto".to_string(),
+            base: String::new(),
         }
     }
 
-    /// Un roster minimo: la persona 111 es del proyecto alpha.
-    fn roster(store: &Store) {
-        ticket_store::upsert_persona(store, "111", "Ana", "developer", Some("core"))
-            .expect("persona");
-        ticket_store::upsert_proyecto(store, "alpha", "Alpha", Some("111"), None)
-            .expect("proyecto");
-        ticket_store::miembro_de_proyecto(store, "alpha", "111", false).expect("miembro");
-        ticket_store::upsert_proyecto(store, "beta", "Beta", Some("222"), None).expect("proyecto");
-        ticket_store::miembro_de_proyecto(store, "beta", "222", false).expect("miembro");
+    // -----------------------------------------------------------------------
+    // La linea y el cuaderno.
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn el_cuaderno_se_lee_linea_por_linea() {
+        let leido = leer(&cuaderno());
+        assert_eq!(leido.memorias.len(), 3);
+        assert_eq!(leido.descartadas, 0);
+        assert_eq!(leido.memorias[0].project, "alpha");
+        assert_eq!(leido.memorias[0].kind, "decision");
+        assert_eq!(leido.memorias[0].author, "cag");
+        assert_eq!(leido.memorias[2].project, "");
     }
 
     #[test]
-    fn recordar_devuelve_el_id_y_guarda_la_memoria() {
-        let base = BaseTemporal::nueva("recordar");
-        let sesion = agente(&base.store, "oas");
-        let id = recordar(
-            &base.store,
-            &sesion,
-            &nueva(
-                "agent:oas",
-                "decision",
-                "Se decide usar Turso",
-                "La memoria compartida vive en Turso, en el Core.",
-            ),
-        )
-        .expect("recuerda");
-        assert_eq!(id, "M-001");
-        let (memorias, _) = recuperar(&base.store, &sesion, "Turso", None, 10).expect("recupera");
-        assert_eq!(memorias.len(), 1);
-        assert_eq!(memorias[0].kind, "decision");
-        assert_eq!(memorias[0].scope, "agent:oas");
+    fn una_linea_rota_no_tapa_el_cuaderno() {
+        let texto = format!(
+            "{}\nesto no es json\n{{}}\n",
+            linea("alpha", "decision", "T", "C", "2026-12-17T10:00:00Z")
+        );
+        let leido = leer(&texto);
+        assert_eq!(leido.memorias.len(), 1);
+        assert_eq!(leido.descartadas, 2);
+    }
+
+    // -----------------------------------------------------------------------
+    // El filtro: lo que quien llama puede ver.
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn una_persona_solo_ve_los_proyectos_suyos() {
+        let leido = leer(&cuaderno());
+        let visibles = visibles(&leido.memorias, &sesion(&["alpha"]));
+        assert_eq!(visibles.len(), 2);
+        // La de alpha y la de la organizacion.
+        assert_eq!(visibles[0].project, "alpha");
+        assert_eq!(visibles[1].project, "");
     }
 
     #[test]
-    fn el_id_de_la_memoria_es_correlativo() {
-        let base = BaseTemporal::nueva("ids");
-        let sesion = agente(&base.store, "oas");
-        let primero = recordar(
-            &base.store,
-            &sesion,
-            &nueva("agent:oas", "decision", "Uno", "El primero."),
-        )
-        .expect("recuerda");
-        let segundo = recordar(
-            &base.store,
-            &sesion,
-            &nueva("agent:oas", "decision", "Dos", "El segundo."),
-        )
-        .expect("recuerda");
-        assert_eq!(primero, "M-001");
-        assert_eq!(segundo, "M-002");
+    fn un_agente_ve_el_cuaderno_entero() {
+        let leido = leer(&cuaderno());
+        let visibles = visibles(&leido.memorias, &agente());
+        assert_eq!(visibles.len(), 3);
     }
 
     #[test]
-    fn una_persona_sin_identidad_no_tiene_sesion() {
-        let base = BaseTemporal::nueva("persona-sin-identidad");
-        let error = Sesion::de_actor(
-            &base.store,
-            &tickets::Actor {
-                role: "persona".to_string(),
-                id: None,
-                work_role: None,
-            },
+    fn el_filtro_de_proyecto_lo_aplica_el_core() {
+        let error = consultar(
+            &repo(),
+            &sesion(&["alpha"]),
+            "",
+            Some("beta"),
+            None,
+            10,
+            &cuaderno(),
         )
-        .expect_err("debería fallar");
-        assert!(error.contains("identidad"), "{error}");
-    }
-
-    #[test]
-    fn el_tipo_es_un_vocabulario_cerrado() {
-        let base = BaseTemporal::nueva("tipo");
-        let sesion = agente(&base.store, "oas");
-        let error = recordar(
-            &base.store,
-            &sesion,
-            &nueva("agent:oas", "inventado", "Uno", "El primero."),
-        )
-        .expect_err("el tipo deberia estar rejected");
-        assert!(error.contains("inventado"), "{error}");
-    }
-
-    #[test]
-    fn nadie_escribe_en_el_ambito_de_otro_agente() {
-        let base = BaseTemporal::nueva("agente");
-        let oas = agente(&base.store, "oas");
-        let error = recordar(
-            &base.store,
-            &oas,
-            &nueva("agent:cag", "decision", "Uno", "El primero."),
-        )
-        .expect_err("el ambito deberia estar rechazado");
-        assert!(error.contains("agent:cag"), "{error}");
-    }
-
-    #[test]
-    fn una_persona_no_escribe_en_el_proyecto_de_otro() {
-        let base = BaseTemporal::nueva("proyecto");
-        roster(&base.store);
-        let ana = persona(&base.store, "111");
-        let error = recordar(
-            &base.store,
-            &ana,
-            &nueva("project:beta", "decision", "Uno", "El primero."),
-        )
-        .expect_err("el ambito deberia estar rechazado");
-        assert!(error.contains("beta"), "{error}");
-        // En su propio proyecto, si.
-        recordar(
-            &base.store,
-            &ana,
-            &nueva("project:alpha", "decision", "Uno", "El primero."),
-        )
-        .expect("recuerda");
-    }
-
-    #[test]
-    fn la_busqueda_respeta_el_ambito() {
-        let base = BaseTemporal::nueva("busqueda");
-        let oas = agente(&base.store, "oas");
-        // Una memoria de otro agente, escrita por la puerta de atrás.
-        base.store
-            .execute(
-                "INSERT INTO memories (id, scope, kind, title, content, tags, source, author, created_at, updated_at) VALUES ('M-999', 'agent:cag', 'decision', 'Decisión de otro', 'Turso en la nube', '', '', 'cag', '2026-12-17T00:00:00.000Z', '2026-12-17T00:00:00.000Z')",
-                &[],
-            )
-            .expect("inserción");
-        let (memorias, _) = recuperar(&base.store, &oas, "Turso", None, 10).expect("recupera");
-        assert!(memorias.is_empty(), "{memorias:?}");
-        // Con su ambito, la ve.
-        let error = recuperar(&base.store, &oas, "Turso", Some("agent:cag"), 10)
-            .expect_err("el ambito deberia estar rechazado");
-        assert!(error.contains("agent:cag"), "{error}");
-    }
-
-    #[test]
-    fn la_busqueda_cae_a_like_sin_indice() {
-        let base = BaseTemporal::nueva("like");
-        let oas = agente(&base.store, "oas");
-        recordar(
-            &base.store,
-            &oas,
-            &nueva(
-                "agent:oas",
-                "decision",
-                "Turso",
-                "La memoria vive en Turso.",
-            ),
-        )
-        .expect("recuerda");
-        // El motor no tiene un indice usable: la busqueda tiene que caer al
-        // LIKE y seguir funcionando.
-        base.store
-            .execute("DROP TABLE IF EXISTS memories_fts", &[])
-            .expect("drop");
-        base.store
-            .execute("CREATE TABLE memories_fts (x TEXT)", &[])
-            .expect("tabla rota");
-        let (memorias, motor) = recuperar(&base.store, &oas, "Turso", None, 10).expect("recupera");
-        assert_eq!(motor, "like");
-        assert_eq!(memorias.len(), 1);
-    }
-
-    #[test]
-    fn listar_solo_devuelve_lo_autorizado() {
-        let base = BaseTemporal::nueva("listar");
-        roster(&base.store);
-        let ana = persona(&base.store, "111");
-        recordar(
-            &base.store,
-            &ana,
-            &nueva("project:alpha", "decision", "De Ana", "Lo de Ana."),
-        )
-        .expect("recuerda");
-        base.store
-            .execute(
-                "INSERT INTO memories (id, scope, kind, title, content, tags, source, author, created_at, updated_at) VALUES ('M-900', 'project:beta', 'decision', 'De otro', 'Lo de otro.', '', '', '222', '2026-12-17T00:00:00.000Z', '2026-12-17T00:00:00.000Z')",
-                &[],
-            )
-            .expect("inserción");
-        let listado = listar(&base.store, &ana, None, 10).expect("lista");
-        assert_eq!(listado.len(), 1);
-        assert_eq!(listado[0].scope, "project:alpha");
-    }
-
-    #[test]
-    fn publicar_sube_la_memoria_al_proyecto() {
-        let base = BaseTemporal::nueva("publicar");
-        roster(&base.store);
-        let oas = agente(&base.store, "oas");
-        let id = recordar(
-            &base.store,
-            &oas,
-            &nueva(
-                "agent:oas",
-                "decision",
-                "Turso",
-                "La memoria vive en Turso.",
-            ),
-        )
-        .expect("recuerda");
-        let id_publicado = publicar(&base.store, &oas, &id, "project:alpha").expect("publica");
-        assert_eq!(id_publicado, id);
-        let (memorias, _) =
-            recuperar(&base.store, &oas, "Turso", Some("project:alpha"), 10).expect("recupera");
-        assert_eq!(memorias.len(), 1);
-        assert_eq!(memorias[0].scope, "project:alpha");
-    }
-
-    #[test]
-    fn publicar_una_memoria_ya_compartida_falla() {
-        let base = BaseTemporal::nueva("publicar-ya");
-        roster(&base.store);
-        let oas = agente(&base.store, "oas");
-        let id = recordar(
-            &base.store,
-            &oas,
-            &nueva(
-                "agent:oas",
-                "decision",
-                "Turso",
-                "La memoria vive en Turso.",
-            ),
-        )
-        .expect("recuerda");
-        publicar(&base.store, &oas, &id, "project:alpha").expect("publica");
-        let error = publicar(&base.store, &oas, &id, "project:alpha")
-            .expect_err("publicar dos veces deberia fallar");
-        assert!(error.contains("compartida"), "{error}");
-    }
-
-    #[test]
-    fn publicar_a_un_ambito_ajeno_falla() {
-        let base = BaseTemporal::nueva("publicar-ajeno");
-        roster(&base.store);
-        let ana = persona(&base.store, "111");
-        let id = recordar(
-            &base.store,
-            &ana,
-            &nueva(
-                "agent:111",
-                "decision",
-                "Turso",
-                "La memoria vive en Turso.",
-            ),
-        )
-        .expect("recuerda");
-        let error = publicar(&base.store, &ana, &id, "project:beta")
-            .expect_err("publicar fuera deberia fallar");
+        .expect_err("el filtro deberia estar rechazado");
         assert!(error.contains("beta"), "{error}");
     }
 
+    // -----------------------------------------------------------------------
+    // La busqueda.
+    // -----------------------------------------------------------------------
+
     #[test]
-    fn olvidar_saca_la_memoria_de_la_base() {
-        let base = BaseTemporal::nueva("olvidar");
-        let oas = agente(&base.store, "oas");
-        let id = recordar(
-            &base.store,
-            &oas,
-            &nueva(
-                "agent:oas",
-                "decision",
-                "Turso",
-                "La memoria vive en Turso.",
-            ),
-        )
-        .expect("recuerda");
-        olvidar(&base.store, &oas, &id).expect("olvida");
-        let (memorias, _) = recuperar(&base.store, &oas, "Turso", None, 10).expect("recupera");
-        assert!(memorias.is_empty(), "{memorias:?}");
-        let listado = listar(&base.store, &oas, None, 10).expect("lista");
-        assert!(listado.is_empty());
+    fn la_busqueda_encuentra_por_texto() {
+        let leido = leer(&cuaderno());
+        let encontradas = buscar(&leido.memorias, "JSONL");
+        assert_eq!(encontradas.len(), 1);
+        assert_eq!(encontradas[0].title, "La memoria vive en el repo");
     }
 
     #[test]
-    fn una_memoria_que_no_existe_no_se_puede_olvidar() {
-        let base = BaseTemporal::nueva("olvidar-no-existe");
-        let oas = agente(&base.store, "oas");
-        let error = olvidar(&base.store, &oas, "M-999").expect_err("deberia fallar");
-        assert!(error.contains("M-999"), "{error}");
+    fn la_busqueda_exige_todas_las_palabras() {
+        let leido = leer(&cuaderno());
+        let encontradas = buscar(&leido.memorias, "memoria jsonl");
+        assert_eq!(encontradas.len(), 1);
+        assert!(buscar(&leido.memorias, "memoria inexistente").is_empty());
+    }
+
+    #[test]
+    fn la_consulta_devuelve_las_memorias_y_de_donde_salieron() {
+        let consulta = consultar(
+            &repo(),
+            &sesion(&["alpha", "beta"]),
+            "",
+            None,
+            None,
+            10,
+            &cuaderno(),
+        )
+        .expect("consulta");
+        assert_eq!(consulta.memorias.len(), 3);
+        // De la mas nueva a la mas vieja.
+        assert_eq!(consulta.memorias[0].at, "2026-12-19T10:00:00Z");
+        assert_eq!(consulta.repo, "acme/prim");
+        assert_eq!(consulta.rama, "main");
+        assert_eq!(consulta.plataforma, "github");
+    }
+
+    #[test]
+    fn la_consulta_filtra_por_tipo() {
+        let consulta = consultar(
+            &repo(),
+            &sesion(&["alpha", "beta"]),
+            "",
+            None,
+            Some("decision"),
+            10,
+            &cuaderno(),
+        )
+        .expect("consulta");
+        assert_eq!(consulta.memorias.len(), 1);
+        assert_eq!(consulta.memorias[0].kind, "decision");
+    }
+
+    // -----------------------------------------------------------------------
+    // La plataforma: la URL, las cabeceras y el cuerpo.
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn la_url_de_github_pide_el_archivo_crudo() {
+        let url = repo().url().expect("url");
+        assert_eq!(
+            url,
+            "https://api.github.com/repos/acme/prim/contents/memoria.jsonl?ref=main"
+        );
+    }
+
+    #[test]
+    fn la_url_de_gitlab_pide_el_archivo_crudo() {
+        let mut repo = repo();
+        repo.platform = "gitlab".to_string();
+        let url = repo.url().expect("url");
+        assert_eq!(
+            url,
+            "https://gitlab.com/api/v4/projects/acme%2Fprim/repository/files/memoria.jsonl/raw?ref=main"
+        );
+    }
+
+    #[test]
+    fn la_url_de_codeberg_pide_el_archivo_crudo() {
+        let mut repo = repo();
+        repo.platform = "codeberg".to_string();
+        let url = repo.url().expect("url");
+        assert_eq!(
+            url,
+            "https://codeberg.org/api/v1/repos/acme/prim/contents/memoria.jsonl?ref=main"
+        );
+    }
+
+    #[test]
+    fn el_token_va_en_la_cabecera_y_no_en_la_url() {
+        let repo = repo();
+        let cabeceras = repo.cabeceras();
+        assert!(repo.url().expect("url").contains("secreto") == false);
+        let autorizacion = cabeceras
+            .iter()
+            .find(|(nombre, _)| *nombre == "Authorization")
+            .map(|(_, valor)| valor.clone())
+            .expect("la cabecera de autorizacion");
+        assert_eq!(autorizacion, "Bearer secreto");
+        assert!(cabeceras
+            .iter()
+            .any(|(nombre, valor)| *nombre == "Accept" && valor.contains("raw")));
+    }
+
+    #[test]
+    fn una_plataforma_desconocida_se_rechaza() {
+        let mut repo = repo();
+        repo.platform = "bitbucket".to_string();
+        let error = repo
+            .url()
+            .expect_err("la plataforma deberia estar rechazada");
+        assert!(error.contains("bitbucket"), "{error}");
+    }
+
+    // -----------------------------------------------------------------------
+    // La lectura de verdad: el servidor de mentira.
+    // -----------------------------------------------------------------------
+
+    /// Un servidor HTTP de mentira: devuelve un cuerpo y anota la peticion.
+    fn servidor(cuerpo: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        let escucha =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("no se pudo abrir el puerto");
+        let puerto = escucha
+            .local_addr()
+            .expect("no se pudo leer el puerto")
+            .port();
+        let manejador = std::thread::spawn(move || {
+            let (mut flujo, _) = escucha.accept().expect("no se pudo aceptar");
+            let mut peticion = Vec::new();
+            let mut buffer = [0u8; 1024];
+            loop {
+                let leidos = flujo.read(&mut buffer).expect("no se pudo leer");
+                if leidos == 0 {
+                    break;
+                }
+                peticion.extend_from_slice(&buffer[..leidos]);
+                if peticion.windows(4).any(|ventana| ventana == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let respuesta = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{cuerpo}",
+                cuerpo.len()
+            );
+            let _ = flujo.write_all(respuesta.as_bytes());
+            String::from_utf8_lossy(&peticion).to_string()
+        });
+        (format!("http://127.0.0.1:{puerto}"), manejador)
+    }
+
+    #[test]
+    fn el_cuaderno_se_baja_crudo() {
+        let texto =
+            "{\"project\":\"alpha\",\"kind\":\"decision\",\"title\":\"T\",\"content\":\"C\"}\n";
+        let (base, manejador) = servidor(texto);
+        let mut repo = repo();
+        repo.base = base;
+        let cuerpo = bajar(&repo).expect("baja");
+        assert_eq!(cuerpo, texto);
+        let peticion = manejador.join().expect("el servidor");
+        assert!(
+            peticion.contains("/repos/acme/prim/contents/memoria.jsonl"),
+            "{peticion}"
+        );
+        assert!(peticion.contains("Bearer secreto"), "{peticion}");
+    }
+
+    #[test]
+    fn un_cuaderno_en_base64_se_decodifica() {
+        let (base, manejador) = servidor("{\"content\":\"eyJwcm9qZWN0IjoiYWxwaGEiLCJraW5kIjoiZGVjaXNpb24iLCJ0aXRsZSI6IlQiLCJjb250ZW50IjoiQyIsInRhZ3MiOiIiLCJhdXRob3IiOiJjYWciLCJhdCI6IjIwMjYtMTItMTdUMDA6MDA6MDBaIn0=\",\"encoding\":\"base64\"}");
+        let mut repo = repo();
+        repo.base = base;
+        let cuerpo = bajar(&repo).expect("baja");
+        let leido = leer(&cuerpo);
+        assert_eq!(leido.memorias.len(), 1);
+        assert_eq!(leido.memorias[0].project, "alpha");
+        manejador.join().expect("el servidor");
     }
 }

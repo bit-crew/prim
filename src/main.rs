@@ -56,6 +56,9 @@ struct Component {
     description: &'static str,
     /// Path to the component's install.sh inside the repo. None = not shippable yet.
     install_path: Option<&'static str>,
+    /// True = the installer lives in this CLI (there is no install.sh): the
+    /// core's instance is provisioned with the APIs, not with a script.
+    native: bool,
     /// False = excluded from 'all'/'todo' selections (files: the rig vps
     /// flow chains it instead — S1/S2 of odd/tasks/rig-workstation-files.md;
     /// an explicit key or menu number still installs/repairs it).
@@ -69,6 +72,7 @@ const COMPONENTS: &[Component] = &[
         name: "Rig (dev environment)",
         description: "dev workstation: toolchains, herdr, editor, dotfiles, host infra + the ~/work SMB share (vps profile). No agent.",
         install_path: Some("install.sh"),
+        native: false,
         in_all: true,
     },
     Component {
@@ -77,13 +81,15 @@ const COMPONENTS: &[Component] = &[
         description:
             "agent runtime (Pi + gentle-ai) + skills. Use --skills-only for skills alone.",
         install_path: Some("harness/install.sh"),
+        native: false,
         in_all: true,
     },
     Component {
         key: "core",
         name: "Core (operating core)",
-        description: "data, services, identity in your own accounts (not shippable yet).",
+        description: "the instance of the Core in your own accounts: Turso, R2, the Worker, Discord and Tailscale.",
         install_path: None,
+        native: true,
         in_all: true,
     },
     Component {
@@ -91,6 +97,7 @@ const COMPONENTS: &[Component] = &[
         name: "Files (SMB over Tailscale)",
         description: "workstation share of ~/work over SMB, tailnet-only. Installed with the rig (vps profile); explicit install repairs it.",
         install_path: Some("files/install.sh"),
+        native: false,
         in_all: false,
     },
 ];
@@ -126,6 +133,18 @@ fn main() {
             lifecycle::update();
         }
         Some("uninstall") => lifecycle::uninstall(&args[1..]),
+        // `prim config` — la configuracion efectiva de la organizacion, leida
+        // y validada por el Core (el validador del canon vive en el Core: el
+        // CLI no reimplementa las garantias).
+        Some("config") => {
+            if args.len() > 1 {
+                eprintln!("uso: prim config  (sin argumentos)");
+                std::process::exit(2);
+            }
+            if !config() {
+                std::process::exit(1);
+            }
+        }
         // `prim files password [--rotate]` — the SMB credential of the
         // files component. The component generates it; this only reads
         // it back (or asks for a new one).
@@ -197,6 +216,7 @@ fn main() {
 fn install_components(args: &[String]) {
     let (args, profile_arg) = strip_profile_arg(args);
     let (args, agents_arg) = strip_agents_arg(&args);
+    let (args, org_arg) = strip_org_arg(&args);
     let chosen = if args.is_empty() {
         interactive_select()
     } else {
@@ -267,6 +287,25 @@ fn install_components(args: &[String]) {
         if comp.key == "files" && chained_files {
             continue;
         }
+        // core: the installer is this CLI (there is no install.sh): it
+        // provisions the instance with the APIs of each provider.
+        if comp.native {
+            println!("[prim] instalando {}...", comp.key);
+            match lifecycle::instalar_core(org_arg.as_deref()) {
+                Ok(()) => {}
+                Err(e) => match e {
+                    lifecycle::ErrorCore::Uso(_) => {
+                        eprintln!("[prim] {}", e.mensaje());
+                        std::process::exit(2);
+                    }
+                    lifecycle::ErrorCore::Fallo(_) => {
+                        eprintln!("error: {}", e.mensaje());
+                        failures += 1;
+                    }
+                },
+            }
+            continue;
+        }
         match comp.install_path {
             None => {
                 eprintln!("[prim] {} aun no es instalable; se omite.", comp.key);
@@ -293,13 +332,66 @@ fn install_components(args: &[String]) {
     println!("[prim] listo.");
 }
 
+/// Remove `--org <nombre>` (also `--org=<nombre>`) from install args and
+/// return the remaining args plus the organization name, if given.
+///
+/// The core's instance belongs to an organization: `--org` says which one
+/// when there is more than one.
+fn strip_org_arg(args: &[String]) -> (Vec<String>, Option<String>) {
+    let mut rest = Vec::new();
+    let mut org = None;
+    let mut skip_next = false;
+    for arg in args {
+        if skip_next {
+            org = Some(arg.clone());
+            skip_next = false;
+        } else if arg == "--org" {
+            skip_next = true;
+        } else if let Some(v) = arg.strip_prefix("--org=") {
+            org = Some(v.to_string());
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    (rest, org)
+}
+
+/// `prim config`: la configuracion efectiva de la organizacion.
+///
+/// El Core la lee y la valida (`core/src/config.rs`): el CLI muestra lo que
+/// el Core dice y sale con codigo 1 si contradice una garantia.
+fn config() -> bool {
+    let Some(binario) = lifecycle::binario_del_core() else {
+        eprintln!(
+            "error: no se encontro el binario del core (prim-mcp): corre 'prim install core' o 'cargo build -p prim-core --bin prim-mcp'"
+        );
+        return false;
+    };
+    match Command::new(binario).arg("--config").output() {
+        Ok(salida) => {
+            print!("{}", String::from_utf8_lossy(&salida.stdout));
+            if !salida.status.success() {
+                let stderr = String::from_utf8_lossy(&salida.stderr).trim().to_string();
+                if !stderr.is_empty() {
+                    eprintln!("error: {stderr}");
+                }
+            }
+            salida.status.success()
+        }
+        Err(e) => {
+            eprintln!("error: no se pudo correr el binario del core: {e}");
+            false
+        }
+    }
+}
+
 /// Show the menu and read the user's selection from stdin.
 fn interactive_select() -> Vec<&'static str> {
     println!("prim — selector de instalacion\n");
     // Only the primary components are menu entries: files rides with the rig
     // (vps profile) and stays reachable by explicit key for repair.
     for (i, c) in COMPONENTS.iter().filter(|c| c.in_all).enumerate() {
-        let tag = if c.install_path.is_none() {
+        let tag = if c.install_path.is_none() && !c.native {
             " (proximamente)"
         } else {
             ""
@@ -619,6 +711,41 @@ mod tests {
             let (got_rest, got_agents) = strip_agents_arg(&s(&input));
             assert_eq!(got_rest, s(&rest), "{name}");
             assert_eq!(got_agents.as_deref(), agents, "{name}");
+        }
+    }
+
+    /// --org is accepted and stripped anywhere in install args, in both
+    /// `--org <p>` and `--org=<p>` forms; everything else passes through.
+    #[test]
+    fn strip_org_arg_matrix() {
+        fn s(v: &[&str]) -> Vec<String> {
+            v.iter().map(|x| x.to_string()).collect()
+        }
+        let cases: Vec<(&str, Vec<&str>, Vec<&str>, Option<&str>)> = vec![
+            (
+                "split form",
+                vec!["core", "--org", "acme"],
+                vec!["core"],
+                Some("acme"),
+            ),
+            (
+                "equals form",
+                vec!["--org=acme", "core"],
+                vec!["core"],
+                Some("acme"),
+            ),
+            ("no org at all", vec!["core"], vec!["core"], None),
+            (
+                "dangling flag keeps rest",
+                vec!["core", "--org"],
+                vec!["core"],
+                None,
+            ),
+        ];
+        for (name, input, rest, org) in cases {
+            let (got_rest, got_org) = strip_org_arg(&s(&input));
+            assert_eq!(got_rest, s(&rest), "{name}");
+            assert_eq!(got_org.as_deref(), org, "{name}");
         }
     }
 

@@ -9,8 +9,8 @@
 //!   el render.
 //! - `roster`: las escrituras de la identidad: las personas, los proyectos y
 //!   los equipos.
-//! - `memoria`: la memoria compartida: el ámbito, las operaciones y la
-//!   búsqueda de texto completo.
+//! - `memoria`: la memoria compartida: el cuaderno del repositorio de la
+//!   organizacion, la consulta y el filtro por proyectos.
 //! - `requests`: la traza de peticiones.
 
 pub mod conocimiento;

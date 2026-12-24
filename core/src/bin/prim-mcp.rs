@@ -267,6 +267,10 @@ fn mostrar_config(archivo: Option<&Path>) -> Result<(), String> {
         config.projects.len(),
         config.skills.names.len()
     );
+    // Los canales: uno por proyecto. El instalador del Core los crea en el
+    // servidor de Discord, asi que el CLI los lee de aca y no de otro lado.
+    let canales: Vec<&str> = config.projects.iter().map(|p| p.id.as_str()).collect();
+    println!("canales: {}", canales.join(", "));
     match config.steering() {
         Some(steering) => println!("steering: {steering}"),
         None => println!("steering: (el del harness)"),

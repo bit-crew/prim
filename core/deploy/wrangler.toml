@@ -1,0 +1,30 @@
+# La configuración del Worker del Core (D7).
+#
+# El Worker es la puerta del Core para los agentes: el MCP por HTTP
+# (streamable-http) sobre el mismo código Rust que el binario (D9).
+#
+# Lo que Automatiza `prim install core`:
+#   - el bucket de R2 (por la API de Cloudflare),
+#   - el despliegue del Worker (por `wrangler`, con el API Token),
+#   - el secreto del token de Turso (`wrangler secret put`).
+#
+# Lo que queda manual (ver README.md): el dominio propio y las políticas de
+# Access, que necesitan el IdP de la organización.
+
+name = "prim-core"
+main = "src/worker.js"
+compatibility_date = "2026-04-01"
+
+# La ruta por defecto (`*.workers.dev`) puede esquivar la política de Access:
+# el Worker se expone solo por un dominio propio, protegido por Access.
+workers_dev = false
+
+# El bucket de R2: los documentos del Core (el conocimiento).
+[[r2_buckets]]
+binding = "PRIM_R2"
+bucket_name = "prim-core"
+
+# El DSN de la base. `prim install core` lo pasa en el despliegue; el token va
+# como secreto (`wrangler secret put PRIM_DOCS_TOKEN`), nunca como variable.
+[vars]
+PRIM_DOCS_DSN = ""
