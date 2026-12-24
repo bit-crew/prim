@@ -625,6 +625,26 @@ compartido del proyecto (`scope = 'project'`) y lo privado de cada agente
 semantico (vectores nativos de Turso con los embeddings de afuera) es la capa
 siguiente. El ambito lo deriva el Core de quien llama, como en los tickets.
 
+**D11. Todo por el MCP. Cero instalacion de skills.**
+El dueno lo pidio el 2026-12-17: "quiero que todo quede dentro del MCP, no un
+mix skill MCP, la idea es que cualquier agente puede usar prim solo con el MCP,
+no que tenga que configurar skills y otro monton de cosas".
+
+Consecuencias:
+
+- El Core sirve **todo**: las operaciones (tools), el canon y los procedimientos
+  (los de prim y los del agente de codigo) por la extension oficial de skills
+  **y** como resources normales (`prim://canon/<nombre>`), para que un cliente
+  sin la extension tambien los lea.
+- El installer **deja de instalar skills**: ni el canon ni los playbooks ni las
+  skills de capacidad. El harness queda siendo el adapter (la conexion MCP), las
+  tools locales (el verificador de estilo, lo visual, el embed) y la maquinaria
+  de delegacion.
+- El bloque permanente de cada runtime queda en el minimo: el rol, los limites
+  de autoridad y el puntero al Core ("todo esta en Prim Core, consultalo").
+- La memoria va al Core con la misma regla: las operaciones del Core, sin
+  Engram instalado.
+
 **D7. Como se expone el Core y quien lo protege.**
 - (a) **Un Worker, protegido por Cloudflare Access** (service token para las
   maquinas, IdP para las personas), con el tailnet de Tailscale para la red
@@ -764,6 +784,18 @@ es un Worker protegido por Cloudflare Access, con Tailscale para la red**.
 - **Aceptacion**: los tests de precedencia y de validacion; el installer
   resuelve por nivel y deja una sola skill por nombre; el receipt sigue exacto.
 
+### M6. El adapter del OAS y la superficie "todo por el MCP"
+
+- El Core sirve el canon **y** los procedimientos del agente de codigo (los
+  playbooks y las skills de capacidad) por la extension de skills y como
+  resources `prim://canon/<nombre>`.
+- El installer deja de instalar skills (el canon ni las del harness).
+- El bloque permanente de cada runtime queda en el minimo: el rol, los limites
+  y el puntero al Core.
+- El harness queda como el adapter: la conexion MCP (URL, transporte, token) y
+  la instruccion del OAS, que pasa al canon como la skill `oas`.
+- La memoria del OAS (su ambito) se suma al canon.
+
 ### M6. El adapter del OAS (un runtime que habla MCP)
 
 - **Nada de ZeroClaw**: el dueno lo dejo por mantenimiento. El OAS va por un
@@ -866,3 +898,11 @@ gate en verde en cada uno. Cada commit deja el sistema funcionando.
   la forma MCP + replica a Turso, pero es Python y no tiene ambitos por agente).
   Engram sale del harness cuando el servicio del Core este vivo, y el protocolo
   de memoria del canon pasa a hablar de las operaciones del Core.
+
+- L10 (2026-12-17, user): "quiero que todo quede dentro del MCP, no un mix skill
+  MCP, la idea es que cualquier agente puede usar prim solo con el MCP, no que
+  tenga que configurar skills y otro monton de cosas". Es D11 y **cambia el
+  alcance de M6**: el Core sirve todo (el canon y los procedimientos del agente
+  de codigo) por MCP, el installer deja de instalar skills, y el bloque
+  permanente de cada runtime queda en el minimo. El harness queda como el
+  adapter y las tools locales.
