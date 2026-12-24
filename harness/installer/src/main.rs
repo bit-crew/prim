@@ -15,6 +15,7 @@
 //!   uninstall      remove managed skills
 
 use manifest::Manifest;
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -357,17 +358,93 @@ pub(crate) fn install_tool(id: &str, asset: &str) -> Result<(), String> {
 
 /// Installs the own + external skills into `dest`.
 ///
-/// The own skills are the ones of every agent that was installed; the canon
-/// comes from the Core; the external ones (from their sources) belong to the
-/// coding agent.
+/// The levels are resolved in order: the canon (the Core), the harness, the
+/// company, the project, the developer and the external ones. One name, one
+/// level: the highest one wins.
+///
+/// The installer only writes the levels that are his (the canon, the harness
+/// and the company). The project, the developer and the marketplace keep
+/// theirs where they are: a name that chokes with a higher level is
+/// reported, and a skill that is already there and is not his is never
+/// overwritten.
 pub(crate) fn install_skills(
     dest: &Path,
     manifest: &Manifest,
     source: &Path,
     installed: &[String],
 ) -> io::Result<()> {
-    install_own_skills(dest, manifest, source, installed)?;
-    install_canonical_skills(dest);
+    let mut nombres = Nombres::nuevos(dirs::home_dir().as_deref(), dest);
+
+    // El canon lo escribe el binario del Core, en un directorio temporal: de
+    // ahi se copia al destino, con la regla de no pisar lo que no es del
+    // installer.
+    let (staging, canon) = canon_del_core();
+    let harness = candidatas_del_harness(manifest, source, installed);
+    let empresa = candidatas_de_la_empresa();
+    let proyecto = candidatas_del_proyecto();
+
+    let resueltas = resolver_skills(&[
+        (Nivel::Canon, nombres_de(&canon)),
+        (Nivel::Harness, nombres_de(&harness)),
+        (Nivel::Empresa, nombres_de(&empresa)),
+        (Nivel::Proyecto, nombres_de(&proyecto)),
+        (
+            Nivel::Desarrollador,
+            nombres_del_desarrollador(dest, &nombres),
+        ),
+        (
+            Nivel::Externa,
+            EXTERNAL_SKILLS
+                .iter()
+                .map(|(_, skill)| (*skill).to_string())
+                .collect(),
+        ),
+    ]);
+
+    // Se instalan las del installer, en orden de nivel: el canon, el harness
+    // y la empresa.
+    let mut instaladas = Vec::new();
+    for nivel in [Nivel::Canon, Nivel::Harness, Nivel::Empresa] {
+        for (nombre, resuelto) in &resueltas {
+            if *resuelto != nivel {
+                continue;
+            }
+            let Some(origen) = origen_de(nombre, nivel, &canon, &harness, &empresa) else {
+                continue;
+            };
+            if instalar_skill(dest, &mut nombres, nombre, origen) {
+                instaladas.push(nombre.clone());
+            }
+        }
+    }
+    log(&format!(
+        "{} skills instaladas en {}",
+        instaladas.len(),
+        dest.display()
+    ));
+
+    // El proyecto y el desarrollador no son del installer: sus skills se
+    // quedan donde estan. Si un nombre choca con un nivel mas alto, se
+    // avisa: el canon manda.
+    let canon_nombres = nombres_de(&canon);
+    let harness_nombres = nombres_de(&harness);
+    let empresa_nombres = nombres_de(&empresa);
+    let nuestros: Vec<&String> = canon_nombres
+        .iter()
+        .chain(harness_nombres.iter())
+        .chain(empresa_nombres.iter())
+        .collect();
+    for (nombre, _) in &proyecto {
+        if nuestros.contains(&nombre) {
+            log(&format!(
+                "la skill {nombre} del proyecto choca con una de un nivel mas alto: el canon manda, renombra la del proyecto."
+            ));
+        }
+    }
+
+    if let Some(dir) = staging {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     if installed.iter().any(|id| id == agent::PI_AGENT) {
         ensure_node();
         install_external_skills();
@@ -375,51 +452,197 @@ pub(crate) fn install_skills(
     Ok(())
 }
 
-/// Installs the canon of prim: the skills the Core publishes.
+/// Una skill candidata: el nombre y la carpeta de donde viene.
+type Candidata = (String, PathBuf);
+
+/// Los nombres de un nivel.
+fn nombres_de(candidatas: &[Candidata]) -> Vec<String> {
+    candidatas
+        .iter()
+        .map(|(nombre, _)| nombre.clone())
+        .collect()
+}
+
+/// La carpeta de origen de una skill, segun el nivel que la gano.
+fn origen_de<'a>(
+    nombre: &str,
+    nivel: Nivel,
+    canon: &'a [Candidata],
+    harness: &'a [Candidata],
+    empresa: &'a [Candidata],
+) -> Option<&'a Path> {
+    let candidatas = match nivel {
+        Nivel::Canon => canon,
+        Nivel::Harness => harness,
+        Nivel::Empresa => empresa,
+        _ => return None,
+    };
+    candidatas
+        .iter()
+        .find(|(candidato, _)| candidato == nombre)
+        .map(|(_, origen)| origen.as_path())
+}
+
+/// Los niveles de las skills, en orden de prioridad: gana el de arriba.
+///
+/// El canon (el Core) es el piso: sus reglas las valida el Core, no las
+/// skills. Por eso las preferencias del desarrollador van abajo: no pueden
+/// debilitar una garantia.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Nivel {
+    /// El canon de prim: lo publica el Core.
+    Canon,
+    /// Las skills de la casa: las del harness.
+    Harness,
+    /// Las de la empresa: las declara su configuracion.
+    Empresa,
+    /// Las del proyecto: `.agents/skills/` del proyecto.
+    Proyecto,
+    /// Las del desarrollador: las que hay en `~/.agents/skills/`.
+    Desarrollador,
+    /// Las del marketplace.
+    Externa,
+}
+
+/// Resuelve las skills por nivel: un nombre, un nivel.
+///
+/// El nivel mas alto manda: el canon le gana a la empresa, y la empresa al
+/// proyecto. Las del desarrollador y las externas van ultimas.
+pub(crate) fn resolver_skills(niveles: &[(Nivel, Vec<String>)]) -> Vec<(String, Nivel)> {
+    let mut ordenados: Vec<(Nivel, Vec<String>)> = niveles.to_vec();
+    ordenados.sort_by_key(|(nivel, _)| *nivel);
+    let mut resueltas: Vec<(String, Nivel)> = Vec::new();
+    for (nivel, nombres) in ordenados {
+        for nombre in nombres {
+            if resueltas.iter().any(|(existente, _)| existente == &nombre) {
+                continue;
+            }
+            resueltas.push((nombre.clone(), nivel));
+        }
+    }
+    resueltas
+}
+
+/// Los nombres de skills que son del installer.
+///
+/// Son del installer los que estan en su receipt (los de una corrida
+/// anterior) y los que puso en esta. Lo demas es del desarrollador o del
+/// proyecto: eso no se pisa, se avisa.
+struct Nombres {
+    /// Los nombres del installer.
+    nuestros: BTreeSet<String>,
+}
+
+impl Nombres {
+    /// Los nombres que el installer es el dueno, segun su receipt.
+    fn nuevos(home: Option<&Path>, dest: &Path) -> Nombres {
+        let mut nuestros = BTreeSet::new();
+        let (Some(_home), Some(receipt)) = (home, home.and_then(receipt::load)) else {
+            return Nombres { nuestros };
+        };
+        for entrada in receipt
+            .entries
+            .iter()
+            .filter(|e| e.kind == receipt::Kind::Dir)
+        {
+            let path = PathBuf::from(&entrada.path);
+            if path.parent() != Some(dest) {
+                continue;
+            }
+            if let Some(nombre) = path.file_name() {
+                nuestros.insert(nombre.to_string_lossy().into_owned());
+            }
+        }
+        Nombres { nuestros }
+    }
+
+    /// Si ese nombre es del installer.
+    fn es_nuestro(&self, nombre: &str) -> bool {
+        self.nuestros.contains(nombre)
+    }
+
+    /// El nombre pasa a ser del installer.
+    fn marcar(&mut self, nombre: &str) {
+        self.nuestros.insert(nombre.to_string());
+    }
+}
+
+/// Instala una skill en el destino.
+///
+/// Si el destino ya existe y no es del installer, no se pisa: se avisa y se
+/// sigue. Si es del installer, se refresca.
+fn instalar_skill(dest: &Path, nombres: &mut Nombres, nombre: &str, origen: &Path) -> bool {
+    let target = dest.join(nombre);
+    if target.exists() && !nombres.es_nuestro(nombre) {
+        err(&format!(
+            "la skill {nombre} ya existe en {} y no es del installer; no se pisa.",
+            dest.display()
+        ));
+        return false;
+    }
+    let _ = std::fs::remove_dir_all(&target);
+    match copy_dir(origen, &target) {
+        Ok(()) => {
+            receipt::record_tree(&target);
+            nombres.marcar(nombre);
+            true
+        }
+        Err(e) => {
+            err(&format!("no se pudo instalar la skill {nombre}: {e}"));
+            false
+        }
+    }
+}
+
+/// Writes the canon of prim: the skills the Core publishes.
 ///
 /// The canon is not copied from the harness: the `prim-mcp` binary writes it,
 /// because the Core is its source. The bytes are the ones the Core serves by
 /// MCP, so the digest of the installed copy is the digest of the canon.
 ///
-/// The binary lists what it wrote: that list is what goes into the receipt,
-/// so the uninstall removes exactly what was installed.
-fn install_canonical_skills(dest: &Path) {
+/// The Core writes into a temporary directory: from there each skill is
+/// copied to the destination, with the rule of not overwriting what is not
+/// the installer's (the developer's own skills live in the same place).
+///
+/// Returns the temporary directory (to delete it) and the candidates.
+fn canon_del_core() -> (Option<PathBuf>, Vec<Candidata>) {
     let Some(bin) = prim_mcp_bin() else {
         err("no se encontro prim-mcp; el canon no se instalo (continuo).");
-        return;
+        return (None, Vec::new());
     };
+    let tmp = std::env::temp_dir().join(format!("prim-canon-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
     let Ok(output) = Command::new(&bin)
         .arg("--install-skills")
-        .arg(dest)
+        .arg(&tmp)
         .output()
     else {
         err("no se pudo ejecutar prim-mcp; el canon no se instalo (continuo).");
-        return;
+        let _ = std::fs::remove_dir_all(&tmp);
+        return (None, Vec::new());
     };
     if !output.status.success() {
         err("prim-mcp no pudo escribir el canon (continuo).");
-        return;
+        let _ = std::fs::remove_dir_all(&tmp);
+        return (None, Vec::new());
     }
-    let lista = String::from_utf8_lossy(&output.stdout).into_owned();
-    let mut n = 0;
-    for nombre in lista.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        if !nombre
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        {
-            continue;
+    let mut candidatas = Vec::new();
+    if let Ok(entradas) = std::fs::read_dir(&tmp) {
+        for entrada in entradas.filter_map(|e| e.ok()) {
+            let nombre = entrada.file_name().to_string_lossy().into_owned();
+            if !nombre
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            {
+                continue;
+            }
+            if !entrada.path().is_dir() {
+                continue;
+            }
+            candidatas.push((nombre, entrada.path()));
         }
-        let dir = dest.join(nombre);
-        if !dir.is_dir() {
-            continue;
-        }
-        recordar_arbol(&dir);
-        n += 1;
     }
-    log(&format!(
-        "{n} skills del canon instaladas en {}",
-        dest.display()
-    ));
+    (Some(tmp), candidatas)
 }
 
 /// The binary of the Core: the one that writes the canon.
@@ -437,34 +660,6 @@ fn prim_mcp_bin() -> Option<PathBuf> {
     std::env::split_paths(&path)
         .map(|dir| dir.join("prim-mcp"))
         .find(|p| p.is_file())
-}
-
-/// Records in the receipt what was written.
-///
-/// The files go first and the folder last: the uninstall removes the files
-/// and then the folder, which is empty by then.
-fn recordar_arbol(dir: &Path) {
-    let mut archivos = Vec::new();
-    recorrer_archivos(dir, &mut archivos);
-    for archivo in archivos {
-        receipt::record_file(&archivo);
-    }
-    receipt::record_dir(dir);
-}
-
-/// The files under a directory, recursively.
-fn recorrer_archivos(dir: &Path, salida: &mut Vec<PathBuf>) {
-    let Ok(entradas) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entrada in entradas.filter_map(|entrada| entrada.ok()) {
-        let path = entrada.path();
-        if path.is_dir() {
-            recorrer_archivos(&path, salida);
-        } else {
-            salida.push(path);
-        }
-    }
 }
 
 /// The embedding model: multilingual, small, Apache-2.0 (MIT for the model).
@@ -843,15 +1038,16 @@ fn agents_skills_dir(home: &Path) -> PathBuf {
     home.join(".agents").join("skills")
 }
 
-/// Copies the agent's own skills (the common ones and the ones of its role)
-/// from the cloned harness into the destination.
-fn install_own_skills(
-    dest: &Path,
+/// Las skills del harness: las de los agentes instalados.
+///
+/// El harness es la casa: sus skills van despues del canon y antes de la
+/// empresa.
+fn candidatas_del_harness(
     manifest: &Manifest,
     source: &Path,
     installed: &[String],
-) -> io::Result<()> {
-    let mut n = 0;
+) -> Vec<Candidata> {
+    let mut candidatas = Vec::new();
     for id in installed {
         let Some(agent) = manifest.agent(id) else {
             err(&format!(
@@ -864,19 +1060,76 @@ fn install_own_skills(
             if !from.is_dir() {
                 continue;
             }
-            let to = dest.join(name);
-            let _ = std::fs::remove_dir_all(&to); // refresh, don't merge stale
-            if copy_dir(&from, &to).is_ok() {
-                receipt::record_tree(&to);
-                n += 1;
-            }
+            candidatas.push((name, from));
         }
     }
-    log(&format!(
-        "{n} skills propias instaladas en {}",
-        dest.display()
-    ));
-    Ok(())
+    candidatas
+}
+
+/// Las skills de la empresa: las que declara su configuracion.
+///
+/// La empresa dice cuales son suyas y donde estan (`skills.dir` y
+/// `skills.names`). El canon manda: si una skill de la empresa tiene el
+/// nombre de una del canon, la del canon gana.
+fn candidatas_de_la_empresa() -> Vec<Candidata> {
+    let organizacion = agent::organizacion();
+    let dir = PathBuf::from(&organizacion.skills.dir);
+    let mut candidatas = Vec::new();
+    for nombre in &organizacion.skills.names {
+        let origen = dir.join(nombre);
+        if !origen.is_dir() {
+            err(&format!(
+                "la skill {nombre} de la empresa no esta en {} (continuo).",
+                dir.display()
+            ));
+            continue;
+        }
+        candidatas.push((nombre.clone(), origen));
+    }
+    candidatas
+}
+
+/// Las skills del proyecto: las de `.agents/skills/`, en el directorio donde
+/// corre el installer.
+///
+/// No se copian: no son del installer. Se quedan en el proyecto, que es donde
+/// las usa su agente.
+fn candidatas_del_proyecto() -> Vec<Candidata> {
+    let Ok(cwd) = std::env::current_dir() else {
+        return Vec::new();
+    };
+    let dir = cwd.join(".agents").join("skills");
+    let Ok(entradas) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    entradas
+        .filter_map(|entrada| entrada.ok())
+        .filter(|entrada| entrada.path().is_dir())
+        .map(|entrada| {
+            (
+                entrada.file_name().to_string_lossy().into_owned(),
+                entrada.path(),
+            )
+        })
+        .collect()
+}
+
+/// Las skills del desarrollador: las que ya estan en el destino y no son del
+/// installer.
+///
+/// El destino es el mismo donde instala el installer, asi que lo que hay ahi
+/// y no esta en su receipt es del desarrollador (o de una corrida anterior que
+/// no dejo el receipt): eso no se pisa.
+fn nombres_del_desarrollador(dest: &Path, nombres: &Nombres) -> Vec<String> {
+    let Ok(entradas) = std::fs::read_dir(dest) else {
+        return Vec::new();
+    };
+    entradas
+        .filter_map(|entrada| entrada.ok())
+        .filter(|entrada| entrada.path().is_dir())
+        .map(|entrada| entrada.file_name().to_string_lossy().into_owned())
+        .filter(|nombre| !nombres.es_nuestro(nombre))
+        .collect()
 }
 
 /// Installs external skills from source with the `skills` CLI (updatable).
@@ -979,6 +1232,79 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    /// A temp directory of its own for the test.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let base = std::env::temp_dir().join(format!("prim-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("scratch dir");
+        base
+    }
+
+    /// The highest level wins: the canon beats the company and the project.
+    ///
+    /// The canon is the floor: its rules are validated by the Core, not by the
+    /// skills. That is why the developer's preferences go last: they cannot
+    /// weaken a guarantee.
+    #[test]
+    fn el_nivel_mas_alto_gana() {
+        let resueltas = resolver_skills(&[
+            (
+                Nivel::Empresa,
+                vec!["ticket".to_string(), "estilo".to_string()],
+            ),
+            (Nivel::Proyecto, vec!["ticket".to_string()]),
+            (Nivel::Canon, vec!["ticket".to_string()]),
+            (Nivel::Desarrollador, vec!["ticket".to_string()]),
+        ]);
+        assert_eq!(resueltas.len(), 2, "{resueltas:?}");
+        assert_eq!(resueltas[0], ("ticket".to_string(), Nivel::Canon));
+        assert_eq!(resueltas[1], ("estilo".to_string(), Nivel::Empresa));
+    }
+
+    /// The installer does not overwrite what is not his.
+    ///
+    /// The developer's own skills live in the same place the installer writes
+    /// to: a name that is there and is not in his receipt stays, and he says
+    /// so.
+    #[test]
+    fn no_pisa_lo_que_no_es_suyo() {
+        let base = scratch("ajena");
+        let dest = base.join("skills");
+        std::fs::create_dir_all(dest.join("mia")).expect("dir");
+        std::fs::write(dest.join("mia/SKILL.md"), "del desarrollador").expect("write");
+        let origen = base.join("origen");
+        std::fs::create_dir_all(&origen).expect("dir");
+        std::fs::write(origen.join("SKILL.md"), "del installer").expect("write");
+
+        let mut nombres = Nombres::nuevos(Some(&base), &dest);
+        let instalada = instalar_skill(&dest, &mut nombres, "mia", &origen);
+
+        assert!(!instalada, "no se instala encima de lo ajeno");
+        let contenido = std::fs::read_to_string(dest.join("mia/SKILL.md")).expect("read");
+        assert_eq!(contenido, "del desarrollador", "lo ajeno queda como estaba");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// What the installer wrote, he refreshes it.
+    #[test]
+    fn lo_suyo_se_refresca() {
+        let base = scratch("propia");
+        let dest = base.join("skills");
+        std::fs::create_dir_all(&dest).expect("dir");
+        let origen = base.join("origen");
+        std::fs::create_dir_all(&origen).expect("dir");
+        std::fs::write(origen.join("SKILL.md"), "del installer").expect("write");
+
+        let mut nombres = Nombres::nuevos(Some(&base), &dest);
+        nombres.marcar("mia");
+        let instalada = instalar_skill(&dest, &mut nombres, "mia", &origen);
+
+        assert!(instalada, "lo suyo se reinstala");
+        let contenido = std::fs::read_to_string(dest.join("mia/SKILL.md")).expect("read");
+        assert_eq!(contenido, "del installer");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// --agents is separated from the rest, in both forms, and the rest stays

@@ -38,3 +38,43 @@ publica el Core y vive en `core/content/skills/`: `ticket`, `research`,
 `prim-mcp --install-skills <dir>`, que escribe los mismos bytes que el Core
 sirve. El harness no guarda una copia: las skills que son suyas estan en
 `skills/`, las del canon no.
+
+## El manifiesto: por rol, no por runtime
+
+`manifest.toml` declara el contenido por rol. Cada agente declara su rol
+(`role = "cag"`, `role = "oas"`) y nada mas: la lista de instrucciones la
+resuelve el installer por scope, las de `scope = "common"` mas las del rol
+del agente, en el orden en que estan declaradas.
+
+Cada instruccion declara que archivo es (`id`, `file`), a quien aplica
+(`scope`) y si se carga siempre (`always`). Un runtime no repite la lista:
+cambia el runtime, no el contenido.
+
+## La capa de la empresa: su configuracion
+
+El Core lee y valida la configuracion de la organizacion (`core/src/config.rs`):
+el archivo que dice `PRIM_ORG_CONFIG` o, por defecto, `~/.config/prim/org.json`.
+Es JSON, y ahi se declaran los roles de la empresa, los equipos con su lider,
+los proyectos con su PO y sus miembros, las skills propias y el tema visual.
+
+La empresa puede **endurecer** el canon (mas aprobaciones, mas restricciones),
+nunca aflojarlo: el validador rechaza lo que contradice una garantia y dice
+cual. `prim-mcp --config` muestra la configuracion effective y la valida.
+
+De esa configuracion salen dos cosas para el harness:
+
+- `agent.steering`: el repositorio con las instrucciones fijas del agente. Sin
+  el, el installer usa el repositorio de prim, como siempre.
+- `skills.dir` y `skills.names`: las skills propias de la empresa, el nivel
+  "empresa" de la resolucion por niveles.
+
+## El tema visual: tres pasos
+
+1. `<proyecto>/.harness/theme.yaml`: el override del proyecto. Gana.
+2. El tema de la empresa: el que declara su configuracion.
+3. El canon de prim: `core/content/theme.yaml`, embebido en el binario
+   `visual`.
+
+La paleta del canon no cambia: carbon `#2B2D29` y raw `#F3F0E7`, con Courier
+Prime.
+

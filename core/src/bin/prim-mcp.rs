@@ -11,11 +11,16 @@
 //! canon en `<dir>` y lista lo que escribio. Es la segunda entrega del canon:
 //! la primera es el MCP; esta es la copia que instala el harness en el
 //! runtime, hecha desde el Core y no a mano.
+//!
+//! `--config` no levanta el servidor tampoco: muestra la configuracion de la
+//! organizacion (la capa de la empresa) y la valida contra las garantias del
+//! canon. Sale con codigo 1 si la configuracion contradice una garantia.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use prim_core::api::{http, mcp, skills, stdio};
+use prim_core::config;
 use prim_core::domain::store;
 
 /// El puerto por defecto del transporte HTTP.
@@ -31,6 +36,10 @@ struct Opciones {
     contenido: Option<PathBuf>,
     /// El directorio donde se instalan las skills del canon, si lo hay.
     instalar_skills: Option<PathBuf>,
+    /// Si hay que mostrar la configuracion de la organizacion.
+    mostrar_config: bool,
+    /// El archivo de la organizacion, si lo dice la linea de comandos.
+    archivo_config: Option<PathBuf>,
 }
 
 /// El uso del binario.
@@ -43,7 +52,9 @@ fn uso() -> String {
      \x20 --http             HTTP/1.1 en 127.0.0.1, en POST /mcp\n\
      \x20 --puerto <n>       el puerto del transporte HTTP (8765)\n\
      \x20 --content <ruta>   las skills se leen de un directorio, no de las embebidas\n\
-     \x20 --install-skills <dir>  escribe las skills del canon en <dir> y las lista"
+     \x20 --install-skills <dir>  escribe las skills del canon en <dir> y las lista\n\
+     \x20 --config          muestra la configuracion de la organizacion y la valida\n\
+     \x20 --org-config <ruta>  el archivo de la organizacion (PRIM_ORG_CONFIG)"
         .to_string()
 }
 
@@ -67,6 +78,9 @@ fn ejecutar(args: &[String]) -> Result<(), String> {
     };
     if let Some(destino) = &opciones.instalar_skills {
         return instalar_skills(&catalogo, destino);
+    }
+    if opciones.mostrar_config {
+        return mostrar_config(opciones.archivo_config.as_deref());
     }
     let store = store::open()?;
     match opciones.modo.as_str() {
@@ -123,12 +137,79 @@ fn instalar_skills(catalogo: &skills::Catalogo, destino: &Path) -> Result<(), St
     Ok(())
 }
 
+/// Muestra la configuracion de la organizacion y la valida.
+///
+/// La configuracion effective es la que se lee (el archivo que dice
+/// `PRIM_ORG_CONFIG`, o el de siempre) y la que valida el Core contra las
+/// garantias del canon. Cada rechazo dice que garantia se rompio.
+fn mostrar_config(archivo: Option<&Path>) -> Result<(), String> {
+    let ruta = match archivo {
+        Some(path) => Some(path.to_path_buf()),
+        None => config::ruta(),
+    };
+    let config = match archivo {
+        Some(path) => match config::leer(path) {
+            Ok(config) => config,
+            Err(mensaje) => {
+                eprintln!("prim-mcp: {mensaje}");
+                return Err("la configuracion de la organizacion no se pudo leer".to_string());
+            }
+        },
+        None => match config::cargar() {
+            Ok(config) => config,
+            Err(mensaje) => {
+                eprintln!("prim-mcp: {mensaje}");
+                return Err("la configuracion de la organizacion no se pudo leer".to_string());
+            }
+        },
+    };
+    let rechazos = config.validar();
+    match &ruta {
+        Some(path) => println!("archivo: {}", path.display()),
+        None => println!("archivo: sin configuracion"),
+    }
+    println!("organizacion: {}", config.org);
+    println!(
+        "roles: {} | equipos: {} | proyectos: {} | skills propias: {}",
+        config.roles.len(),
+        config.teams.len(),
+        config.projects.len(),
+        config.skills.names.len()
+    );
+    match config.steering() {
+        Some(steering) => println!("steering: {steering}"),
+        None => println!("steering: (el del harness)"),
+    }
+    println!(
+        "tema: {}",
+        if config.theme.is_some() {
+            "empresa"
+        } else {
+            "canon"
+        }
+    );
+    if rechazos.is_empty() {
+        println!("validacion: pass");
+        return Ok(());
+    }
+    println!("validacion: fail");
+    for rechazo in &rechazos {
+        println!("  - {}", rechazo.mensaje());
+    }
+    Err(format!(
+        "la configuracion contradice {} garantia(s) del canon",
+        rechazos.len()
+    ))
+}
+
 /// Lee las opciones de la línea de comandos.
 fn parsear(args: &[String]) -> Result<Opciones, String> {
     let mut modo = "stdio".to_string();
     let mut puerto = PUERTO_POR_DEFECTO;
     let mut contenido: Option<PathBuf> = None;
     let mut instalar_skills: Option<PathBuf> = None;
+    let mut mostrar_config = false;
+    let mut archivo_config: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -156,6 +237,14 @@ fn parsear(args: &[String]) -> Result<Opciones, String> {
                     .ok_or_else(|| "falta el directorio de instalacion".to_string())?;
                 instalar_skills = Some(PathBuf::from(valor));
             }
+            "--config" => mostrar_config = true,
+            "--org-config" => {
+                i += 1;
+                let valor = args
+                    .get(i)
+                    .ok_or_else(|| "falta el archivo de la organizacion".to_string())?;
+                archivo_config = Some(PathBuf::from(valor));
+            }
             "-h" | "--help" => {
                 println!("{}", uso());
                 std::process::exit(0);
@@ -169,5 +258,7 @@ fn parsear(args: &[String]) -> Result<Opciones, String> {
         puerto,
         contenido,
         instalar_skills,
+        mostrar_config,
+        archivo_config,
     })
 }

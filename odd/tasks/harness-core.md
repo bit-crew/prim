@@ -582,6 +582,21 @@ runtime extra.
 - *Recomendacion*: **(a)**, que es lo que pide el enunciado ("aplicar
   autorizacion en el backend") y lo que ya senalo el verificador.
 
+**D8. El runtime del OAS: nada de ZeroClaw.**
+El dueno dejo ZeroClaw (mantenimiento demaisado) y va por un runtime que hable
+MCP (Muse o Grok). Como el canon llega por MCP, ese runtime **no necesita el
+installer del harness**: se conecta al Core y recibe el metodo (las skills)
+por la extension. El adapter, entonces, es la conexion (la URL, el token y la
+instruccion minima), no una instalacion. El harness queda para el CAG.
+
+**D9. Todo el codigo del MCP en Rust.**
+Queda confirmado D1(a): el servidor MCP del Core es Rust en las dos formas (el
+binario local y el modulo wasm del Worker). En el Worker, el codigo del
+protocolo y del dominio va en Rust (wasm) y el adaptador de la plataforma
+(la Fetch API) es una envoltura minima del runtime. **El riesgo a verificar**:
+el `Store` del Core habla con Turso por HTTP y con SQLite de forma nativa; en
+un Worker solo hay la via HTTP, y el cliente HTTP tiene que compilar a wasm.
+
 **D7. Como se expone el Core y quien lo protege.**
 - (a) **Un Worker, protegido por Cloudflare Access** (service token para las
   maquinas, IdP para las personas), con el tailnet de Tailscale para la red
@@ -721,12 +736,18 @@ es un Worker protegido por Cloudflare Access, con Tailscale para la red**.
 - **Aceptacion**: los tests de precedencia y de validacion; el installer
   resuelve por nivel y deja una sola skill por nombre; el receipt sigue exacto.
 
-### M6. El adapter de ZeroClaw (el OAS, que hoy no se instala)
+### M6. El adapter del OAS (un runtime que habla MCP)
 
-- El installer con un adapter por runtime: `pi` (que ya existe) y `zeroclaw`.
-- El OAS recibe su instruccion minima y sus skills, y su memoria con su ambito.
-- **Aceptacion**: el OAS instalado, con su prompt minimo, hablando con el Core
-  por MCP; el gate pasa.
+- **Nada de ZeroClaw**: el dueno lo dejo por mantenimiento. El OAS va por un
+  runtime que hable MCP (Muse o Grok).
+- Como el canon llega por MCP, ese runtime **no se instala con el installer
+  del harness**: se conecta al Core (la URL y el token) y recibe el metodo.
+- El adapter es, entonces: la documentacion de la conexion, la instruccion
+  minima del OAS (el criterio, no las reglas) y el archivo de configuracion que
+  el cliente MCP lee.
+- El harness queda para el CAG.
+- **Aceptacion**: el OAS conectado al Core por MCP, con su instruccion minima
+  y el canon disponible por la extension; el gate pasa.
 
 ### M7. El cierre
 
@@ -781,3 +802,29 @@ gate en verde en cada uno. Cada commit deja el sistema funcionando.
   autorizadas que apuntaban a las copias: el `include_str!` del guard de
   desincronizacion (en el dominio del Core y en el tool `docs`) y las dos
   expectativas del catalogo de skills del Core, que ahora son cinco.
+
+- L7 (2026-12-17, user): "ya no voy a usar zeroclaw, requiere mucho
+  mantenimiento, creo que voy por muse o grok bot. Adicionalmente quiero todo el
+  codigo del mcp en rust". Dos decisiones: el runtime del OAS pasa a uno que
+  hable MCP (D8), asi que no necesita el installer del harness: se conecta al
+  Core y recibe el canon por la extension. Y el codigo del MCP queda en Rust en
+  las dos formas (D9), lo que confirma D1(a) y deja un riesgo por verificar: el
+  cliente HTTP de Turso dentro del Worker (wasm).
+
+- L8 (2026-12-17, parent): M5 — la jerarquia y la configuracion. El manifiesto
+  declara el contenido **por rol**: el agente declara su rol y la lista de
+  instrucciones la resuelve el installer por scope (las de `common` mas las
+  del rol, en el orden en que estan declaradas). El Core lee y valida la
+  configuracion de la organizacion (JSON: la variable `PRIM_ORG_CONFIG` o, por
+  defecto, `~/.config/prim/org.json`): los roles, los equipos con su lider,
+  los proyectos con su PO y sus miembros, las skills propias y el tema visual.
+  El validador rechaza lo que contradice una garantia del canon y dice cual
+  (`prim-mcp --config` la muestra y la valida): la empresa puede endurecerlo,
+  nunca aflojarlo. El tema visual se resuelve en tres pasos —el proyecto, la
+  empresa y el canon— y el default de prim se mudo al Core
+  (`core/content/theme.yaml`; `harness/theme/theme.yaml` se fue con el). Las
+  skills se resuelven por nivel (canon, harness, empresa, proyecto,
+  desarrollador, externas) y el installer **no pisa lo que no es suyo**: lo que
+  no esta en su receipt se deja y se avisa. `agent.steering` pasa a ser real:
+  lo define la organizacion y lo consume el installer; sin el, sigue el
+  repositorio de prim, como siempre.

@@ -16,6 +16,10 @@
 # schema = "v2"
 
 # --- Instructions (what an agent reads) ---
+#
+# Each one declares its file and its scope: `common` (every agent) or the
+# scope of a role (`cag`, `oas`). The installer resolves the list of an agent
+# by scope, so a runtime does not repeat it.
 
 [[instructions]]
 id = "principles"
@@ -44,15 +48,15 @@ scope = "common"
 always = true
 
 [[instructions]]
-id = "entry"
-file = "agents/cag/instructions/entry.md"
-scope = "cag"
-always = true
-
-[[instructions]]
 id = "commits"
 file = "common/instructions/commits.md"
 scope = "common"
+always = true
+
+[[instructions]]
+id = "entry"
+file = "agents/cag/instructions/entry.md"
+scope = "cag"
 always = true
 
 [[instructions]]
@@ -62,16 +66,18 @@ scope = "oas"
 always = true
 
 # --- Agents (the technology adapters) ---
+#
+# An agent declares its role, not its instructions: the content is resolved by
+# scope (the `common` ones plus the ones of the role), in the order the
+# instructions are declared above.
 
 [[agents]]
 id = "pi"
 role = "cag"
-instructions = ["principles", "router", "style", "communication", "commits", "entry"]
 
 [[agents]]
 id = "zeroclaw"
 role = "oas"
-instructions = ["principles", "router", "style", "communication", "commits", "oas"]
 
 # --- Classes of difficulty. The parent routes a task by class, not by role:
 # the class says how hard the task is, and it carries everything the child

@@ -195,6 +195,24 @@ low risk can be approved by the OAS, and code, infrastructure and host tickets
 are always approved by a person. The policy names who that person is (the
 project's PO, or the team's lead for the team's work).
 
+### 6.1 What a company can add (and what it cannot)
+
+The company's configuration (`core/src/config.rs`; `PRIM_ORG_CONFIG` or
+`~/.config/prim/org.json`) can **harden** this: more approvers for a kind of
+ticket, more approvals required, its own roles, teams and projects. It cannot
+**soften** it. The Core validates the configuration against the guarantees of
+this model and rejects what contradicts one, naming it:
+
+| Guarantee | What the company cannot do |
+|---|---|
+| `aprobacion: la hace una persona` | let an agent approve a ticket |
+| `aprobacion: el codigo y la infra los aprueba una persona` | let the OAS approve code or infrastructure alone |
+| `aprobacion: al menos una aprobacion` | ask for zero approvals |
+| `tema: sin sombras, sin degradados, sin radios` | change the visual rules of the canon |
+| `tema: la paleta tiene los cinco roles` | leave a role of the palette without a color |
+
+`prim-mcp --config` shows the effective configuration and the rejections.
+
 The local `docs` binary **trusts the flags it receives**: `--actor` and `--as`
 say who is acting, and the binary applies the permissions of that actor. The
 identity is not the binary's job: it is the MCP session's. Discord, or

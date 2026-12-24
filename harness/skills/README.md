@@ -78,6 +78,34 @@ ni notas, ni borradores, ni symlinks.
 
 Dos skills con el mismo `name` son un error, no "gana el primero".
 
+## Los niveles: quién manda
+
+Una skill se resuelve por nivel. Gana el de arriba:
+
+| Nivel | De donde sale | Quien lo instala |
+|---|---|---|
+| Canon | `core/content/skills/`: lo publica el Core (`ticket`, `research`, `ingest`, `grilling`, `memory`) | `prim-mcp --install-skills` |
+| Harness | `harness/skills/`: las de la casa (los playbooks, las capacidades) | el installer |
+| Empresa | su configuracion (`~/.config/prim/org.json`): `skills.dir` y `skills.names` | el installer |
+| Proyecto | `<proyecto>/.agents/skills/` | nadie: se quedan en el proyecto |
+| Desarrollador | `~/.agents/skills/`: las que tiene el usuario | el usuario |
+| Externas | el marketplace (`grill-me`, `ponytail`) | la CLI `skills` |
+
+El installer resuelve el conjunto y lo escribe en `~/.agents/skills/`: un
+nombre, un nivel, el mas alto. Las del proyecto y las del desarrollador se
+quedan donde estan: el installer no las copia, solo avisa si una de ellas
+choca con una del canon (el canon manda).
+
+**Regla dura: el installer no pisa lo que no es suyo.** Si un nombre ya esta
+en `~/.agents/skills/` y no lo escribio el installer (no esta en su
+*receipt*), lo deja y avisa. Es la misma carpeta donde el usuario guarda sus
+skills propias.
+
+**Las reglas no viven en las skills.** Las reglas del canon las valida el Core
+(`core/src/config.rs`), no una skill: por eso el canon va primero y las
+preferencias personales van ultimas. Una skill, una preferencia o un tema
+nunca pueden debilitar una garantia del canon.
+
 ## Dónde nacen las skills nuevas
 
 Una skill nueva **no** se escribe en `harness/skills/`. Se escribe en

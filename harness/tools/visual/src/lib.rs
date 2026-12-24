@@ -14,7 +14,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// El theme por defecto, embebido en el binario.
-const DEFAULT_THEME: &str = include_str!("../../../theme/theme.yaml");
+///
+/// El canon de prim: vive en el Core (`core/content/theme.yaml`) y es el piso
+/// de la resolucion. La empresa lo cambia desde su configuracion; el proyecto
+/// lo sobreescribe.
+const DEFAULT_THEME: &str = include_str!("../../../../core/content/theme.yaml");
 
 /// Máximo de palabras por etiqueta.
 const MAX_WORDS_PER_LABEL: usize = 3;
@@ -65,6 +69,73 @@ impl Palette {
             _ => &self.text,
         }
     }
+
+    /// La paleta vacia: la que se completa con lo que declara la empresa.
+    pub fn vacia() -> Palette {
+        Palette {
+            background: String::new(),
+            surface: String::new(),
+            text: String::new(),
+            muted: String::new(),
+            accent: String::new(),
+        }
+    }
+}
+
+/// La paleta parcial de la empresa: lo que declara, rol por rol.
+///
+/// Lo que no declara lo pone el canon.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct PaletteParcial {
+    /// El fondo del lienzo.
+    pub background: Option<String>,
+    /// El relleno de las formas.
+    pub surface: Option<String>,
+    /// El texto principal.
+    pub text: Option<String>,
+    /// El texto secundario.
+    pub muted: Option<String>,
+    /// El color de acento.
+    pub accent: Option<String>,
+}
+
+impl PaletteParcial {
+    /// El color del rol, si la empresa lo declara.
+    pub fn color(&self, role: &str) -> Option<&str> {
+        match role {
+            "background" => self.background.as_deref(),
+            "surface" => self.surface.as_deref(),
+            "text" => self.text.as_deref(),
+            "muted" => self.muted.as_deref(),
+            "accent" => self.accent.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+/// Las fuentes parciales de la empresa.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct FontParcial {
+    /// La familia de la marca.
+    pub family: Option<String>,
+    /// La pila de monospace del sistema.
+    pub fallback: Option<String>,
+    /// El archivo de la fuente.
+    pub regular: Option<String>,
+}
+
+/// El theme parcial de la empresa: lo que su configuracion declara.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ThemeParcial {
+    /// Las fuentes.
+    pub font: FontParcial,
+    /// Las paletas, por nombre (`light`, `dark`).
+    pub palettes: BTreeMap<String, PaletteParcial>,
+    /// Las formas.
+    pub shape: Option<Shape>,
 }
 
 /// Las formas: lo que no se permite en el material visual.
@@ -86,7 +157,8 @@ pub struct Shape {
 /// Se resuelve en este orden:
 ///
 /// 1. `<proyecto>/.harness/theme.yaml` — el override del proyecto (gana).
-/// 2. El default que viene con el harness.
+/// 2. El theme de la empresa — el que declara su configuracion.
+/// 3. El canon de prim — el default del Core (`core/content/theme.yaml`).
 ///
 /// Los roles son los que usa D2 y las plantillas: `background`, `surface`,
 /// `text`, `muted` y `accent`.
@@ -102,14 +174,27 @@ pub struct Theme {
 }
 
 impl Theme {
-    /// El theme por defecto, embebido.
+    /// El theme por defecto, embebido: el canon de prim.
     pub fn default_theme() -> Theme {
-        serde_yaml::from_str(DEFAULT_THEME).expect("el theme del harness debe ser válido")
+        serde_yaml::from_str(DEFAULT_THEME).expect("el theme del canon debe ser válido")
     }
 
     /// El theme que aplica en un directorio: el override del proyecto si
-    /// existe, si no el default.
+    /// existe, si no el de la empresa, si no el canon.
     pub fn resolve(from: &Path) -> (Theme, Option<PathBuf>) {
+        Theme::resolve_con(from, None)
+    }
+
+    /// El theme que aplica, con el archivo de la organizacion que se le pase.
+    ///
+    /// El archivo se lee del entorno (`PRIM_ORG_CONFIG`) o del lugar de
+    /// siempre. El parametro existe para las pruebas: sin el, el theme de la
+    /// empresa puede cambiar bajo los pies.
+    ///
+    /// El segundo valor es el archivo del que sale el theme: el override del
+    /// proyecto o la configuracion de la organizacion. Sin archivo (el canon
+    /// manda) no hay ninguno.
+    pub fn resolve_con(from: &Path, organizacion: Option<&Path>) -> (Theme, Option<PathBuf>) {
         if let Some(path) = find_override(from) {
             if let Ok(text) = std::fs::read_to_string(&path) {
                 if let Ok(theme) = serde_yaml::from_str::<Theme>(&text) {
@@ -117,7 +202,49 @@ impl Theme {
                 }
             }
         }
-        (Theme::default_theme(), None)
+        match theme_de_la_empresa(organizacion) {
+            Some((theme, path)) => (theme, path),
+            None => (Theme::default_theme(), None),
+        }
+    }
+
+    /// El theme con lo que la empresa declara encima del canon.
+    ///
+    /// La empresa endurece el canon: declara lo que cambia y lo demas lo
+    /// hereda. No puede aflojarlo: las formas del canon (sin sombras, sin
+    /// degradados, sin radios) las valida el Core, no el theme.
+    pub fn con_la_empresa(canon: &Theme, empresa: &ThemeParcial) -> Theme {
+        let mut theme = canon.clone();
+        if let Some(familia) = &empresa.font.family {
+            theme.font.family = familia.clone();
+        }
+        if let Some(fallback) = &empresa.font.fallback {
+            theme.font.fallback = fallback.clone();
+        }
+        if let Some(regular) = &empresa.font.regular {
+            theme.font.regular = Some(regular.clone());
+        }
+        for (nombre, parcial) in &empresa.palettes {
+            let paleta = theme
+                .palettes
+                .entry(nombre.clone())
+                .or_insert_with(Palette::vacia);
+            for rol in ["background", "surface", "text", "muted", "accent"] {
+                if let Some(color) = parcial.color(rol) {
+                    match rol {
+                        "background" => paleta.background = color.to_string(),
+                        "surface" => paleta.surface = color.to_string(),
+                        "text" => paleta.text = color.to_string(),
+                        "muted" => paleta.muted = color.to_string(),
+                        _ => paleta.accent = color.to_string(),
+                    }
+                }
+            }
+        }
+        if let Some(shape) = &empresa.shape {
+            theme.shape = shape.clone();
+        }
+        theme
     }
 
     /// La paleta de un nombre, o la primera si no existe.
@@ -150,6 +277,44 @@ impl Theme {
 fn harness_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(PathBuf::from(home).join(".local/share/prim/harness"))
+}
+
+/// La variable que dice donde esta el archivo de la organizacion.
+const VARIABLE_ORG_CONFIG: &str = "PRIM_ORG_CONFIG";
+
+/// Donde esta el archivo de la organizacion.
+///
+/// La variable manda; si no esta, el lugar de siempre:
+/// `~/.config/prim/org.json`. Es el mismo archivo que lee el Core.
+fn ruta_de_la_organizacion() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os(VARIABLE_ORG_CONFIG) {
+        if !path.is_empty() {
+            return Some(PathBuf::from(path));
+        }
+    }
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join(".config/prim/org.json"))
+}
+
+/// El theme de la empresa: el que declara su configuracion.
+///
+/// El archivo de la organizacion es JSON. Aca se lee como YAML: JSON es un
+/// subconjunto de YAML (los espacios de tabulacion se cambian por espacios
+/// comunes, porque YAML no los acepta en la indentacion).
+///
+/// Si el archivo no esta, o no declara un theme, el canon manda.
+fn theme_de_la_empresa(organizacion: Option<&Path>) -> Option<(Theme, Option<PathBuf>)> {
+    let path = organizacion
+        .map(PathBuf::from)
+        .or_else(ruta_de_la_organizacion)?;
+    let texto = std::fs::read_to_string(&path).ok()?;
+    let valor: serde_yaml::Value = serde_yaml::from_str(&texto.replace('\t', " ")).ok()?;
+    let seccion = valor.get("theme")?.clone();
+    let parcial: ThemeParcial = serde_yaml::from_value(seccion).ok()?;
+    Some((
+        Theme::con_la_empresa(&Theme::default_theme(), &parcial),
+        Some(path),
+    ))
 }
 
 /// El override del proyecto: `.harness/theme.yaml`, buscando hacia arriba.
@@ -659,7 +824,7 @@ mod tests {
             "font:\n  family: Test\n  fallback: mono\npalettes:\n  light:\n    background: \"#000000\"\n    surface: \"#111111\"\n    text: \"#222222\"\n    muted: \"#333333\"\n    accent: \"#444444\"\nshape:\n  radius: 0\n  shadow: false\n  gradient: false\n",
         )
         .expect("archivo");
-        let (theme, path) = Theme::resolve(&dir);
+        let (theme, path) = Theme::resolve_con(&dir, Some(&root.join("no-existe.json")));
         assert_eq!(theme.font.family, "Test");
         assert!(path.is_some());
         let _ = std::fs::remove_dir_all(&root);
@@ -669,9 +834,63 @@ mod tests {
     fn without_an_override_the_default_applies() {
         let root = std::env::temp_dir().join(format!("visual_theme_none_{}", std::process::id()));
         std::fs::create_dir_all(&root).expect("dir");
-        let (theme, path) = Theme::resolve(&root);
+        let (theme, path) = Theme::resolve_con(&root, Some(&root.join("no-existe.json")));
         assert_eq!(theme.font.family, "Courier Prime");
         assert!(path.is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// El theme de la empresa va en el medio: gana al canon y pierde ante el
+    /// override del proyecto.
+    #[test]
+    fn el_theme_de_la_empresa_va_en_el_medio() {
+        let root =
+            std::env::temp_dir().join(format!("visual_theme_empresa_{}", std::process::id()));
+        let dir = root.join("proyecto");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let archivo = root.join("org.json");
+        std::fs::write(
+            &archivo,
+            r##"{
+  "org": "acme",
+  "theme": {
+    "font": { "family": "Acme", "fallback": "mono" },
+    "palettes": { "light": { "background": "#010101", "surface": "#020202", "text": "#030303", "muted": "#040404", "accent": "#050505" } }
+  }
+}"##,
+        )
+        .expect("archivo");
+
+        let (theme, path) = Theme::resolve_con(&dir, Some(&archivo));
+        assert_eq!(
+            theme.font.family, "Acme",
+            "el tema de la empresa gana al canon"
+        );
+        assert_eq!(
+            theme.palette("light").expect("paleta").background,
+            "#010101"
+        );
+        assert_eq!(
+            path.expect("el archivo de la organizacion"),
+            archivo,
+            "el theme de la empresa viene de su configuracion"
+        );
+        // lo que la empresa no declara lo pone el canon
+        assert_eq!(theme.palette("dark").expect("paleta").background, "#2B2D29");
+
+        // el proyecto gana
+        std::fs::create_dir_all(dir.join(".harness")).expect("dir");
+        std::fs::write(
+            dir.join(".harness/theme.yaml"),
+            "font:\n  family: Proyecto\n  fallback: mono\npalettes:\n  light:\n    background: \"#000000\"\n    surface: \"#111111\"\n    text: \"#222222\"\n    muted: \"#333333\"\n    accent: \"#444444\"\n",
+        )
+        .expect("archivo");
+        let (theme, path) = Theme::resolve_con(&dir, Some(&archivo));
+        assert_eq!(
+            theme.font.family, "Proyecto",
+            "el proyecto gana a la empresa"
+        );
+        assert!(path.is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -1,10 +1,12 @@
-# theme.yaml — los colores y las fuentes del proyecto.
+# theme.yaml — el tema por defecto de prim (el canon).
 #
 # Dónde vive:
-#   - `<proyecto>/.harness/theme.yaml` — el theme del proyecto. Gana.
-#   - `harness/theme.yaml` — el default que instala el harness.
+#   - `core/content/theme.yaml` — este: el canon. Es el piso.
+#   - `<proyecto>/.harness/theme.yaml` — el override del proyecto. Gana.
+#   - el tema de la empresa — el que declara su configuracion (`~/.config/prim/org.json`).
+#     Va en el medio: la empresa cambia el estilo sin tocar el canon.
 #
-# Los roles (background, text, border, muted, accent) son los que usan el
+# Los roles (background, surface, text, muted, accent) son los que usa el
 # binario `visual` y las plantillas. La paleta de marca del core es carbon
 # #2B2D29 + raw #F3F0E7, con Courier Prime.
 #

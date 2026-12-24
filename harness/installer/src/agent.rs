@@ -9,6 +9,7 @@
 //! verified.
 
 use crate::manifest::Manifest;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -30,8 +31,98 @@ fn note(msg: &str) {
 /// `PRIM_CONTENT_REPO` points it elsewhere (a local repo, a fork).
 const CONTENT_REPO: &str = "https://github.com/bit-crew/prim.git";
 
+/// El repositorio con las instrucciones fijas del agente.
+///
+/// Lo define la organizacion: `agent.steering` en su configuracion. Sin
+/// steering, el de prim: el comportamiento de siempre.
+///
+/// `PRIM_CONTENT_REPO` manda sobre los dos: es el override de desarrollo.
 fn content_repo() -> String {
-    std::env::var("PRIM_CONTENT_REPO").unwrap_or_else(|_| CONTENT_REPO.to_string())
+    content_repo_con(
+        std::env::var("PRIM_CONTENT_REPO")
+            .ok()
+            .filter(|r| !r.is_empty()),
+        organizacion().agent.steering.clone(),
+    )
+}
+
+/// El repositorio de donde se leen las instrucciones.
+///
+/// El override de desarrollo gana, despues el steering de la organizacion, y
+/// si no el de prim: el comportamiento de siempre.
+fn content_repo_con(override_repo: Option<String>, steering: String) -> String {
+    override_repo
+        .or_else(|| {
+            let steering = steering.trim();
+            (!steering.is_empty()).then(|| steering.to_string())
+        })
+        .unwrap_or_else(|| CONTENT_REPO.to_string())
+}
+
+/// La configuracion de la organizacion: el archivo que dice `PRIM_ORG_CONFIG`
+/// o, si no, `~/.config/prim/org.json`.
+///
+/// Es el mismo archivo que lee el Core. El Core es quien lo valida; el
+/// installer necesita dos cosas de el: el repositorio de steering y las
+/// skills propias de la empresa.
+///
+/// Si el archivo no esta o no se puede leer, la organizacion no declara
+/// nada: el installer sigue con el comportamiento de siempre.
+pub(crate) fn organizacion() -> Organizacion {
+    organizacion_de(ruta_de_la_organizacion().as_deref())
+}
+
+/// La organizacion, del archivo que se le pase.
+///
+/// Si el archivo no esta o no se puede leer, la organizacion no declara
+/// nada: el installer sigue con el comportamiento de siempre.
+fn organizacion_de(path: Option<&Path>) -> Organizacion {
+    let Some(path) = path else {
+        return Organizacion::default();
+    };
+    let Ok(texto) = std::fs::read_to_string(path) else {
+        return Organizacion::default();
+    };
+    serde_json::from_str(&texto).unwrap_or_default()
+}
+
+/// Donde esta el archivo de la organizacion.
+fn ruta_de_la_organizacion() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("PRIM_ORG_CONFIG") {
+        if !path.is_empty() {
+            return Some(PathBuf::from(path));
+        }
+    }
+    let home = dirs::home_dir()?;
+    Some(home.join(".config").join("prim").join("org.json"))
+}
+
+/// Lo que la organizacion le declara al installer.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct Organizacion {
+    /// Lo que el agente recibe de la organizacion.
+    pub agent: Agente,
+    /// Las skills propias de la empresa.
+    pub skills: Skills,
+}
+
+/// Lo que la organizacion le da al agente.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct Agente {
+    /// El repositorio con las instrucciones fijas del agente.
+    pub steering: String,
+}
+
+/// Las skills propias de la empresa.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct Skills {
+    /// De donde se leen: la carpeta con una carpeta por skill.
+    pub dir: String,
+    /// Los nombres de las skills de la empresa.
+    pub names: Vec<String>,
 }
 
 /// The harness subpath inside the monorepo.
@@ -577,17 +668,23 @@ fn resolve_agents(manifest: &Manifest, wanted: &[String]) -> Vec<String> {
     }
 }
 
-/// The body of the managed block: the agent instructions.
+/// El body of the managed block: the agent instructions.
+///
+/// The instructions are resolved by scope: the `common` ones plus the ones of
+/// the agent's role, in the order the manifest declares them. The runtime does
+/// not repeat the list.
 ///
 /// The Memory Protocol is not injected here anymore: it is canon of prim, a
 /// skill of the Core (`memory`), and the Core serves it like the rest of the
 /// canon.
-fn instruction_body(manifest: &Manifest, content: &Path) -> String {
-    let Some(agent) = manifest.agent(PI_AGENT) else {
+fn instruction_body(manifest: &Manifest, content: &Path, manifiesto: &Path) -> String {
+    let Some(mut agente) = manifest.agent(PI_AGENT).cloned() else {
         return String::new();
     };
+    let scopes = scopes_de_instrucciones(manifiesto);
+    agente.instructions = ids_por_scope(manifest, &scopes, &agente.role);
     let mut body = String::new();
-    for (id, file) in manifest.instruction_files(agent) {
+    for (id, file) in manifest.instruction_files(&agente) {
         let path = content.join(&file);
         let Ok(raw) = std::fs::read_to_string(&path) else {
             note(&format!("instruccion {id} no encontrada (continuo)"));
@@ -600,6 +697,64 @@ fn instruction_body(manifest: &Manifest, content: &Path) -> String {
     body
 }
 
+/// El scope de cada instruccion, tal como lo declara el manifiesto.
+///
+/// El `Manifest` no lleva el scope de cada instruccion (el lo usa para las
+/// skills), asi que aca se lee el manifiesto otra vez, solo para esto.
+fn scopes_de_instrucciones(manifiesto: &Path) -> BTreeMap<String, String> {
+    let Ok(texto) = std::fs::read_to_string(manifiesto) else {
+        return BTreeMap::new();
+    };
+    let Ok(valor) = toml::from_str::<ManifiestoDeScopes>(&texto) else {
+        return BTreeMap::new();
+    };
+    valor
+        .instructions
+        .into_iter()
+        .map(|instruccion| (instruccion.id, instruccion.scope))
+        .collect()
+}
+
+/// El manifiesto, solo con lo que hace falta para resolver por scope.
+#[derive(serde::Deserialize)]
+struct ManifiestoDeScopes {
+    /// Las instrucciones, con su scope.
+    #[serde(default)]
+    instructions: Vec<InstruccionConScope>,
+}
+
+/// Una instruccion, con su scope.
+#[derive(serde::Deserialize)]
+struct InstruccionConScope {
+    /// El identificador.
+    id: String,
+    /// A quien aplica: `common`, `cag` u `oas`.
+    #[serde(default = "comun")]
+    scope: String,
+}
+
+/// El valor por defecto del scope.
+fn comun() -> String {
+    "common".to_string()
+}
+
+/// Las instrucciones de un agente: las comunes y las de su rol, en el orden
+/// en que estan declaradas.
+fn ids_por_scope(manifest: &Manifest, scopes: &BTreeMap<String, String>, rol: &str) -> Vec<String> {
+    manifest
+        .instructions
+        .iter()
+        .filter(|instruccion| {
+            let scope = scopes
+                .get(&instruccion.id)
+                .map(String::as_str)
+                .unwrap_or("common");
+            scope == "common" || scope == rol
+        })
+        .map(|instruccion| instruccion.id.clone())
+        .collect()
+}
+
 /// Writes the agent instructions into its AGENTS.md.
 ///
 /// The managed content lives in a marked region that is replaced on every
@@ -610,7 +765,7 @@ fn install_instructions(manifest: &Manifest, content: &Path, agent_dir: &Path) {
         note("el manifest no declara el agente pi (continuo).");
         return;
     }
-    let body = instruction_body(manifest, content);
+    let body = instruction_body(manifest, content, &content.join("manifest.toml"));
     let path = agent_dir.join("AGENTS.md");
     let _ = std::fs::create_dir_all(agent_dir);
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
@@ -705,9 +860,11 @@ pub(crate) fn remove_region(path: &Path) {
     let _ = std::fs::write(path, without);
 }
 
-/// Leaves the theme and the fonts where the tools look for them.
+/// Leaves the fonts where the tools look for them.
 ///
-/// The theme is the default of the harness; a project overrides it with its own
+/// The theme itself is canon: it lives in the Core (`core/content/theme.yaml`)
+/// and the `visual` tool carries it embedded. What the harness leaves here
+/// are the font files. A project overrides it with its own
 /// `.harness/theme.yaml`.
 fn install_theme(content: &Path) {
     let source = content.join(THEME_SUBPATH);
@@ -1056,7 +1213,7 @@ role = "oas"
         .expect("manifest");
 
         let manifest = Manifest::load(&base.join("manifest.toml")).expect("manifest");
-        let body = instruction_body(&manifest, &base);
+        let body = instruction_body(&manifest, &base, &base.join("manifest.toml"));
 
         assert!(
             body.contains("Steps."),
@@ -1082,6 +1239,153 @@ role = "oas"
             Some("bin/engram".to_string())
         );
         assert_eq!(tar_entry_in_listing("tools/other.sh\n", "engram"), None);
+    }
+
+    /// The instructions of an agent are resolved by scope: the `common` ones
+    /// plus the ones of its role, in the order the manifest declares them.
+    ///
+    /// The agent does not repeat the list: the manifest declares the scope and
+    /// the installer resolves it.
+    #[test]
+    fn las_instrucciones_se_resuelven_por_scope() {
+        let base = scratch("scope");
+        std::fs::create_dir_all(base.join("common/instructions")).expect("dir");
+        std::fs::create_dir_all(base.join("agents/cag/instructions")).expect("dir");
+        std::fs::create_dir_all(base.join("agents/oas/instructions")).expect("dir");
+        std::fs::write(
+            base.join("common/instructions/principles.md"),
+            "---\nname: principles\n---\n\nPrincipios.\n",
+        )
+        .expect("principles");
+        std::fs::write(
+            base.join("common/instructions/commits.md"),
+            "---\nname: commits\n---\n\nCommits.\n",
+        )
+        .expect("commits");
+        std::fs::write(
+            base.join("agents/cag/instructions/entry.md"),
+            "---\nname: entry\n---\n\nEntry.\n",
+        )
+        .expect("entry");
+        std::fs::write(
+            base.join("agents/oas/instructions/oas.md"),
+            "---\nname: oas\n---\n\nOAS.\n",
+        )
+        .expect("oas");
+        std::fs::write(
+            base.join("manifest.toml"),
+            "schema = \"v2\"\n\
+            \n[[instructions]]\n\
+            id = \"principles\"\nfile = \"common/instructions/principles.md\"\nscope = \"common\"\nalways = true\n\
+            \n[[instructions]]\n\
+            id = \"commits\"\nfile = \"common/instructions/commits.md\"\nscope = \"common\"\nalways = true\n\
+            \n[[instructions]]\n\
+            id = \"entry\"\nfile = \"agents/cag/instructions/entry.md\"\nscope = \"cag\"\nalways = true\n\
+            \n[[instructions]]\n\
+            id = \"oas\"\nfile = \"agents/oas/instructions/oas.md\"\nscope = \"oas\"\nalways = true\n\
+            \n[[agents]]\nid = \"pi\"\nrole = \"cag\"\n",
+        )
+        .expect("manifest");
+
+        let manifest = Manifest::load(&base.join("manifest.toml")).expect("manifest");
+        let body = instruction_body(&manifest, &base, &base.join("manifest.toml"));
+
+        assert!(body.contains("Principios."), "las comunes van: {body}");
+        assert!(body.contains("Commits."), "las comunes van: {body}");
+        assert!(body.contains("Entry."), "la del rol va: {body}");
+        assert!(
+            !body.contains("OAS."),
+            "la instruccion del otro rol no va: {body}"
+        );
+        // el orden es el declarado: las comunes y despues la del rol
+        let principios = body.find("Principios.").expect("principios");
+        let commits = body.find("Commits.").expect("commits");
+        let entry = body.find("Entry.").expect("entry");
+        assert!(principios < commits && commits < entry, "el orden: {body}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The organization declares the repository of the agent's fixed
+    /// instructions (`agent.steering`): the installer takes it from there.
+    #[test]
+    fn el_steering_lo_declara_la_organizacion() {
+        let base = scratch("steering");
+        let archivo = base.join("org.json");
+        std::fs::write(
+            &archivo,
+            r##"{
+  "org": "acme",
+  "agent": { "steering": "acme/agent.git" },
+  "skills": { "dir": "/opt/acme/skills", "names": ["acme-estilo"] }
+}"##,
+        )
+        .expect("archivo");
+
+        let organizacion = organizacion_de(Some(&archivo));
+        assert_eq!(organizacion.agent.steering, "acme/agent.git");
+        assert_eq!(organizacion.skills.names, vec!["acme-estilo".to_string()]);
+
+        assert_eq!(
+            content_repo_con(None, organizacion.agent.steering.clone()),
+            "acme/agent.git",
+            "el steering manda sobre el default"
+        );
+        assert_eq!(
+            content_repo_con(Some("otro-repo".to_string()), organizacion.agent.steering),
+            "otro-repo",
+            "el override de desarrollo manda sobre todo"
+        );
+        assert_eq!(
+            content_repo_con(None, String::new()),
+            CONTENT_REPO,
+            "sin steering, el de prim: el comportamiento de siempre"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Sin archivo de organizacion, la organizacion no declara nada.
+    #[test]
+    fn sin_archivo_no_hay_organizacion() {
+        let organizacion = organizacion_de(None);
+        assert!(organizacion.agent.steering.is_empty());
+        assert!(organizacion.skills.names.is_empty());
+    }
+
+    /// El manifiesto real: cada agente recibe las comunes y las de su rol, y
+    /// nada mas.
+    #[test]
+    fn el_manifiesto_resuelve_por_rol() {
+        let manifiesto = Path::new("../manifest.toml");
+        let manifest = Manifest::load(manifiesto).expect("manifest");
+        let scopes = scopes_de_instrucciones(manifiesto);
+
+        let ids = ids_por_scope(&manifest, &scopes, "cag");
+        assert_eq!(
+            ids,
+            vec![
+                "principles".to_string(),
+                "router".to_string(),
+                "style".to_string(),
+                "communication".to_string(),
+                "commits".to_string(),
+                "entry".to_string(),
+            ],
+            "el agente de codigo recibe las comunes y la del rol"
+        );
+
+        let ids = ids_por_scope(&manifest, &scopes, "oas");
+        assert_eq!(
+            ids,
+            vec![
+                "principles".to_string(),
+                "router".to_string(),
+                "style".to_string(),
+                "communication".to_string(),
+                "commits".to_string(),
+                "oas".to_string(),
+            ],
+            "el asistente recibe las comunes y la del rol"
+        );
     }
 
     /// A temp directory of its own for the test.
