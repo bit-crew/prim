@@ -625,25 +625,22 @@ compartido del proyecto (`scope = 'project'`) y lo privado de cada agente
 semantico (vectores nativos de Turso con los embeddings de afuera) es la capa
 siguiente. El ambito lo deriva el Core de quien llama, como en los tickets.
 
-**D11. Todo por el MCP. Cero instalacion de skills.**
-El dueno lo pidio el 2026-12-17: "quiero que todo quede dentro del MCP, no un
-mix skill MCP, la idea es que cualquier agente puede usar prim solo con el MCP,
-no que tenga que configurar skills y otro monton de cosas".
+**D11. El OAS va solo por MCP. El CAG corre en el VPS con sus skills y sus
+tools. La memoria es un mix.**
+El dueno lo aclaro el 2026-12-17 (corrigiendo una lectura anterior mia):
 
-Consecuencias:
-
-- El Core sirve **todo**: las operaciones (tools), el canon y los procedimientos
-  (los de prim y los del agente de codigo) por la extension oficial de skills
-  **y** como resources normales (`prim://canon/<nombre>`), para que un cliente
-  sin la extension tambien los lea.
-- El installer **deja de instalar skills**: ni el canon ni los playbooks ni las
-  skills de capacidad. El harness queda siendo el adapter (la conexion MCP), las
-  tools locales (el verificador de estilo, lo visual, el embed) y la maquinaria
-  de delegacion.
-- El bloque permanente de cada runtime queda en el minimo: el rol, los limites
-  de autoridad y el puntero al Core ("todo esta en Prim Core, consultalo").
-- La memoria va al Core con la misma regla: las operaciones del Core, sin
-  Engram instalado.
+- **El OAS**: nada de skills instaladas ni de tools. Todo por MCP: el canon, las
+  operaciones, su estandar operativo y la memoria compartida. El harness no lo
+  instala: se le da la conexion.
+- **El CAG**: si tiene skills y tools, y corre **en el VPS** (donde instalar no
+  es problema). El harness sigue siendo suyo: el installer instala el canon (que
+  viene del Core) y las skills del harness, mas las tools.
+- **La memoria es un mix**: **Engram solo para el CAG** (local, en el VPS) y
+  **Turso para el resumen y el contexto compartido** (el Core). Engram **no**
+  sale del harness. El canon `memory` dice que el CAG usa Engram en su maquina y
+  publica al Core lo que es compartido; el OAS solo tiene la del Core.
+- El Core ademas sirve el canon como resource normal (`prim://canon/<nombre>`),
+  para que un cliente que no habla la extension de skills lo lea igual.
 
 **D7. Como se expone el Core y quien lo protege.**
 - (a) **Un Worker, protegido por Cloudflare Access** (service token para las
@@ -906,3 +903,11 @@ gate en verde en cada uno. Cada commit deja el sistema funcionando.
   de codigo) por MCP, el installer deja de instalar skills, y el bloque
   permanente de cada runtime queda en el minimo. El harness queda como el
   adapter y las tools locales.
+
+- L11 (2026-12-17, user): correccion de D11 — "el OAS solo sera a por medio de
+  MCP, el CAG si que tendra algunas skills y tools, y la idea de este es usarlo
+  en el VPS por lo que no tengo problema en instalar cosas". Y la memoria:
+  "Engram (solo para el CAG) y Turso para el resumen y contexto compartido".
+  O sea: el harness sigue siendo del CAG (que corre en el VPS con sus skills y
+  sus tools) y el OAS entra solo por MCP. Engram no sale; el Core suma la parte
+  compartida.
