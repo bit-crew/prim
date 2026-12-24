@@ -1,7 +1,6 @@
 # Canonical agent definition — AGENT-AGNOSTIC.
 # This is the single source of truth. Adapters translate it to each agent's
-# native format (Pi today; ZeroClaw, Kiro, Claude/etc. later without touching
-# this).
+# native format (Pi today; Kiro, Claude/etc. later without touching this).
 #
 # Three canonical axes (mirrors gentle-ai's design):
 #   - CONTENT: instructions + skills + roles live here, neutral.
@@ -73,9 +72,10 @@ always = true
 id = "pi"
 role = "cag"
 
-[[agents]]
-id = "zeroclaw"
-role = "oas"
+# El OAS no se instala, asi que no hay un agente `oas` en el manifest: el OAS
+# se conecta al Core por MCP (su runtime habla MCP y recibe el canon por la
+# extension de skills), y el harness no le instala nada. El harness instala el
+# runtime del CAG.
 
 # --- Classes of difficulty. The parent routes a task by class, not by role:
 # the class says how hard the task is, and it carries everything the child
@@ -168,8 +168,8 @@ id = "cierre"
 dir = "skills/cierre"
 scope = "common"
 
-# El canon de prim (`ticket`, `research`, `ingest`, `grilling`, `memory`) no
-# se declara aca: lo publica el Core y lo instala el binario `prim-mcp`. Una
+# El canon de prim (`ticket`, `research`, `ingest`, `grilling`, `memory`, `oas`)
+# no se declara aca: lo publica el Core y lo instala el binario `prim-mcp`. Una
 # sola fuente, y el harness no guarda una copia.
 
 # --- Tools (the binaries an agent needs). The scope says who gets them: the

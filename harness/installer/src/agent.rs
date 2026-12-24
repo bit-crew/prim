@@ -9,7 +9,6 @@
 //! verified.
 
 use crate::manifest::Manifest;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -677,12 +676,13 @@ fn resolve_agents(manifest: &Manifest, wanted: &[String]) -> Vec<String> {
 /// The Memory Protocol is not injected here anymore: it is canon of prim, a
 /// skill of the Core (`memory`), and the Core serves it like the rest of the
 /// canon.
-fn instruction_body(manifest: &Manifest, content: &Path, manifiesto: &Path) -> String {
+fn instruction_body(manifest: &Manifest, content: &Path) -> String {
     let Some(mut agente) = manifest.agent(PI_AGENT).cloned() else {
         return String::new();
     };
-    let scopes = scopes_de_instrucciones(manifiesto);
-    agente.instructions = ids_por_scope(manifest, &scopes, &agente.role);
+    // Las instrucciones se resuelven por scope: las comunes mas las del rol
+    // del agente. El scope lo declara el manifest: no se relee.
+    agente.instructions = manifest.instruction_ids(&agente.role);
     let mut body = String::new();
     for (id, file) in manifest.instruction_files(&agente) {
         let path = content.join(&file);
@@ -697,64 +697,6 @@ fn instruction_body(manifest: &Manifest, content: &Path, manifiesto: &Path) -> S
     body
 }
 
-/// El scope de cada instruccion, tal como lo declara el manifiesto.
-///
-/// El `Manifest` no lleva el scope de cada instruccion (el lo usa para las
-/// skills), asi que aca se lee el manifiesto otra vez, solo para esto.
-fn scopes_de_instrucciones(manifiesto: &Path) -> BTreeMap<String, String> {
-    let Ok(texto) = std::fs::read_to_string(manifiesto) else {
-        return BTreeMap::new();
-    };
-    let Ok(valor) = toml::from_str::<ManifiestoDeScopes>(&texto) else {
-        return BTreeMap::new();
-    };
-    valor
-        .instructions
-        .into_iter()
-        .map(|instruccion| (instruccion.id, instruccion.scope))
-        .collect()
-}
-
-/// El manifiesto, solo con lo que hace falta para resolver por scope.
-#[derive(serde::Deserialize)]
-struct ManifiestoDeScopes {
-    /// Las instrucciones, con su scope.
-    #[serde(default)]
-    instructions: Vec<InstruccionConScope>,
-}
-
-/// Una instruccion, con su scope.
-#[derive(serde::Deserialize)]
-struct InstruccionConScope {
-    /// El identificador.
-    id: String,
-    /// A quien aplica: `common`, `cag` u `oas`.
-    #[serde(default = "comun")]
-    scope: String,
-}
-
-/// El valor por defecto del scope.
-fn comun() -> String {
-    "common".to_string()
-}
-
-/// Las instrucciones de un agente: las comunes y las de su rol, en el orden
-/// en que estan declaradas.
-fn ids_por_scope(manifest: &Manifest, scopes: &BTreeMap<String, String>, rol: &str) -> Vec<String> {
-    manifest
-        .instructions
-        .iter()
-        .filter(|instruccion| {
-            let scope = scopes
-                .get(&instruccion.id)
-                .map(String::as_str)
-                .unwrap_or("common");
-            scope == "common" || scope == rol
-        })
-        .map(|instruccion| instruccion.id.clone())
-        .collect()
-}
-
 /// Writes the agent instructions into its AGENTS.md.
 ///
 /// The managed content lives in a marked region that is replaced on every
@@ -765,7 +707,7 @@ fn install_instructions(manifest: &Manifest, content: &Path, agent_dir: &Path) {
         note("el manifest no declara el agente pi (continuo).");
         return;
     }
-    let body = instruction_body(manifest, content, &content.join("manifest.toml"));
+    let body = instruction_body(manifest, content);
     let path = agent_dir.join("AGENTS.md");
     let _ = std::fs::create_dir_all(agent_dir);
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
@@ -1213,7 +1155,7 @@ role = "oas"
         .expect("manifest");
 
         let manifest = Manifest::load(&base.join("manifest.toml")).expect("manifest");
-        let body = instruction_body(&manifest, &base, &base.join("manifest.toml"));
+        let body = instruction_body(&manifest, &base);
 
         assert!(
             body.contains("Steps."),
@@ -1288,7 +1230,7 @@ role = "oas"
         .expect("manifest");
 
         let manifest = Manifest::load(&base.join("manifest.toml")).expect("manifest");
-        let body = instruction_body(&manifest, &base, &base.join("manifest.toml"));
+        let body = instruction_body(&manifest, &base);
 
         assert!(body.contains("Principios."), "las comunes van: {body}");
         assert!(body.contains("Commits."), "las comunes van: {body}");
@@ -1355,11 +1297,9 @@ role = "oas"
     /// nada mas.
     #[test]
     fn el_manifiesto_resuelve_por_rol() {
-        let manifiesto = Path::new("../manifest.toml");
-        let manifest = Manifest::load(manifiesto).expect("manifest");
-        let scopes = scopes_de_instrucciones(manifiesto);
+        let manifest = Manifest::load(Path::new("../manifest.toml")).expect("manifest");
 
-        let ids = ids_por_scope(&manifest, &scopes, "cag");
+        let ids = manifest.instruction_ids("cag");
         assert_eq!(
             ids,
             vec![
@@ -1373,7 +1313,7 @@ role = "oas"
             "el agente de codigo recibe las comunes y la del rol"
         );
 
-        let ids = ids_por_scope(&manifest, &scopes, "oas");
+        let ids = manifest.instruction_ids("oas");
         assert_eq!(
             ids,
             vec![

@@ -46,7 +46,7 @@ fn command_theme() -> ExitCode {
         Ok(yaml) => {
             println!(
                 "# {}",
-                path.unwrap_or_else(|| PathBuf::from("default del harness"))
+                path.unwrap_or_else(|| PathBuf::from("canon del Core"))
                     .display()
             );
             println!("{yaml}");

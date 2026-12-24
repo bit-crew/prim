@@ -4,6 +4,43 @@ El componente que administra el entorno del agente de codigo (Pi u otros).
 El harness inyecta las instrucciones, roles y skills definidos en `manifest.toml` 
 al runtime configurado. 
 
+## La arquitectura, como quedo
+
+**El Core** (`core/`) es la parte de prim que no depende del agente ni del
+runtime: el dominio (tickets, roster, conocimiento), las reglas, las
+validaciones, los permisos y el contenido canonico. Es una libreria de Rust
+(`prim-core`) y funciona sin un LLM.
+
+Una sola logica, tres puertas:
+
+| Interfaz | Para quien | Que expone |
+|---|---|---|
+| **CLI** | Personas, scripts y agentes con terminal | `prim` (la administracion) y `docs` (las operaciones del dominio) |
+| **MCP** | Los agentes | Las operaciones del producto, el canon (skills y recursos) y la memoria compartida |
+| **HTTP** | Las integraciones | Las mismas operaciones, con la misma autorizacion |
+
+**El harness** queda con lo que cambia segun el runtime: el adapter (el
+paquete de conexion del OAS), las tools locales (`visual`, `docs`, `embed`,
+`check_style`), las skills de la casa, los playbooks y la delegacion (las
+clases de dificultad y `delegate.sh`). No tiene reglas: las que son de prim
+viven en el Core.
+
+**Como se instala una organizacion**: `prim install core` crea con las API lo
+que se puede crear en las cuentas de la organizacion (la base de Turso, el
+bucket de R2, el Worker, los canales de Discord y la auth key de Tailscale),
+deja anotado el paso manual de lo que no puede crear, imprime el paquete de
+conexion del MCP y escribe el receipt de lo que escribio. `prim config` muestra
+la configuracion de la organizacion y la valida (el validador es el del Core).
+
+**El canon** vive en `core/content/`: las skills (`ticket`, `research`,
+`ingest`, `grilling`, `memory`, `oas`) y el tema (`theme.yaml`). Lo publica el
+Core; el harness no guarda una copia.
+
+**La memoria** son dos cosas: el cuaderno de la organizacion (`memoria.jsonl`),
+un archivo en el repositorio de la organizacion que el Core lee y sirve por
+`memory.query`, y **Engram**, la memoria local del agente de codigo, en su
+maquina.
+
 ## Herramientas (Tools)
 
 El directorio `tools/` contiene binarios auxiliares (una tool = un archivo plano `main.rs`) que el harness compila y publica:

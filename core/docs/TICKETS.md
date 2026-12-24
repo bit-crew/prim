@@ -15,6 +15,43 @@ The operational standard of the OAS lives in `core/content/skills/oas/`: the
 Core serves it as the skill `oas`. The OAS works only through the Core, so it
 installs nothing: it connects and reads its standard there.
 
+## 0. The architecture, as it stands
+
+**The Core** (`core/`) is the part of prim that depends on neither the agent
+nor the runtime: the domain (tickets, roster, knowledge), the rules, the
+validations, the permissions and the canon. It is a Rust library (`prim-core`)
+and it works without an LLM.
+
+One logic, three doors:
+
+| Interface | For whom | What it exposes |
+|---|---|---|
+| **CLI** | People, scripts and agents with a terminal | `prim` (the administration) and `docs` (the domain operations) |
+| **MCP** | The agents | The operations of the product, the canon (the skills and the resources) and the shared memory |
+| **HTTP** | The integrations | The same operations, with the same authorization |
+
+**The harness** keeps what changes with the runtime: the adapter (the OAS
+connection package), the local tools (`visual`, `docs`, `embed`,
+`check_style`), the house skills, the playbooks and the delegation. It holds no
+rules: the ones that belong to prim live in the Core.
+
+**An organization is installed** with `prim install core`: it creates with the
+APIs what can be created in the organization's own accounts (the Turso
+database, the R2 bucket, the Worker, the Discord channels and the Tailscale
+auth key), it leaves written the manual step of what cannot, and it prints the
+connection package of the MCP. `prim config` shows and validates the
+organization's configuration (the company layer: roles, teams, projects, its
+own skills and its theme).
+
+**The canon** lives in `core/content/`: the skills (`ticket`, `research`,
+`ingest`, `grilling`, `memory`, `oas`) and the theme (`theme.yaml`). The Core
+publishes it; the harness keeps no copy.
+
+**The memory** is two things: the notebook of the organization
+(`memoria.jsonl`), a file in the organization's own repository that the Core
+reads and serves by `memory.query` (section 13), and **Engram**, the local
+memory of the coding agent, on its own machine.
+
 ## 1. The decision, in one paragraph
 
 **Everything is events.** The ticket is an entity plus a chain of events in the
@@ -389,31 +426,35 @@ over HTTP. The deployment artifacts are in `core/deploy/`.
 
 ## 13. The shared memory
 
-The memory is a service of the Core, in Rust, by MCP, over Turso (D10). It is
-not a daemon and not a dependency of the runtime: it is a table, five
-operations and a scope.
+The memory is not a table: it is the **notebook of the organization**
+(`memoria.jsonl`), a file in the organization's own repository, versioned by
+git. The Core serves it with one operation, over MCP.
 
 | Operation | What it does |
 |---|---|
-| `memory.query` | Reads the shared notebook (`memoria.jsonl`) from the organization's repository and searches it by text, filtered by the projects of the caller |
+| `memory.query` | Reads the notebook (`memoria.jsonl`) from the organization's repository and searches it by text, filtered by the projects of the caller |
 
-The write path does not exist yet: the coding agent appends to the file in its
-own repository, and the OAS only reads. The shared memory has no table and no
-schema: it is a file the organization can read, diff and version.
+The line of a memory is a JSON without schema: the project, the kind
+(`decision`, `convencion`, `historial`, `traspaso`), the title, the content,
+the tags, the author and the date. There are no migrations: what is not there,
+is not there.
 
-The **scope comes from the session**, not from the client: `project:<id>` is
-the shared scope of the project and `agent:<id>` is the private one of an
-agent. The Core applies the filter, always, in its own code; a client that
-asks for a scope that is not its own is rejected with the reason. Nobody
-reads the scope of another agent.
+**The write path does not exist yet.** The coding agent appends the line in its
+own repository (append and commit, no new credential) and the OAS only reads.
+The Core will have its own write path later; until then, the notebook is
+whatever is in git.
 
-The search has two paths: the index of the engine —FTS5 in the embedded
-engine, the native FTS of Turso (`fts_match`, `fts_score`) in the cloud— and a
-`LIKE` fallback for a motor without a usable index. The answer says which one
-answered.
+**The scope comes from the session**, not from the client: an agent of the
+organization sees the whole notebook (the organization owns it) and a person
+sees the memories of the projects where she is, plus the ones without a
+project. The Core applies the filter, always, in its own code.
+
+The search is a text search over the file that was downloaded: every word of
+the query has to appear in the title, the content or the tags. There is no
+index and no engine of its own: the notebook is read whole.
 
 Engram stays in the harness, for the code agent: its notebook is local, and
-what is shared is published to the Core.
+what is shared is the notebook in git, served by the Core.
 
 ## 14. Open decisions
 

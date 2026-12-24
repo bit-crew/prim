@@ -817,6 +817,39 @@ es un Worker protegido por Cloudflare Access, con Tailscale para la red**.
 - La deprecacion de los caminos viejos y las notas de migracion.
 - **Aceptacion**: la documentacion coincide con el codigo; el gate pasa.
 
+#### La arquitectura, como quedo
+
+**El Core** (`core/`): la parte de prim que no depende del agente ni del
+runtime —el dominio (tickets, roster, conocimiento), las reglas, las
+validaciones, los permisos y el canon—. Es una libreria de Rust (`prim-core`)
+y funciona sin un LLM. Una sola logica, tres puertas:
+
+| Interfaz | Para quien | Que expone |
+|---|---|---|
+| **CLI** | Personas, scripts y agentes con terminal | `prim` (la administracion) y `docs` (las operaciones del dominio) |
+| **MCP** | Los agentes | Las operaciones del producto, el canon (skills y recursos) y la memoria compartida |
+| **HTTP** | Las integraciones | Las mismas operaciones, con la misma autorizacion |
+
+**El harness**: el adapter (el paquete de conexion del OAS), las tools locales
+(`visual`, `docs`, `embed`, `check_style`), las skills de la casa, los
+playbooks y la delegacion (las clases de dificultad y `delegate.sh`). No
+tiene reglas: las que son de prim viven en el Core.
+
+**El alta de una organizacion**: `prim install core` crea con las API lo que se
+puede crear en las cuentas de la organizacion (Turso, R2, el Worker, Discord y
+Tailscale), deja anotado el paso manual de lo que no puede crear, imprime el
+paquete de conexion del MCP y escribe el receipt de lo que escribio.
+`prim config` muestra y valida la configuracion de la organizacion.
+
+**El canon**: en `core/content/` —las skills (`ticket`, `research`, `ingest`,
+`grilling`, `memory`, `oas`) y el tema (`theme.yaml`)—. Lo publica el Core; el
+harness no guarda una copia.
+
+**La memoria**: dos cosas —el cuaderno de la organizacion (`memoria.jsonl`), un
+archivo en el repositorio de la organizacion que el Core lee y sirve por
+`memory.query`, y **Engram**, la memoria local del agente de codigo, en su
+maquina—.
+
 ### El orden y el porque
 
 M0 y M1 antes que todo: sin la libreria, el MCP seria una segunda
@@ -970,3 +1003,75 @@ gate en verde en cada uno. Cada commit deja el sistema funcionando.
   reglas del roster siguen duplicadas en `core/src/domain/tickets.rs` hasta
   que ese modulo se retire (esta fuera de las superficies de esta etapa); y
   el render por MCP depende del binario `visual` instalado.
+
+- L14 (2026-12-24, parent): **M1 — el dominio pasa al Core y el `docs` queda
+  como cliente.** El dominio de los tickets, el roster y la base se movieron a
+  `core/src/domain/` sin cambiar una linea de logica: los estados, quien puede
+  cada transicion, los permisos y la politica viven ahi. El binario `docs`
+  quedo como cliente —los mismos comandos, la misma salida, los mismos
+  codigos— y el DDL (`core/src/schema/ddl.sql`) paso a ser la referencia del
+  schema: el Core lo aplica al abrir la base. El canon del ticket es el
+  estandar que el Core publica.
+
+- L15 (2026-12-24, parent): **M3 — la superficie del Core.** El Core expone
+  el dominio por MCP (streamable HTTP) y por HTTP, sobre la misma libreria:
+  los tickets (`ticket.open`, `ticket.validate`, `ticket.transition`,
+  `ticket.comment`, `ticket.search`), las personas (`people.resolve`), las
+  cinco del roster, las cuatro del conocimiento y `memory.query`. Las skills
+  del OAS se sirven por la extension oficial *Skills over MCP* (`skills/list`,
+  `skills/get` y el contenido por `resources/read` sobre
+  `skill://<nombre>/SKILL.md`), con el manifiesto completo (uri, digest
+  sha256, tamano); el canon tambien se sirve como recurso normal
+  (`prim://canon/<nombre>`) para el cliente que no habla la extension. El
+  permiso lo aplica el Core, en el backend, con la sesion de quien llama.
+  **Queda pendiente:** la elicitation de las aprobaciones —que el Core pregunte
+  a la persona y reciba `accept`, `decline` o `cancel`— no esta implementada:
+  hoy la aprobacion es una transicion mas, con el permiso del Core.
+
+- L16 (2026-12-24, parent): **M6 — el OAS entra por MCP.** El OAS ya no se
+  instala: no hay un agente `oas` en el manifest y el harness no le deja
+  bloque permanente. Su runtime habla MCP, se conecta al Core (la URL y el
+  token) y recibe el canon por la extension; el paquete de conexion lo imprime
+  `prim-mcp --conexion`, y el canon tambien se puede instalar en disco con
+  `prim-mcp --install-skills <dir>`, que escribe los mismos bytes que el Core
+  sirve. ZeroClaw queda fuera (el dueno lo dejo por mantenimiento: D8). El
+  harness queda para el CAG: sus skills, sus tools, su memoria local (Engram) y
+  la delegacion.
+
+- L17 (2026-12-24, parent): **M7 — el cierre.** La documentacion de la
+  arquitectura, tal como quedo, quedo en este documento, en
+  `harness/README.md` y en `core/docs/TICKETS.md`: que es el Core, que
+  interfaces tiene (CLI, MCP, HTTP), que queda en el harness (el adapter, las
+  tools locales, la delegacion), como se instala una organizacion
+  (`prim install core`), donde vive el canon y como es la memoria (el cuaderno
+  en git y Engram). Las limpiezas de la etapa: las reglas del roster quedan en
+  un solo lugar —`core/src/domain/roster.rs` tiene los permisos y los comandos
+  del roster, y usa las reglas del dominio (el PO, el lider, el actor y la
+  sesion) que estan en `core/src/domain/tickets.rs`; la copia que estaba en
+  `tickets.rs` se fue—, el `scope` de las instrucciones lo declara el manifest
+  (el installer no lo relee), la etiqueta del theme dice el canon (no el
+  harness), la plantilla de la configuracion nombra las dos rutas del theme y el
+  bloque `gop` (de donde se lee el cuaderno), el agente `zeroclaw` sale del
+  manifest con el motivo, y la documentacion de la memoria deja de describir la
+  tabla `memories` y las cinco tools: ahora son el archivo `memoria.jsonl` en
+  git y la tool `memory.query`.
+
+- L18 (2026-12-24, parent): **D7 — la forma de exponer el Core mientras el
+  dominio sea sincronico.** El runtime del Worker no tiene E/S sincronico: la
+  Fetch API es asincrona y el dominio del Core es sincrono (L3). La decision
+  que queda abierta es la forma (b) de D7: **el Core se expone con `tailscale
+  serve`** desde una maquina del tailnet, donde el binario nativo habla el
+  mismo MCP por HTTP, hasta que el dominio sea asincrono (un cambio en
+  `core/src/domain/`, de otra etapa). El Worker, mientras tanto, sirve el canon
+  y el protocolo.
+
+- L19 (2026-12-24, parent): **lo que queda pendiente.**
+  (1) El camino de escritura del Core para la memoria: el cuaderno lo escribe
+  hoy el agente de codigo en su repositorio (append y commit) y el OAS solo
+  lee; falta la puerta por la que el OAS publica al cuaderno.
+  (2) La cola de trabajos (`docs jobs`) sigue en el binario y no tiene
+  operacion en el Core.
+  (3) La limpieza del FTS de Turso ya no aplica: la memoria dejo de ser una
+  tabla con indice —es el cuaderno en git, con busqueda de texto—, asi que no
+  queda indice que limpiar; lo unico que quedaba era la documentacion, y esta
+  actualizada.

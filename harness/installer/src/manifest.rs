@@ -78,6 +78,9 @@ pub struct Instruction {
     pub id: String,
     /// La ruta del archivo, relativa a la raiz del harness.
     pub file: String,
+    /// A quien aplica: `common`, `cag` u `oas`.
+    #[serde(default = "comun")]
+    pub scope: String,
     /// Si se carga siempre. Las que no, se cargan por contexto.
     #[serde(default = "yes")]
     pub always: bool,
@@ -137,6 +140,11 @@ fn yes() -> bool {
     true
 }
 
+/// El valor por defecto del scope.
+fn comun() -> String {
+    "common".to_string()
+}
+
 impl Manifest {
     /// Lee el manifest de un archivo.
     pub fn load(path: &std::path::Path) -> Result<Manifest, String> {
@@ -182,6 +190,18 @@ impl Manifest {
                     .always
                     .then(|| (instruction.id.clone(), instruction.file.clone()))
             })
+            .collect()
+    }
+
+    /// Las instrucciones de un rol: las comunes y las suyas, en el orden en
+    /// que estan declaradas.
+    ///
+    /// El scope lo declara el manifest: no hace falta releerlo.
+    pub fn instruction_ids(&self, rol: &str) -> Vec<String> {
+        self.instructions
+            .iter()
+            .filter(|instruccion| instruccion.scope == "common" || instruccion.scope == rol)
+            .map(|instruccion| instruccion.id.clone())
             .collect()
     }
 
@@ -337,6 +357,45 @@ asset = "docs"
     fn an_unknown_agent_is_none() {
         let manifest = Manifest::parse(SAMPLE).expect("manifest");
         assert!(manifest.agent("kiro").is_none());
+    }
+
+    /// Las instrucciones de un rol son las comunes mas las suyas, en el
+    /// orden en que estan declaradas. El scope lo declara el manifest.
+    #[test]
+    fn las_instrucciones_se_resuelven_por_scope() {
+        let manifest = Manifest::parse(SAMPLE).expect("manifest");
+        assert_eq!(
+            manifest.instruction_ids("cag"),
+            vec![
+                "principles".to_string(),
+                "tech".to_string(),
+                "estandar".to_string()
+            ]
+        );
+        assert_eq!(
+            manifest.instruction_ids("oas"),
+            vec!["principles".to_string(), "oas".to_string()]
+        );
+    }
+
+    /// Una instruccion sin scope es de todos: es el piso.
+    #[test]
+    fn una_instruccion_sin_scope_es_comun() {
+        let manifest = Manifest::parse(
+            r#"
+schema = "v2"
+
+[[instructions]]
+id = "principles"
+file = "common/instructions/principles.md"
+always = true
+"#,
+        )
+        .expect("manifest");
+        assert_eq!(
+            manifest.instruction_ids("cag"),
+            vec!["principles".to_string()]
+        );
     }
 
     #[test]

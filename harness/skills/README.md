@@ -18,8 +18,8 @@ lo carga de forma distinta y la política no puede depender de eso.
 
 ## Frontmatter
 
-Se adopta el estándar tal cual, más las dos claves que ZeroClaw usa de forma
-nativa (`always`, `tags`). Pi ignora las claves que no conoce.
+Se adopta el estándar tal cual, más las dos claves que el harness admite
+(`always`, `tags`). Pi ignora las claves que no conoce.
 
 ```yaml
 ---
@@ -32,7 +32,7 @@ metadata:                        # opcional. pares clave-valor
   scope: documentos
 tags: [pdf, docs]                # opcional
 allowed-tools: [Read, Write]     # opcional (experimental en Pi)
-always: false                    # opcional. ZeroClaw: la politica va siempre en linea
+always: false                    # opcional. la politica va siempre en linea
 disable-model-invocation: false  # opcional. Pi: la skill solo por comando
 ---
 ```
@@ -84,7 +84,7 @@ Una skill se resuelve por nivel. Gana el de arriba:
 
 | Nivel | De donde sale | Quien lo instala |
 |---|---|---|
-| Canon | `core/content/skills/`: lo publica el Core (`ticket`, `research`, `ingest`, `grilling`, `memory`) | `prim-mcp --install-skills` |
+| Canon | `core/content/skills/`: lo publica el Core (`ticket`, `research`, `ingest`, `grilling`, `memory`, `oas`) | `prim-mcp --install-skills` |
 | Harness | `harness/skills/`: las de la casa (los playbooks, las capacidades) | el installer |
 | Empresa | su configuracion (`~/.config/prim/org.json`): `skills.dir` y `skills.names` | el installer |
 | Proyecto | `<proyecto>/.agents/skills/` | nadie: se quedan en el proyecto |

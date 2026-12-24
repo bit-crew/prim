@@ -211,7 +211,9 @@ impl Actor {
 /// El rol por defecto es el del OAS. Una persona necesita su identidad: sin
 /// `--as` no se sabe de quién es la acción, y sin identidad no hay permiso
 /// que aplicar.
-fn actor_de(args: &[String]) -> Result<Actor, String> {
+///
+/// Es publico para el crate: el roster usa el mismo actor.
+pub(crate) fn actor_de(args: &[String]) -> Result<Actor, String> {
     let role = option(args, "--actor").unwrap_or_else(|| "oas".to_string());
     let id = option(args, "--as").filter(|valor| !valor.is_empty());
     if role == "persona" && id.is_none() {
@@ -304,6 +306,20 @@ impl Contexto {
         self.proyectos
             .iter()
             .any(|p| p.po == persona.id && p.es(proyecto))
+    }
+
+    /// Si la persona es el líder de ese equipo.
+    ///
+    /// El equipo se puede nombrar por su id, por el id de su entidad o por su
+    /// nombre visible: el roster lo escribe de las tres formas.
+    pub fn es_lider(&self, equipo: &str) -> bool {
+        let Some(persona) = &self.persona else {
+            return false;
+        };
+        self.grupos.iter().any(|grupo| {
+            grupo.lead == persona.id
+                && (grupo.id == equipo || grupo.entity_id == equipo || grupo.nombre == equipo)
+        })
     }
 
     /// Si el ticket es del grupo de quien llama: el PO del proyecto, o el
@@ -946,314 +962,13 @@ pub fn buscar_personas(store: &Store, texto: &str) -> Result<Vec<PersonaRoster>,
 pub const VERDICTOS: &[&str] = &["aprobado", "aprobado con reparos", "rechazado"];
 
 /// Abre la base y arma el contexto de quien llama.
-fn abrir_contexto(args: &[String]) -> Result<(Store, Contexto), (u8, String)> {
+///
+/// Es publico para el crate: el roster usa la misma sesion.
+pub(crate) fn abrir_contexto(args: &[String]) -> Result<(Store, Contexto), (u8, String)> {
     let store = super::store::open().map_err(|message| (1, message))?;
     let actor = actor_de(args).map_err(|message| (2, message))?;
     let ctx = Contexto::nuevo(&store, actor).map_err(|message| (1, message))?;
     Ok((store, ctx))
-}
-
-/// El permiso de registrar personas, proyectos y equipos: el OAS.
-fn permiso_roster(ctx: &Contexto) -> Result<(), String> {
-    match ctx.actor.role.as_str() {
-        "oas" => Ok(()),
-        otro => Err(format!("el roster lo escribe el OAS (no {otro})")),
-    }
-}
-
-/// El permiso de escribir los miembros de un proyecto: el OAS o su PO.
-fn permiso_miembros_proyecto(ctx: &Contexto, proyecto: &str) -> Result<(), String> {
-    match ctx.actor.role.as_str() {
-        "oas" => Ok(()),
-        "persona" => {
-            if ctx.es_po(proyecto) {
-                Ok(())
-            } else {
-                Err(format!("no sos el PO del proyecto {proyecto}"))
-            }
-        }
-        otro => Err(format!("actor desconocido: {otro}")),
-    }
-}
-
-/// El permiso de escribir los miembros de un equipo: el OAS o su líder.
-fn permiso_miembros_equipo(ctx: &Contexto, equipo: &str) -> Result<(), String> {
-    match ctx.actor.role.as_str() {
-        "oas" => Ok(()),
-        "persona" => {
-            let Some(persona) = &ctx.persona else {
-                return Err("no se sabe quién sos".to_string());
-            };
-            let es_lider = ctx.grupos.iter().any(|grupo| {
-                grupo.lead == persona.id
-                    && (grupo.id == equipo || grupo.entity_id == equipo || grupo.nombre == equipo)
-            });
-            if es_lider {
-                Ok(())
-            } else {
-                Err(format!("no sos el líder del equipo {equipo}"))
-            }
-        }
-        otro => Err(format!("actor desconocido: {otro}")),
-    }
-}
-
-/// Si la persona está en el roster.
-///
-/// Si el roster no se puede leer, es un error: no se asume que la persona
-/// no existe.
-fn persona_existe(store: &Store, id: &str) -> Result<bool, String> {
-    Ok(ticket_store::persona_por_discord(store, id)?.is_some())
-}
-
-/// `docs person`: el roster de las personas.
-pub fn command_person(args: &[String]) -> u8 {
-    if args.first().map(String::as_str) != Some("add") {
-        eprintln!(
-            "error: uso: docs person add --id <discord_id> --name <nombre> --role <rol> [--team <equipo>]"
-        );
-        return 2;
-    }
-    let Some(id) = option(args, "--id").filter(|valor| !valor.is_empty()) else {
-        eprintln!("error: falta --id (el id de Discord: la identidad de la persona)");
-        return 2;
-    };
-    let Some(nombre) = option(args, "--name").filter(|valor| !valor.is_empty()) else {
-        eprintln!("error: falta --name (el nombre de la persona)");
-        return 2;
-    };
-    let Some(rol) = option(args, "--role").filter(|valor| !valor.is_empty()) else {
-        eprintln!("error: falta --role (el rol de trabajo)");
-        return 2;
-    };
-    let equipo = option(args, "--team");
-    let (store, ctx) = match abrir_contexto(args) {
-        Ok(valores) => valores,
-        Err((code, message)) => {
-            eprintln!("error: {message}");
-            return code;
-        }
-    };
-    if let Err(motivo) = permiso_roster(&ctx) {
-        eprintln!("error: {motivo}");
-        return 1;
-    }
-    if let Err(message) =
-        ticket_store::upsert_persona(&store, &id, &nombre, &rol, equipo.as_deref())
-    {
-        eprintln!("error: {message}");
-        return 1;
-    }
-    print_line(&format!("persona {id}: {nombre} ({rol})"));
-    0
-}
-
-/// `docs project`: el roster de los proyectos.
-pub fn command_project(args: &[String]) -> u8 {
-    match args.first().map(String::as_str) {
-        Some("add") => command_project_add(&args[1..]),
-        Some("member") => command_project_member(&args[1..]),
-        _ => {
-            eprintln!(
-                "error: uso: docs project add --id <proyecto> --name <nombre> [--po <discord_id>] [--channel <canal>] | docs project member --project <p> --person <discord_id> [--remove]"
-            );
-            2
-        }
-    }
-}
-
-/// Registra un proyecto: su espacio, su PO y sus miembros.
-fn command_project_add(args: &[String]) -> u8 {
-    let Some(id) = option(args, "--id").filter(|valor| !valor.is_empty()) else {
-        eprintln!("error: falta --id (el id del proyecto)");
-        return 2;
-    };
-    let Some(nombre) = option(args, "--name").filter(|valor| !valor.is_empty()) else {
-        eprintln!("error: falta --name (el nombre del proyecto)");
-        return 2;
-    };
-    let po = option(args, "--po");
-    let canal = option(args, "--channel");
-    let (store, ctx) = match abrir_contexto(args) {
-        Ok(valores) => valores,
-        Err((code, message)) => {
-            eprintln!("error: {message}");
-            return code;
-        }
-    };
-    if let Err(motivo) = permiso_roster(&ctx) {
-        eprintln!("error: {motivo}");
-        return 1;
-    }
-    // El PO es una persona: si no está en el roster, no lo es.
-    if let Some(po) = &po {
-        match persona_existe(&store, po) {
-            Ok(true) => {}
-            Ok(false) => {
-                eprintln!("error: no está la persona {po} en el roster");
-                return 1;
-            }
-            Err(message) => {
-                eprintln!("error: {message}");
-                return 1;
-            }
-        }
-    }
-    if let Err(message) =
-        ticket_store::upsert_proyecto(&store, &id, &nombre, po.as_deref(), canal.as_deref())
-    {
-        eprintln!("error: {message}");
-        return 1;
-    }
-    print_line(&format!("proyecto {id}: {nombre}"));
-    0
-}
-
-/// Agrega o saca a una persona de un proyecto.
-fn command_project_member(args: &[String]) -> u8 {
-    let Some(proyecto) = option(args, "--project").filter(|valor| !valor.is_empty()) else {
-        eprintln!("error: falta --project (el proyecto)");
-        return 2;
-    };
-    let Some(persona) = option(args, "--person").filter(|valor| !valor.is_empty()) else {
-        eprintln!("error: falta --person (el id de Discord de la persona)");
-        return 2;
-    };
-    let quitar = args.iter().any(|a| a == "--remove");
-    let (store, ctx) = match abrir_contexto(args) {
-        Ok(valores) => valores,
-        Err((code, message)) => {
-            eprintln!("error: {message}");
-            return code;
-        }
-    };
-    if let Err(motivo) = permiso_miembros_proyecto(&ctx, &proyecto) {
-        eprintln!("error: {motivo}");
-        return 1;
-    }
-    // Si la persona no existe, no hay nada que agregar.
-    match persona_existe(&store, &persona) {
-        Ok(true) => {}
-        Ok(false) => {
-            eprintln!("error: no está la persona {persona} en el roster");
-            return 1;
-        }
-        Err(message) => {
-            eprintln!("error: {message}");
-            return 1;
-        }
-    }
-    if let Err(message) = ticket_store::miembro_de_proyecto(&store, &proyecto, &persona, quitar) {
-        eprintln!("error: {message}");
-        return 1;
-    }
-    print_line(&format!(
-        "proyecto {proyecto}: {persona} {}",
-        if quitar { "sacado" } else { "agregado" }
-    ));
-    0
-}
-
-/// `docs team`: el roster de los equipos.
-pub fn command_team(args: &[String]) -> u8 {
-    match args.first().map(String::as_str) {
-        Some("add") => command_team_add(&args[1..]),
-        Some("member") => command_team_member(&args[1..]),
-        _ => {
-            eprintln!(
-                "error: uso: docs team add --id <equipo> --name <nombre> [--lead <discord_id>] | docs team member --team <t> --person <discord_id> [--remove]"
-            );
-            2
-        }
-    }
-}
-
-/// Registra un equipo: sus miembros y su líder.
-fn command_team_add(args: &[String]) -> u8 {
-    let Some(id) = option(args, "--id").filter(|valor| !valor.is_empty()) else {
-        eprintln!("error: falta --id (el id del equipo)");
-        return 2;
-    };
-    let Some(nombre) = option(args, "--name").filter(|valor| !valor.is_empty()) else {
-        eprintln!("error: falta --name (el nombre del equipo)");
-        return 2;
-    };
-    let lead = option(args, "--lead");
-    let (store, ctx) = match abrir_contexto(args) {
-        Ok(valores) => valores,
-        Err((code, message)) => {
-            eprintln!("error: {message}");
-            return code;
-        }
-    };
-    if let Err(motivo) = permiso_roster(&ctx) {
-        eprintln!("error: {motivo}");
-        return 1;
-    }
-    // El líder es una persona: si no está en el roster, no lo es.
-    if let Some(lead) = &lead {
-        match persona_existe(&store, lead) {
-            Ok(true) => {}
-            Ok(false) => {
-                eprintln!("error: no está la persona {lead} en el roster");
-                return 1;
-            }
-            Err(message) => {
-                eprintln!("error: {message}");
-                return 1;
-            }
-        }
-    }
-    if let Err(message) = ticket_store::upsert_equipo(&store, &id, &nombre, lead.as_deref()) {
-        eprintln!("error: {message}");
-        return 1;
-    }
-    print_line(&format!("equipo {id}: {nombre}"));
-    0
-}
-
-/// Agrega o saca a una persona de un equipo.
-fn command_team_member(args: &[String]) -> u8 {
-    let Some(equipo) = option(args, "--team").filter(|valor| !valor.is_empty()) else {
-        eprintln!("error: falta --team (el equipo)");
-        return 2;
-    };
-    let Some(persona) = option(args, "--person").filter(|valor| !valor.is_empty()) else {
-        eprintln!("error: falta --person (el id de Discord de la persona)");
-        return 2;
-    };
-    let quitar = args.iter().any(|a| a == "--remove");
-    let (store, ctx) = match abrir_contexto(args) {
-        Ok(valores) => valores,
-        Err((code, message)) => {
-            eprintln!("error: {message}");
-            return code;
-        }
-    };
-    if let Err(motivo) = permiso_miembros_equipo(&ctx, &equipo) {
-        eprintln!("error: {motivo}");
-        return 1;
-    }
-    match persona_existe(&store, &persona) {
-        Ok(true) => {}
-        Ok(false) => {
-            eprintln!("error: no está la persona {persona} en el roster");
-            return 1;
-        }
-        Err(message) => {
-            eprintln!("error: {message}");
-            return 1;
-        }
-    }
-    if let Err(message) = ticket_store::miembro_de_equipo(&store, &equipo, &persona, quitar) {
-        eprintln!("error: {message}");
-        return 1;
-    }
-    print_line(&format!(
-        "equipo {equipo}: {persona} {}",
-        if quitar { "sacado" } else { "agregado" }
-    ));
-    0
 }
 
 /// `docs ticket`: crea, muestra y mueve un ticket.

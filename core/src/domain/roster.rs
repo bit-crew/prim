@@ -13,7 +13,7 @@
 
 use super::store::{option, print_line, Store};
 use super::ticket_store;
-use super::tickets::{Actor, Contexto};
+use super::tickets::{abrir_contexto, Contexto};
 
 // ---------------------------------------------------------------------------
 // Los permisos: quién puede escribir qué.
@@ -47,14 +47,11 @@ fn permiso_miembros_equipo(ctx: &Contexto, equipo: &str) -> Result<(), String> {
     match ctx.actor.role.as_str() {
         "oas" => Ok(()),
         "persona" => {
-            let Some(persona) = &ctx.persona else {
+            if ctx.persona.is_none() {
                 return Err("no se sabe quién sos".to_string());
-            };
-            let es_lider = ctx.grupos.iter().any(|grupo| {
-                grupo.lead == persona.id
-                    && (grupo.id == equipo || grupo.entity_id == equipo || grupo.nombre == equipo)
-            });
-            if es_lider {
+            }
+            // La regla del lider vive en el dominio: el roster la usa.
+            if ctx.es_lider(equipo) {
                 Ok(())
             } else {
                 Err(format!("no sos el líder del equipo {equipo}"))
@@ -166,31 +163,8 @@ pub fn equipo_miembro(
 // El actor: el rol y la identidad de quien llama.
 // ---------------------------------------------------------------------------
 
-/// El actor de la llamada: `--actor` y `--as`.
-///
-/// El rol por defecto es el del OAS. Una persona necesita su identidad: sin
-/// `--as` no se sabe de quién es la acción, y sin identidad no hay permiso
-/// que aplicar.
-pub fn actor_de(args: &[String]) -> Result<Actor, String> {
-    let role = option(args, "--actor").unwrap_or_else(|| "oas".to_string());
-    let id = option(args, "--as").filter(|valor| !valor.is_empty());
-    if role == "persona" && id.is_none() {
-        return Err("falta --as (la identidad de la persona)".to_string());
-    }
-    Ok(Actor {
-        role,
-        id,
-        work_role: None,
-    })
-}
-
-/// Abre la base y arma el contexto de quien llama.
-fn abrir_contexto(args: &[String]) -> Result<(Store, Contexto), (u8, String)> {
-    let store = super::store::open().map_err(|message| (1, message))?;
-    let actor = actor_de(args).map_err(|message| (2, message))?;
-    let ctx = Contexto::nuevo(&store, actor).map_err(|message| (1, message))?;
-    Ok((store, ctx))
-}
+// El actor y la sesion son los del dominio: `tickets::actor_de` y
+// `tickets::abrir_contexto`. Aca no hay otra copia.
 
 // ---------------------------------------------------------------------------
 // Los comandos: el roster desde la terminal.
@@ -380,6 +354,7 @@ fn command_team_member(args: &[String]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::tickets::{actor_de, Actor};
     use std::path::PathBuf;
 
     /// Una base nueva, con su carpeta: se borra cuando se cae.

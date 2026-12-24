@@ -48,7 +48,13 @@ llm:
   provider: ""             # optional, e.g. openai
   api_key: ""              # optional
 
-# The brand theme (colors and typeface) is NOT here: it lives in
-# `.harness/theme.yaml`, next to the code that draws it. This file is the
-# instance (data, identity, services); the theme is per project and can change
-# without touching the instance.
+# The brand theme (colors and typeface) is NOT here: the canon of prim lives
+# in `core/content/theme.yaml` (the floor, in the Core) and the project
+# overrides it in `.harness/theme.yaml`. This file is the instance (data,
+# identity, services); the theme is per project and can change without
+# touching the instance.
+#
+# The shared memory is NOT here either: it is the notebook of the organization
+# (`memoria.jsonl`), in the repository that the `gop` block declares above. The
+# Core reads it and serves it by `memory.query`; the write path is not here
+# yet.

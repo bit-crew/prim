@@ -110,30 +110,39 @@ reconsidered only if a real case of projects sharing private compute appears.
 
 | Layer | What it stores | Who uses it | Where it lives |
 |-------|----------------|-------------|----------------|
-| **CAG memory** (this section) | Per-repo decisions, bugfixes, conventions, gotchas; cross-session continuity for the coding agent | A developer while coding (Kiro and any MCP agent) | **Turso** (via tether), see below |
+| **CAG memory** (this section) | Per-repo decisions, bugfixes, conventions, gotchas; cross-session continuity for the coding agent | A developer while coding (Kiro and any MCP agent) | **Engram** locally (the agent's own machine); the shared part is the organization's notebook (`memoria.jsonl`) in git |
 | **OAS RAG brain** (`RAG/brain_index/` in FABRIC.md) | Vectorized context over business docs + DB + history | The OAS answering in-channel | **R2** (vector index over Parquet) — stays in R2 |
 
 Criteria (Prim axioms): library > service, Zero-Ops, local-first, shared across a team, on the already-decided stack (Turso), token-efficient.
 
-**Decision: [tether](https://github.com/sidyellur/tether)** — an MCP server over a local SQLite file that becomes an **embedded libSQL/Turso replica** when pointed at a hosted primary.
+**Current state (2026-12-17): the shared memory is the notebook in git.** It
+is a file (`memoria.jsonl`) in the organization's own repository, versioned by
+git: the coding agent appends a line and commits it (no new credential), and
+the **Core reads it and serves it** with one operation, `memory.query`,
+filtered by the projects of the caller. **Engram** stays as the *local* memory
+of the coding agent, on its own machine: it is not the shared memory, and it
+does not sync to the Core.
+
+**What the decision was (superseded, kept for the record):** the shared memory
+was going to be a Turso replica, served by
+[tether](https://github.com/sidyellur/tether), an MCP server over a local
+SQLite file.
 
 Why tether over the alternatives:
 
 | Candidate | Lang | Centralization | Fit with Prim | Verdict |
 |-----------|------|----------------|---------------|---------|
-| **tether** | Python (uv) | Embedded replica on **Turso** — single-primary; writes push immediately, reads pull debounced | Reuses Turso (already decided); no new running service — the MCP process is ephemeral, launched by the agent over stdio; **Nivel 1/2** | **Chosen** |
+| **tether** | Python (uv) | Embedded replica on **Turso** — single-primary; writes push immediately, reads pull debounced | Reuses Turso (already decided); no new running service — the MCP process is ephemeral, launched by the agent over stdio; **Nivel 1/2** | **Chosen at the time** (superseded) |
 | Engram + Git Sync | Go binary | Batch, manual (`engram sync` → chunks in a git repo → peer pulls) | Async + human-in-the-loop; uses the code GOP as a data bus (mixes domains); merge-conflict risk | Rejected: not near-real-time; domain mixing |
 | Engram Cloud | Go binary | Self-hosted container (Go + **Postgres**) | A running service + Postgres (ajeno al stack) → **Nivel 3**, contradicts Zero-Ops | Rejected: new service + new DB engine |
 
-**How it runs (no extra service):** tether is an MCP server over **stdio** — the agent launches it as a subprocess and it dies with the session. Local-only by default (`~/.local/share/tether/memory.db`, Nivel 1). For shared team memory, install the sync extra and set `TETHER_SYNC_URL` (`libsql://<db>.turso.io`) + `TETHER_SYNC_TOKEN`: the local file becomes a Turso embedded replica. The central piece is Turso (managed), never a process Prim operates.
+**How it ran (superseded):** tether is an MCP server over **stdio** — the agent launches it as a subprocess and it dies with the session. Local-only by default (`~/.local/share/tether/memory.db`, Nivel 1). For shared team memory, install the sync extra and set `TETHER_SYNC_URL` (`libsql://<db>.turso.io`) + `TETHER_SYNC_TOKEN`: the local file becomes a Turso embedded replica. The central piece is Turso (managed), never a process Prim operates.
 
-**Shared-team model:** all developers use the same project name and the same Turso primary; `scope: project` memories (saved in the team lingua franca — FTS5 is monolingual) are visible to every teammate's agent near-real-time.
+**Shared-team model (the one in force):** the shared notebook is one file in the organization's repository: every teammate's agent reads the same one, and its history is the history of the repository — the diff, the blame, the commit. The write path of the Core is not built yet: today the coding agent is the one that appends and the Core only reads.
 
-**Analytics (viable, YAGNI until needed):** DuckDB can query the Turso/SQLite store directly for memory analytics (which decisions/conventions, how often recalled) with no data movement. Only if large-scale historical analytics are ever needed, export periodically to Parquet in R2 (`olap/`) and query alongside the rest. R2 is **not** the primary store for CAG memory.
+**Analytics (viable, YAGNI until needed):** the notebook is a file: DuckDB can read it directly for memory analytics (which decisions/conventions, how often recalled) with no data movement. Only if large-scale historical analytics are ever needed, export periodically to Parquet in R2 (`olap/`) and query alongside the rest. R2 is **not** the primary store for CAG memory.
 
-**Open / to validate (spike before committing in production):**
-1. tether is **pre-1.0 (v0.6.1)** — less production mileage; validate the 3-writer shared flow against a real Turso primary.
-2. Documented sync gap: writes made **while the backend is unreachable** land only in that device's local file and are not reconciled later ([tether#99](https://github.com/sidyellur/tether/issues/99)). Minor for stable connections; not zero.
+**Open:** the write path of the Core — who appends to the notebook when a memory is published — is not decided yet.
 
 ## GOP: Git / Code Host (PENDING)
 
