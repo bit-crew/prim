@@ -597,6 +597,34 @@ protocolo y del dominio va en Rust (wasm) y el adaptador de la plataforma
 el `Store` del Core habla con Turso por HTTP y con SQLite de forma nativa; en
 un Worker solo hay la via HTTP, y el cliente HTTP tiene que compilar a wasm.
 
+**D10. La memoria: servicio del Core, en Rust, por MCP, sobre Turso.**
+Verificado (2026-12-17) contra la documentacion oficial:
+
+- **Engram** (el motor actual): MCP sobre stdio, HTTP local y CLI. SQLite con
+  FTS5 (BM25), **sin embeddings**. El ambito es por proyecto, **sin aislar
+  por agente**. **No puede apuntar a Turso**: solo un archivo local (o Git
+  Sync, o Engram Cloud). En modo MCP es un subproceso efimero; en modo HTTP,
+  un daemon permanente. Se descarta: no sirve como memoria compartida.
+- **Tether**: MCP sobre stdio (`remember`, `recall`, `link`, `forget`), SQLite
+  local con permisos 0600 y **replica embebida de libSQL** hacia Turso
+  (las escrituras van al primario; las lecturas, del archivo local con sync
+  cada 30 s). Ambito por proyecto (`proj:<nombre>`), **sin ambito por
+  agente**. Es un paquete de Python. Valida la forma, no la dependencia.
+- **Turso**: FTS nativo (Tantivy: `USING fts`, `fts_match()`, `fts_score()`)
+  en la nube y FTS5 estandar en el motor embebido; **tipos de vectores
+  nativos** (`vector32`, `vector64`) con `libsql_vector_idx`, pero Turso **no
+  genera los embeddings** (se traen de afuera); la replica embebida escribe
+  siempre en el primario (las escrituras offline no se concilian solas);
+  `turso db create`, tokens con `--read-only` y permisos por tabla, y
+  branching de bases.
+
+Consecuencia: **la memoria se implementa en el Core, en Rust, sobre Turso**, con
+tres ambitos que no se mezclan: el canon (en el binario), el contexto
+compartido del proyecto (`scope = 'project'`) y lo privado de cada agente
+(`scope = 'agent:<id>'`). El recall arranca con FTS (el nativo de Turso) y el
+semantico (vectores nativos de Turso con los embeddings de afuera) es la capa
+siguiente. El ambito lo deriva el Core de quien llama, como en los tickets.
+
 **D7. Como se expone el Core y quien lo protege.**
 - (a) **Un Worker, protegido por Cloudflare Access** (service token para las
   maquinas, IdP para las personas), con el tailnet de Tailscale para la red
@@ -828,3 +856,13 @@ gate en verde en cada uno. Cada commit deja el sistema funcionando.
   no esta en su receipt se deja y se avisa. `agent.steering` pasa a ser real:
   lo define la organizacion y lo consume el installer; sin el, sigue el
   repositorio de prim, como siempre.
+
+- L9 (2026-12-17, user): "vamos primero con lo mas importante: la memoria
+  compartida entre el OAS, sea cual sea, y el CAG, sea cual sea. La idea es
+  que sea tipo MCP, para esto he agregado una cuenta de Turso que permita
+  centralizar esto". Queda como D10: la memoria es un servicio del Core, en
+  Rust, expuesto por MCP, con Turso como almacen central. Se revisaron Engram
+  (se descarta: no puede apuntar a Turso ni aislar por agente) y Tether (valida
+  la forma MCP + replica a Turso, pero es Python y no tiene ambitos por agente).
+  Engram sale del harness cuando el servicio del Core este vivo, y el protocolo
+  de memoria del canon pasa a hablar de las operaciones del Core.
