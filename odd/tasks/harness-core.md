@@ -937,3 +937,34 @@ gate en verde en cada uno. Cada commit deja el sistema funcionando.
   instancia real (el codigo esta escrito en la sintaxis documentada de Turso,
   pero el gate solo corre contra SQLite), y decidir si la busqueda semantica
   (los vectores nativos de Turso) entra como la capa siguiente.
+
+- L13 (2026-12-24, parent): **el Core expone el conocimiento y el roster** — el
+  dominio de los documentos pasa a `core/src/domain/conocimiento.rs`: la
+  ingesta (la extraccion con AnyDoc, el resumen y el `content_hash`), la
+  version (la tabla `documents`, con `vigente` y `superseded_by`), la busqueda
+  (la similitud por embeddings y la de palabras) y el render (el HTML con el
+  theme). Las escrituras del roster pasan a `core/src/domain/roster.rs`:
+  `persona.upsert`, `proyecto.upsert`, `proyecto.miembro`, `equipo.upsert` y
+  `equipo.miembro`, con los permisos del Core (el roster lo escribe el OAS;
+  los miembros de un proyecto, su PO; los de un equipo, su lider). El binario
+  `docs` queda como **cliente**: los mismos comandos, la misma salida y los
+  mismos codigos, y ahora llaman al dominio del Core; la paridad la prueban
+  los tests de las dos interfaces (el CLI de verdad contra el MCP, y el estado
+  final en las dos bases). Las tools nuevas del MCP son `knowledge.ingest`,
+  `knowledge.query`, `knowledge.get` y `knowledge.render`, mas las cinco del
+  roster: el ambito y el permiso los aplica el Core segun la sesion, no lo que
+  pida el cliente. Los dos motores quedan afuera y el Core los invoca, como
+  hace con el resto: el de embeddings (el binario `embed` o la API
+  `PRIM_EMBED_URL`) y el visual (el binario `visual`, que tiene el theme); el
+  CLI, que ya tiene el motor visual embebido, se lo pasa al Core y no
+  depende del binario. El canon se actualiza: las skills `ingest` y `research`
+  hablan de las operaciones del Core y no del comando `docs`, y la skill `oas`
+  deja de avisar que el roster y la ingesta no estaban expuestos. La
+  superficie del MCP paso de las siete operaciones del diseño (2.5) a
+  veinte —las once de los tickets, las cinco de la memoria, las cinco del
+  roster y las cuatro del conocimiento—: queda pendiente decidir si se
+  agrupan por carga progresiva. Lo que queda pendiente: el trabajo pendiente
+  (`docs jobs`) sigue en el binario y no tiene operacion en el Core; las
+  reglas del roster siguen duplicadas en `core/src/domain/tickets.rs` hasta
+  que ese modulo se retire (esta fuera de las superficies de esta etapa); y
+  el render por MCP depende del binario `visual` instalado.

@@ -6,19 +6,18 @@
 //! Contrato de salida: igual que el resto de las herramientas del harness.
 //! Todo bien, código 0. Errores, código 1 con una línea `error: ` por problema.
 //!
-//! Los comandos, arriba. El resto vive en este archivo —el embedding, la
-//! ingesta, los trabajos y la búsqueda—. El dominio —la base, los tickets,
-//! el roster y la traza— vive en el Core (`prim-core`), que es el dueño de
-//! la lógica: este binario es su cliente.
+//! Este binario es un cliente del Core (`prim-core`): el dominio —la base,
+//! los documentos, el roster, los tickets y la traza— vive en el Core, que es
+//! el dueño de la lógica. Acá quedan los comandos y los trabajos.
 
+use prim_core::domain::conocimiento;
 use prim_core::domain::requests;
-use prim_core::domain::store::{
-    current_timestamp, dsn, file_hash, hash, option, print_line, timestamp, unique, Store,
-};
+use prim_core::domain::roster;
+use prim_core::domain::store::{dsn, hash, option, print_line, timestamp, unique, Store};
 use prim_core::domain::tickets;
 use serde_json::Value;
-use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::path::PathBuf;
+use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -40,9 +39,9 @@ fn run(args: &[String]) -> u8 {
         Some("job") => command_job(&args[1..]),
         Some("ticket") => tickets::command_ticket(&args[1..]),
         Some("tickets") => tickets::command_tickets(&args[1..]),
-        Some("person") => tickets::command_person(&args[1..]),
-        Some("project") => tickets::command_project(&args[1..]),
-        Some("team") => tickets::command_team(&args[1..]),
+        Some("person") => roster::command_person(&args[1..]),
+        Some("project") => roster::command_project(&args[1..]),
+        Some("team") => roster::command_team(&args[1..]),
         Some("requests") => requests::command_requests(&args[1..]),
         Some("dsn") => command_dsn(),
         Some("-h") | Some("--help") | None => {
@@ -80,7 +79,7 @@ fn command_ingest(args: &[String]) -> u8 {
         return 1;
     }
 
-    let content = match extract(&path) {
+    let content = match conocimiento::extraer(&path) {
         Ok(content) => content,
         Err(message) => {
             eprintln!("error: {message}");
@@ -88,32 +87,47 @@ fn command_ingest(args: &[String]) -> u8 {
         }
     };
 
-    let source_ref = option(args, "--source-ref").unwrap_or_else(|| file.clone());
-    let ingest = Ingest {
-        file: file.clone(),
-        summary,
-        scope: option(args, "--scope").unwrap_or_else(|| "company".into()),
-        project: option(args, "--project").unwrap_or_else(|| "company".into()),
-        title: option(args, "--title").unwrap_or_else(|| {
-            path.file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_else(|| file.clone())
-        }),
-        sender: option(args, "--sender").unwrap_or_default(),
-        received_at: option(args, "--received-at").unwrap_or_else(current_timestamp),
-        source: option(args, "--source").unwrap_or_else(|| "archivo".into()),
-        source_ref,
-        language: option(args, "--language").unwrap_or_else(|| "es".into()),
-        ingested_by: option(args, "--ingested-by").unwrap_or_else(|| "agent".into()),
-    };
+    // Lo que llega con el documento: los valores por defecto son los del
+    // canon, y cada bandera los pisa.
+    let mut ingest = conocimiento::Ingesta::nueva(&file, &summary);
+    if let Some(scope) = option(args, "--scope") {
+        ingest.scope = scope;
+    }
+    if let Some(project) = option(args, "--project") {
+        ingest.proyecto = project;
+    }
+    if let Some(title) = option(args, "--title") {
+        ingest.titulo = title;
+    }
+    if let Some(sender) = option(args, "--sender") {
+        ingest.emisor = sender;
+    }
+    if let Some(received_at) = option(args, "--received-at") {
+        ingest.recibido = received_at;
+    }
+    if let Some(source) = option(args, "--source") {
+        ingest.origen = source;
+    }
+    if let Some(source_ref) = option(args, "--source-ref") {
+        ingest.referencia = source_ref;
+    }
+    if let Some(language) = option(args, "--language") {
+        ingest.idioma = language;
+    }
+    if let Some(ingested_by) = option(args, "--ingested-by") {
+        ingest.ingesta_por = ingested_by;
+    }
 
-    let source = embed_source();
+    let source = conocimiento::fuente();
     let model = source.as_ref().map(|s| s.model()).unwrap_or_default();
-    let embedding = match source.as_ref().and_then(|s| embed_with(s, &content, false)) {
-        Some(vector) => Value::Array(vector.into_iter().map(Value::from).collect()),
+    let embedding = match source
+        .as_ref()
+        .and_then(|s| conocimiento::vector(s, &content, false))
+    {
+        Some(vector) => conocimiento::vector_como_valor(&vector),
         None => {
             eprintln!("aviso: sin embeddings; el documento se guarda sin vector");
-            empty_vector()
+            conocimiento::vector_vacio()
         }
     };
 
@@ -124,12 +138,12 @@ fn command_ingest(args: &[String]) -> u8 {
             return 1;
         }
     };
-    match store_document(&store, &ingest, &content, &embedding, &model) {
-        Ok(Outcome::Stored { id, version }) => {
+    match conocimiento::guardar(&store, &ingest, &content, &embedding, &model) {
+        Ok(conocimiento::Resultado::Guardado { id, version }) => {
             println!("{id} v{version}");
             0
         }
-        Ok(Outcome::Duplicate { id, version }) => {
+        Ok(conocimiento::Resultado::Duplicado { id, version }) => {
             println!("{id} v{version} (sin cambios)");
             0
         }
@@ -149,7 +163,7 @@ fn command_extract(args: &[String]) -> u8 {
         return 2;
     };
     let path = PathBuf::from(&file);
-    match extract(&path) {
+    match conocimiento::extraer(&path) {
         Ok(content) => {
             use std::io::Write;
             let _ = write!(std::io::stdout().lock(), "{content}");
@@ -176,30 +190,16 @@ fn command_get(args: &[String]) -> u8 {
             return 1;
         }
     };
-    let sql = match option(args, "--version") {
-        Some(_) => format!(
-            "SELECT {field} FROM documents WHERE id = ? AND version = ? ORDER BY version DESC LIMIT 1"
-        ),
-        None => format!("SELECT {field} FROM documents WHERE id = ? AND vigente = 1 LIMIT 1"),
-    };
-    let params = match option(args, "--version") {
-        Some(version) => vec![
-            Value::from(id.clone()),
-            Value::from(version.parse::<i64>().unwrap_or_default()),
-        ],
-        None => vec![Value::from(id.clone())],
-    };
-    match store.query(&sql, &params) {
-        Ok(rows) => match rows.first() {
-            Some(row) => {
-                println!("{}", row[0].as_str().unwrap_or_default());
-                0
-            }
-            None => {
-                eprintln!("error: no está el documento {id}");
-                1
-            }
-        },
+    let version = option(args, "--version").map(|value| value.parse::<i64>().unwrap_or_default());
+    match conocimiento::campo(&store, &id, version, &field) {
+        Ok(Some(value)) => {
+            println!("{value}");
+            0
+        }
+        Ok(None) => {
+            eprintln!("error: no está el documento {id}");
+            1
+        }
         Err(message) => {
             eprintln!("error: {message}");
             1
@@ -213,12 +213,12 @@ fn command_search(args: &[String]) -> u8 {
         eprintln!("error: falta la consulta");
         return 2;
     };
-    let filters = Filters {
+    let filters = conocimiento::Filtros {
         scope: option(args, "--scope"),
-        project: option(args, "--project"),
-        source: option(args, "--source"),
-        since: option(args, "--since"),
-        until: option(args, "--until"),
+        proyecto: option(args, "--project"),
+        origen: option(args, "--source"),
+        desde: option(args, "--since"),
+        hasta: option(args, "--until"),
     };
     let limit = option(args, "--limit")
         .and_then(|value| value.parse::<usize>().ok())
@@ -230,10 +230,12 @@ fn command_search(args: &[String]) -> u8 {
             return 1;
         }
     };
-    let source = embed_source();
+    let source = conocimiento::fuente();
     let model = source.as_ref().map(|s| s.model()).unwrap_or_default();
-    let embedding = source.as_ref().and_then(|s| embed_with(s, &query, true));
-    match search(
+    let embedding = source
+        .as_ref()
+        .and_then(|s| conocimiento::vector(s, &query, true));
+    match conocimiento::buscar(
         &store,
         &query,
         &filters,
@@ -245,7 +247,7 @@ fn command_search(args: &[String]) -> u8 {
             for hit in hits {
                 print_line(&format!(
                     "{:.3}\t{}\tv{}\t{}\t{}",
-                    hit.score, hit.id, hit.version, hit.title, hit.summary
+                    hit.score, hit.id, hit.version, hit.titulo, hit.resumen
                 ));
             }
             0
@@ -262,20 +264,6 @@ fn command_list(args: &[String]) -> u8 {
     let limit = option(args, "--limit")
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(20);
-    let mut clauses = vec!["vigente = 1".to_string()];
-    let mut params: Vec<Value> = Vec::new();
-    if let Some(project) = option(args, "--project") {
-        clauses.push("project = ?".to_string());
-        params.push(Value::from(project));
-    }
-    if let Some(scope) = option(args, "--scope") {
-        clauses.push("scope = ?".to_string());
-        params.push(Value::from(scope));
-    }
-    let sql = format!(
-        "SELECT id, version, title, received_at FROM documents WHERE {} ORDER BY received_at DESC LIMIT {limit}",
-        clauses.join(" AND ")
-    );
     let store = match open() {
         Ok(store) => store,
         Err(message) => {
@@ -283,15 +271,14 @@ fn command_list(args: &[String]) -> u8 {
             return 1;
         }
     };
-    match store.query(&sql, &params) {
-        Ok(rows) => {
-            for row in rows {
+    let project = option(args, "--project");
+    let scope = option(args, "--scope");
+    match conocimiento::listar(&store, project.as_deref(), scope.as_deref(), limit) {
+        Ok(lista) => {
+            for documento in lista {
                 print_line(&format!(
                     "{}\tv{}\t{}\t{}",
-                    row[0].as_str().unwrap_or_default(),
-                    row[1].as_i64().unwrap_or_default(),
-                    row[3].as_str().unwrap_or_default(),
-                    row[2].as_str().unwrap_or_default()
+                    documento.id, documento.version, documento.recibido, documento.titulo
                 ));
             }
             0
@@ -316,28 +303,18 @@ fn command_render(args: &[String]) -> u8 {
             return 1;
         }
     };
-    let rows = match store.query(
-        "SELECT title, content FROM documents WHERE id = ? AND vigente = 1 LIMIT 1",
-        &[Value::from(id.clone())],
-    ) {
-        Ok(rows) => rows,
+    let html = match conocimiento::renderizar_con(&store, &id, |contenido, titulo| {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let (theme, _) = visual::theme::Theme::resolve(&cwd);
+        Ok(visual::doc::markdown_to_html(contenido, &theme, titulo))
+    }) {
+        Ok(html) => html,
         Err(message) => {
             eprintln!("error: {message}");
             return 1;
         }
     };
-    let Some(row) = rows.first() else {
-        eprintln!("error: no está el documento {id}");
-        return 1;
-    };
-    let title = row[0].as_str().unwrap_or_default().to_string();
-    let content = row[1].as_str().unwrap_or_default().to_string();
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let (theme, _) = visual::theme::Theme::resolve(&cwd);
-    print!(
-        "{}",
-        visual::doc::markdown_to_html(&content, &theme, &title)
-    );
+    print!("{html}");
     0
 }
 
@@ -346,7 +323,7 @@ fn command_render(args: &[String]) -> u8 {
 /// Solo toca las filas cuyo vector es de otro modelo (o no hay): una llamada
 /// por documento y se puede correr de nuevo.
 fn command_reembed(_args: &[String]) -> u8 {
-    let Some(source) = embed_source() else {
+    let Some(source) = conocimiento::fuente() else {
         eprintln!("error: no hay embeddings configurados (PRIM_EMBED_* o el modelo local)");
         return 1;
     };
@@ -358,45 +335,25 @@ fn command_reembed(_args: &[String]) -> u8 {
             return 1;
         }
     };
-    let rows = match store.query(
-        "SELECT id, version, content FROM documents WHERE embedding_model <> ? OR embedding_model = ''",
-        &[Value::from(model.clone())],
-    ) {
-        Ok(rows) => rows,
+    let reembed = match conocimiento::reembed(&store, &source) {
+        Ok(reembed) => reembed,
         Err(message) => {
             eprintln!("error: {message}");
             return 1;
         }
     };
-    if rows.is_empty() {
+    if reembed.hechos == 0 && reembed.fallidos.is_empty() {
         println!("todos los vectores son del modelo {model}");
         return 0;
     }
-    let mut done = 0;
-    for row in rows {
-        let id = row[0].as_str().unwrap_or_default().to_string();
-        let version = row[1].as_i64().unwrap_or_default();
-        let content = row[2].as_str().unwrap_or_default().to_string();
-        let Some(vector) = embed_with(&source, &content, false) else {
+    for (id, version, motivo) in &reembed.fallidos {
+        if motivo.is_empty() {
             eprintln!("error: no se pudo vectorizar {id} v{version} (continuo)");
-            continue;
-        };
-        let value = Value::Array(vector.into_iter().map(Value::from).collect());
-        if let Err(message) = store.execute(
-            "UPDATE documents SET embedding = ?, embedding_model = ? WHERE id = ? AND version = ?",
-            &[
-                value,
-                Value::from(model.clone()),
-                Value::from(id.clone()),
-                Value::from(version),
-            ],
-        ) {
-            eprintln!("error: {message}");
-            continue;
+        } else {
+            eprintln!("error: {motivo}");
         }
-        done += 1;
     }
-    println!("{done} vectores rehechos con {model}");
+    println!("{} vectores rehechos con {model}", reembed.hechos);
     0
 }
 
@@ -622,319 +579,6 @@ por defecto es ~/.local/share/prim/harness/docs.db."
 }
 
 // ---------------------------------------------------------------------------
-// El embedding: un modelo local o una API, y el sello de con que se hizo.
-// ---------------------------------------------------------------------------
-
-/// De donde sale el embedding.
-#[derive(Debug, Clone, PartialEq)]
-enum EmbedSource {
-    /// Una API compatible con `/embeddings`.
-    Api {
-        /// La base de la API.
-        url: String,
-        /// La clave.
-        key: String,
-        /// El modelo.
-        model: String,
-    },
-    /// Un modelo local: un binario que lee el texto y devuelve el vector.
-    Local {
-        /// El binario.
-        path: PathBuf,
-        /// El nombre del modelo (el sello que queda en el corpus).
-        model: String,
-    },
-}
-
-impl EmbedSource {
-    /// El sello del modelo: lo que se guarda con cada vector.
-    fn model(&self) -> String {
-        match self {
-            EmbedSource::Api { model, .. } => model.clone(),
-            EmbedSource::Local { model, .. } => model.clone(),
-        }
-    }
-}
-
-/// La fuente de embeddings, si hay alguna.
-///
-/// La API tiene prioridad (si esta configurada). Si no, se busca el modelo
-/// local: el binario `embed` en el PATH o en el directorio del harness.
-fn embed_source() -> Option<EmbedSource> {
-    if let (Ok(url), Ok(key)) = (
-        std::env::var("PRIM_EMBED_URL"),
-        std::env::var("PRIM_EMBED_KEY"),
-    ) {
-        let model = std::env::var("PRIM_EMBED_MODEL").ok()?;
-        return Some(EmbedSource::Api { url, key, model });
-    }
-    let model = std::env::var("PRIM_EMBED_MODEL").ok()?;
-    let path = find_local_embedder()?;
-    Some(EmbedSource::Local { path, model })
-}
-
-/// Donde puede estar el binario del modelo local.
-fn find_local_embedder() -> Option<PathBuf> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(path) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path) {
-            candidates.push(dir.join("embed"));
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let harness = PathBuf::from(home).join(".local/share/prim/harness");
-        candidates.push(harness.join("bin/embed"));
-    }
-    candidates.into_iter().find(|path| path.is_file())
-}
-
-/// El vector de un texto con una fuente concreta.
-///
-/// `query` distingue una consulta de un documento: el embedder local lo sabe
-/// (el flag `--query`), y la API lo recibe por el prefijo que se configure.
-fn embed_with(source: &EmbedSource, text: &str, query: bool) -> Option<Vec<f32>> {
-    match source {
-        EmbedSource::Api { url, key, model } => embed_api(url, key, model, text, query),
-        EmbedSource::Local { path, .. } => embed_local(path, text, query),
-    }
-}
-
-/// El vector contra una API compatible con `/embeddings`.
-fn embed_api(url: &str, key: &str, model: &str, text: &str, query: bool) -> Option<Vec<f32>> {
-    let prefix = if query {
-        std::env::var("PRIM_EMBED_PREFIX_QUERY").unwrap_or_default()
-    } else {
-        std::env::var("PRIM_EMBED_PREFIX_DOCUMENT").unwrap_or_default()
-    };
-    let request = serde_json::json!({ "model": model, "input": format!("{prefix}{text}") });
-    let response = ureq::post(&format!("{}/embeddings", url.trim_end_matches('/')))
-        .header("Authorization", &format!("Bearer {key}"))
-        .send_json(request)
-        .ok()?;
-    let body: Value = response.into_body().read_json().ok()?;
-    let vector = body
-        .get("data")
-        .and_then(Value::as_array)
-        .and_then(|items| items.first())
-        .and_then(|item| item.get("embedding"))
-        .and_then(Value::as_array)?;
-    Some(
-        vector
-            .iter()
-            .filter_map(Value::as_f64)
-            .map(|v| v as f32)
-            .collect(),
-    )
-}
-
-/// El vector contra el modelo local: el binario lee el texto y devuelve el
-/// vector como un array JSON.
-fn embed_local(binary: &Path, text: &str, query: bool) -> Option<Vec<f32>> {
-    let mut command = Command::new(binary);
-    if query {
-        command.arg("--query");
-    }
-    let mut child = command
-        .arg("-")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .ok()?;
-    {
-        let mut stdin = child.stdin.take()?;
-        use std::io::Write;
-        let _ = stdin.write_all(text.as_bytes());
-    }
-    let output = child.wait_with_output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let value: Value = serde_json::from_slice(&output.stdout).ok()?;
-    let vector = value.as_array()?;
-    Some(
-        vector
-            .iter()
-            .filter_map(Value::as_f64)
-            .map(|v| v as f32)
-            .collect(),
-    )
-}
-
-/// El vector vacio: el documento se guarda igual, pero no se busca por sentido.
-fn empty_vector() -> Value {
-    Value::Array(Vec::new())
-}
-
-// ---------------------------------------------------------------------------
-// La ingesta: extraer, deduplicar, versionar y guardar.
-// ---------------------------------------------------------------------------
-
-/// Lo que llega con el documento.
-struct Ingest {
-    /// El archivo a extraer.
-    file: String,
-    /// El resumen, que calcula el agente (una vez).
-    summary: String,
-    /// `company` (transversal) o `project`.
-    scope: String,
-    /// A qué proyecto pertenece.
-    project: String,
-    /// El título.
-    title: String,
-    /// Quién lo mandó.
-    sender: String,
-    /// Cuándo llegó.
-    received_at: String,
-    /// Por dónde llegó: `discord`, `email`, `archivo`, `web`.
-    source: String,
-    /// La referencia de origen: el id del mensaje, la url o la ruta.
-    source_ref: String,
-    /// El idioma del documento.
-    language: String,
-    /// Quién hizo la ingesta.
-    ingested_by: String,
-}
-
-/// Lo que pasó al ingerir.
-#[derive(Debug, PartialEq)]
-enum Outcome {
-    /// El documento se guardó como una versión nueva.
-    Stored {
-        /// El id del documento.
-        id: String,
-        /// La versión guardada.
-        version: i64,
-    },
-    /// El contenido era el mismo: no se creó una versión.
-    Duplicate {
-        /// El id del documento.
-        id: String,
-        /// La versión que ya estaba.
-        version: i64,
-    },
-}
-
-/// Extrae el Markdown del documento.
-///
-/// Un PDF escaneado no trae texto: AnyDoc lo dice (`NeedsOcr`) y el agente
-/// tiene que leer las páginas con su modelo. Acá no se hace OCR.
-fn extract(path: &Path) -> Result<String, String> {
-    anydoc::to_markdown(path).map_err(|e| {
-        let message = format!("{e:?}");
-        if message.to_lowercase().contains("ocr") {
-            format!("{path:?} necesita OCR: pasale las páginas al agente (el harness no trae motor de OCR)")
-        } else {
-            format!("no se pudo extraer {path:?}: {message}")
-        }
-    })
-}
-
-/// El id del documento: estable entre versiones.
-fn document_id(source_ref: &str) -> String {
-    format!("doc-{}", &hash(source_ref)[..12])
-}
-
-/// La versión vigente de un documento, si la hay.
-fn vigente_version(store: &Store, id: &str) -> Result<Option<(i64, String)>, String> {
-    let rows = store.query(
-        "SELECT version, content_hash FROM documents WHERE id = ? AND vigente = 1",
-        &[Value::from(id)],
-    )?;
-    Ok(rows.first().map(|row| {
-        (
-            row[0].as_i64().unwrap_or_default(),
-            row[1].as_str().unwrap_or_default().to_string(),
-        )
-    }))
-}
-
-/// La última versión de un documento.
-fn last_version(store: &Store, id: &str) -> Result<i64, String> {
-    let rows = store.query(
-        "SELECT MAX(version) FROM documents WHERE id = ?",
-        &[Value::from(id)],
-    )?;
-    Ok(rows.first().and_then(|row| row[0].as_i64()).unwrap_or(0))
-}
-
-/// Guarda el documento: deduplica, versiona y escribe la fila completa.
-fn store_document(
-    store: &Store,
-    ingest: &Ingest,
-    content: &str,
-    embedding: &Value,
-    model: &str,
-) -> Result<Outcome, String> {
-    let id = document_id(&ingest.source_ref);
-    let content_hash = hash(content);
-    let original_hash = file_hash(Path::new(&ingest.file))?;
-
-    if let Some((version, current_hash)) = vigente_version(store, &id)? {
-        if current_hash == content_hash {
-            return Ok(Outcome::Duplicate { id, version });
-        }
-    }
-
-    let version = last_version(store, &id)? + 1;
-    let now = current_timestamp();
-
-    // La versión que estaba vigente pasa a histórica: va antes del insert, o
-    // apagaría la versión nueva.
-    store.execute(
-        "UPDATE documents SET vigente = 0, superseded_by = ? WHERE id = ? AND vigente = 1",
-        &[Value::from(version.to_string()), Value::from(id.clone())],
-    )?;
-
-    store.execute(
-        "INSERT INTO documents (id, version, vigente, scope, project, title, sender, received_at, source, source_ref, url_original, mime, pages, language, content, summary, content_hash, embedding, embedding_model, superseded_by, ingested_at, ingested_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        &[
-            Value::from(id.clone()),
-            Value::from(version),
-            Value::from(1),
-            Value::from(ingest.scope.clone()),
-            Value::from(ingest.project.clone()),
-            Value::from(ingest.title.clone()),
-            Value::from(ingest.sender.clone()),
-            Value::from(ingest.received_at.clone()),
-            Value::from(ingest.source.clone()),
-            Value::from(ingest.source_ref.clone()),
-            Value::from(format!("blob:sha256/{original_hash}")),
-            Value::from(mime_of(&ingest.file)),
-            Value::from(0),
-            Value::from(ingest.language.clone()),
-            Value::from(content),
-            Value::from(ingest.summary.clone()),
-            Value::from(content_hash),
-            embedding.clone(),
-            Value::from(model),
-            Value::from(""),
-            Value::from(now),
-            Value::from(ingest.ingested_by.clone()),
-        ],
-    )?;
-
-    Ok(Outcome::Stored { id, version })
-}
-
-/// El tipo MIME, deducido de la extensión.
-fn mime_of(file: &str) -> String {
-    let extension = file.rsplit('.').next().unwrap_or("").to_lowercase();
-    match extension.as_str() {
-        "pdf" => "application/pdf",
-        "docx" | "doc" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "pptx" | "ppt" => {
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-        }
-        "xlsx" | "xls" | "csv" => "text/csv",
-        "md" => "text/markdown",
-        "html" => "text/html",
-        "txt" => "text/plain",
-        _ => "application/octet-stream",
-    }
-    .to_string()
-}
-
-// ---------------------------------------------------------------------------
 // Los trabajos: pedidos que alguien deja y el OAS toma, resuelve y cierra.
 // ---------------------------------------------------------------------------
 
@@ -1119,259 +763,8 @@ fn finish(
 }
 
 // ---------------------------------------------------------------------------
-// La búsqueda: filtros relacionales, similitud y palabras.
-// ---------------------------------------------------------------------------
-
-/// Los filtros de una búsqueda.
-#[derive(Debug, Default, Clone)]
-struct Filters {
-    /// `company` o `project`.
-    scope: Option<String>,
-    /// El proyecto.
-    project: Option<String>,
-    /// Por dónde llegó.
-    source: Option<String>,
-    /// Desde cuándo (inclusive).
-    since: Option<String>,
-    /// Hasta cuándo (inclusive).
-    until: Option<String>,
-}
-
-/// Un resultado de la búsqueda.
-#[derive(Debug, Clone)]
-struct Hit {
-    /// El id del documento.
-    id: String,
-    /// La versión.
-    version: i64,
-    /// El título.
-    title: String,
-    /// El resumen.
-    summary: String,
-    /// El puntaje.
-    score: f64,
-}
-
-/// Busca documentos vigentes.
-fn search(
-    store: &Store,
-    query: &str,
-    filters: &Filters,
-    limit: usize,
-    embedding: Option<&[f32]>,
-    model: &str,
-) -> Result<Vec<Hit>, String> {
-    let mut clauses = vec!["vigente = 1".to_string()];
-    let mut params: Vec<Value> = Vec::new();
-    if let Some(scope) = &filters.scope {
-        clauses.push("scope = ?".to_string());
-        params.push(Value::from(scope.clone()));
-    }
-    if let Some(project) = &filters.project {
-        clauses.push("project = ?".to_string());
-        params.push(Value::from(project.clone()));
-    }
-    if let Some(source) = &filters.source {
-        clauses.push("source = ?".to_string());
-        params.push(Value::from(source.clone()));
-    }
-    if let Some(since) = &filters.since {
-        clauses.push("received_at >= ?".to_string());
-        params.push(Value::from(since.clone()));
-    }
-    if let Some(until) = &filters.until {
-        clauses.push("received_at <= ?".to_string());
-        params.push(Value::from(until.clone()));
-    }
-    let sql = format!(
-        "SELECT id, version, title, summary, content, embedding, embedding_model FROM documents WHERE {}",
-        clauses.join(" AND ")
-    );
-    let rows = store.query(&sql, &params)?;
-
-    let terms = terms_of(query);
-    let mut hits: Vec<Hit> = Vec::new();
-    for row in rows {
-        let title = row[2].as_str().unwrap_or_default().to_string();
-        let summary = row[3].as_str().unwrap_or_default().to_string();
-        let content = row[4].as_str().unwrap_or_default().to_string();
-        // El vector solo cuenta si lo hizo el modelo actual: si el modelo
-        // cambio, el documento se busca por palabras hasta que se rehagan.
-        let same_model = row[6].as_str().unwrap_or_default() == model;
-        let document_vector = if same_model { vector_of(&row[5]) } else { None };
-        let semantic = match (embedding, document_vector.as_ref()) {
-            (Some(query_vector), Some(document_vector)) => cosine(query_vector, document_vector),
-            _ => 0.0,
-        };
-        let keyword = keyword_score(&terms, &format!("{title} {summary} {content}"));
-        let score = if embedding.is_some() && document_vector.is_some() {
-            0.7 * semantic + 0.3 * keyword
-        } else {
-            keyword
-        };
-        if score <= 0.0 && !terms.is_empty() {
-            continue;
-        }
-        hits.push(Hit {
-            id: row[0].as_str().unwrap_or_default().to_string(),
-            version: row[1].as_i64().unwrap_or_default(),
-            title,
-            summary,
-            score,
-        });
-    }
-    hits.sort_by(|a, b| b.score.total_cmp(&a.score));
-    hits.truncate(limit);
-    Ok(hits)
-}
-
-/// Las palabras de una consulta: las que tienen algo que decir.
-fn terms_of(query: &str) -> Vec<String> {
-    query
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| word.len() > 2)
-        .map(|word| word.to_string())
-        .collect()
-}
-
-/// El vector de una fila, si tiene.
-fn vector_of(value: &Value) -> Option<Vec<f32>> {
-    let array = value.as_array()?;
-    if array.is_empty() {
-        return None;
-    }
-    Some(
-        array
-            .iter()
-            .filter_map(Value::as_f64)
-            .map(|v| v as f32)
-            .collect(),
-    )
-}
-
-/// La similitud del coseno entre dos vectores.
-fn cosine(a: &[f32], b: &[f32]) -> f64 {
-    let size = a.len().min(b.len());
-    if size == 0 {
-        return 0.0;
-    }
-    let mut dot = 0.0_f64;
-    let mut norm_a = 0.0_f64;
-    let mut norm_b = 0.0_f64;
-    for index in 0..size {
-        dot += f64::from(a[index]) * f64::from(b[index]);
-        norm_a += f64::from(a[index]).powi(2);
-        norm_b += f64::from(b[index]).powi(2);
-    }
-    if norm_a == 0.0 || norm_b == 0.0 {
-        return 0.0;
-    }
-    dot / (norm_a.sqrt() * norm_b.sqrt())
-}
-
-/// Cuántas palabras de la consulta aparecen en el texto.
-fn keyword_score(terms: &[String], text: &str) -> f64 {
-    if terms.is_empty() {
-        return 0.0;
-    }
-    let text = text.to_lowercase();
-    let found = terms
-        .iter()
-        .filter(|term| text.contains(term.as_str()))
-        .count();
-    found as f64 / terms.len() as f64
-}
-
-// ---------------------------------------------------------------------------
 // Las pruebas.
 // ---------------------------------------------------------------------------
-
-#[cfg(test)]
-mod tests_embedding {
-    use super::*;
-
-    #[test]
-    fn without_configuration_there_is_no_embedding() {
-        if embed_source().is_none() {
-            assert!(embed_with(
-                &EmbedSource::Local {
-                    path: PathBuf::from("/nope"),
-                    model: "x".into()
-                },
-                "hola",
-                false
-            )
-            .is_none());
-        }
-    }
-
-    #[test]
-    fn the_empty_vector_is_an_empty_array() {
-        assert_eq!(empty_vector(), Value::Array(Vec::new()));
-    }
-
-    #[test]
-    fn the_model_is_the_seal_of_the_vectors() {
-        let source = EmbedSource::Local {
-            path: PathBuf::from("/bin/embed"),
-            model: "bge-small".to_string(),
-        };
-        assert_eq!(source.model(), "bge-small");
-    }
-}
-
-#[cfg(test)]
-mod tests_ingesta {
-    use super::*;
-
-    #[test]
-    fn the_id_is_stable_between_versions() {
-        let id = document_id("mensaje-42");
-        assert_eq!(id, document_id("mensaje-42"));
-        assert_ne!(id, document_id("mensaje-43"));
-        assert!(id.starts_with("doc-"));
-    }
-
-    #[test]
-    fn the_mime_comes_from_the_extension() {
-        assert_eq!(mime_of("a.pdf"), "application/pdf");
-        assert_eq!(mime_of("a.md"), "text/markdown");
-    }
-}
-
-#[cfg(test)]
-mod tests_busqueda {
-    use super::*;
-
-    #[test]
-    fn the_terms_are_the_meaningful_words() {
-        let terms = terms_of("la venta de la casa en 2026");
-        assert!(terms.contains(&"venta".to_string()));
-        assert!(terms.contains(&"casa".to_string()));
-        assert!(!terms.contains(&"la".to_string()));
-    }
-
-    #[test]
-    fn the_cosine_of_the_same_vector_is_one() {
-        let vector = vec![0.5_f32, 0.5];
-        assert!((cosine(&vector, &vector) - 1.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn the_cosine_of_orthogonal_vectors_is_zero() {
-        let a = vec![1.0_f32, 0.0];
-        let b = vec![0.0_f32, 1.0];
-        assert!(cosine(&a, &b).abs() < 1e-6);
-    }
-
-    #[test]
-    fn the_keyword_score_counts_the_matches() {
-        let terms = terms_of("venta casa");
-        assert!((keyword_score(&terms, "la venta de la casa") - 1.0).abs() < 1e-6);
-        assert!(keyword_score(&terms, "otra cosa") < 0.01);
-    }
-}
 
 #[cfg(test)]
 mod tests_trabajos {
@@ -1596,6 +989,151 @@ mod tests_cli {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("directorio");
         dir.join("docs.db")
+    }
+
+    /// Un documento que AnyDoc sabe leer: un CSV.
+    fn documento(carpeta: &std::path::Path, contenido: &str) -> String {
+        let ruta = carpeta.join("nota.csv");
+        std::fs::write(&ruta, contenido).expect("no se pudo escribir el documento");
+        ruta.to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn la_ingesta_devuelve_el_id_y_la_version() {
+        let path = db("ingesta");
+        let db = path.to_str().unwrap_or("docs.db");
+        let carpeta = path.parent().unwrap_or(std::path::Path::new("."));
+        let archivo = documento(carpeta, "titulo,texto\nNota,La venta de la casa\n");
+
+        let run = docs(
+            db,
+            &[
+                "ingest",
+                &archivo,
+                "--summary",
+                "La venta de la casa.",
+                "--source-ref",
+                "mensaje-42",
+            ],
+        );
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        let id = run.stdout.trim().to_string();
+        assert!(id.starts_with("doc-"), "{id}");
+        assert!(id.ends_with(" v1"), "{id}");
+
+        // El mismo contenido: no se crea una versión.
+        let run = docs(
+            db,
+            &[
+                "ingest",
+                &archivo,
+                "--summary",
+                "La venta de la casa.",
+                "--source-ref",
+                "mensaje-42",
+            ],
+        );
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert!(
+            run.stdout.trim().ends_with(" v1 (sin cambios)"),
+            "{}",
+            run.stdout
+        );
+
+        // Otro contenido con la misma referencia: una versión nueva.
+        let archivo = documento(carpeta, "titulo,texto\nNota,La venta del local\n");
+        let run = docs(
+            db,
+            &[
+                "ingest",
+                &archivo,
+                "--summary",
+                "La venta del local.",
+                "--source-ref",
+                "mensaje-42",
+            ],
+        );
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert!(run.stdout.trim().ends_with(" v2"), "{}", run.stdout);
+        let _ = std::fs::remove_dir_all(carpeta);
+    }
+
+    #[test]
+    fn la_busqueda_devuelve_el_documento() {
+        let path = db("busqueda");
+        let db = path.to_str().unwrap_or("docs.db");
+        let carpeta = path.parent().unwrap_or(std::path::Path::new("."));
+        let archivo = documento(carpeta, "titulo,texto\nNota,La venta de la casa\n");
+        let run = docs(
+            db,
+            &["ingest", &archivo, "--summary", "La venta de la casa."],
+        );
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        let id = run
+            .stdout
+            .trim()
+            .split(' ')
+            .next()
+            .unwrap_or("")
+            .to_string();
+
+        // La línea: el puntaje, el id, la versión, el título y el resumen.
+        let run = docs(db, &["search", "venta"]);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        let campos: Vec<&str> = run.stdout.trim().split('\t').collect();
+        assert_eq!(campos.len(), 5, "{}", run.stdout);
+        assert_eq!(campos[1], id, "{}", run.stdout);
+        assert_eq!(campos[2], "v1", "{}", run.stdout);
+
+        // Y el documento se trae con su resumen.
+        let run = docs(db, &["get", &id]);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert_eq!(run.stdout.trim(), "La venta de la casa.");
+
+        // Uno que no está: error.
+        let run = docs(db, &["get", "doc-nada"]);
+        assert_eq!(run.code, 1);
+        assert!(
+            run.stderr.contains("no está el documento doc-nada"),
+            "{}",
+            run.stderr
+        );
+        let _ = std::fs::remove_dir_all(carpeta);
+    }
+
+    #[test]
+    fn el_render_devuelve_el_html_del_documento() {
+        let path = db("render");
+        let db = path.to_str().unwrap_or("docs.db");
+        let carpeta = path.parent().unwrap_or(std::path::Path::new("."));
+        let archivo = documento(carpeta, "titulo,texto\nNota,La venta de la casa\n");
+        let run = docs(
+            db,
+            &["ingest", &archivo, "--summary", "La venta de la casa."],
+        );
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        let id = run
+            .stdout
+            .trim()
+            .split(' ')
+            .next()
+            .unwrap_or("")
+            .to_string();
+
+        let run = docs(db, &["render", &id]);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert!(run.stdout.contains("<html"), "{}", run.stdout);
+        assert!(run.stdout.contains("La venta de la casa"), "{}", run.stdout);
+
+        // Uno que no está: error.
+        let run = docs(db, &["render", "doc-nada"]);
+        assert_eq!(run.code, 1);
+        assert!(
+            run.stderr.contains("no está el documento doc-nada"),
+            "{}",
+            run.stderr
+        );
+        let _ = std::fs::remove_dir_all(carpeta);
     }
 
     #[test]

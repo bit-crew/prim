@@ -296,9 +296,9 @@ criteria verified.
 
 ## 11. The MCP surface
 
-The core service exposes the ticket operations over MCP. The write boundary is
-where the permissions live (section 6) and where the integrity rules are
-checked.
+The core service exposes the ticket, knowledge and roster operations over MCP.
+The write boundary is where the permissions live (section 6) and where the
+integrity rules are checked.
 
 | Operation | What it does |
 |---|---|
@@ -321,6 +321,23 @@ checked.
 | `project.member` | Adds or removes a person from a project |
 | `team.upsert` | Registers a team: its members and its lead |
 | `team.member` | Adds or removes a person from a team |
+| `knowledge.ingest` | Ingests a document: the file, the summary, the origin, the title and the project |
+| `knowledge.query` | Searches the documents by text and by similarity, with the limit |
+| `knowledge.get` | Returns the document, one of its versions, or one of its fields |
+| `knowledge.render` | Returns the document as HTML, with the theme |
+
+The knowledge is a service of the Core, by the same MCP: the documents live in
+the table `documents`, with their `content_hash` and their `embedding`, and
+their versions are marked by `vigente` and `superseded_by`. The scope of a
+document is `company` (across the organization) or `project`, and the Core
+applies it: the OAS sees everything, a person sees the company-wide documents
+and the ones of the projects where she is, and the code agent sees everything.
+The ingestion follows the same rule: the OAS ingests wherever, a person only
+in the project where she is.
+
+The roster is written by the OAS, the members of a project by its PO and the
+members of a team by its lead: the permission is in the Core, not in the
+prompt.
 
 The service answers with the state folded from the log, so the clients (the
 agents through the harness, the front through the mini-apps) read the same

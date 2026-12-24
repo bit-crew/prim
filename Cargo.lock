@@ -769,10 +769,8 @@ dependencies = [
 name = "docs"
 version = "0.1.0"
 dependencies = [
- "anydoc",
  "prim-core",
  "serde_json",
- "ureq",
  "visual",
 ]
 

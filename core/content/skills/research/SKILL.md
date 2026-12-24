@@ -31,13 +31,21 @@ afirmación.
 
 ## Dónde aterriza el resultado
 
-**La investigación completa va al RAG.** La ingiere el OAS:
+**La investigación completa va al RAG.** La ingiere el OAS con la operación
+del Core:
 
-```sh
-docs ingest <archivo> --summary "..." --source <canal> --source-ref <id> --title "..."
+```json
+{"tool": "knowledge.ingest", "arguments": {
+  "path": "<archivo>",
+  "summary": "<el resumen breve>",
+  "source": "<canal>",
+  "source_ref": "<id del mensaje>"
+}}
 ```
 
-Queda consultable por los dos agentes y con el original como evidencia.
+Queda consultable por los dos agentes, con el original como evidencia:
+`knowledge.query` lo busca por texto y por similitud, `knowledge.get` lo trae y
+`knowledge.render` lo sirve como HTML con el theme.
 
 **Al repo va solo lo que aplica al código**: una convención, un comando, una
 decisión, algo que haya que codificar. Y con un **resumen breve** —qué se
@@ -48,15 +56,17 @@ Una investigación que vive solo en la conversación está perdida.
 
 ## Si el trabajo llegó como pedido
 
-Cuando el pedido llegó por el MCP o por un canal, hay un trabajo registrado.
-El ciclo es: tomar, investigar, ingerir, cerrar.
+Cuando el pedido llegó por el MCP o por un canal, hay un trabajo registrado. El
+ciclo es: tomar, investigar, ingerir, cerrar.
 
 ```sh
 docs jobs --status pendiente          # lo que hay que tomar
 docs job <id> --take                  # lo tomás
-docs ingest <archivo> --summary "..." --source <canal> --source-ref <id>
 docs job <id> --close --summary "qué se concluyó" --documents "doc-1,doc-2"
 ```
+
+La cola de trabajos pendientes todavía se mira con el CLI: es lo único del
+RAG que quedó afuera del Core. La ingesta y la consulta, no: van por MCP.
 
 El resumen del cierre es el resumen breve de arriba: qué se concluyó y qué
 cambia. Los ids de los documentos son los que salieron del trabajo. Si la

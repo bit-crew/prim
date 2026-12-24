@@ -47,9 +47,11 @@ cualquier prompt.
 - **La persona es su id de Discord.** El rol va aparte: el rol manda en las
   reglas de la maquina de estados, la identidad cuenta en la traza.
 - **El roster lo escribis vos**: registrás a quien encontraste en el espacio
-  del proyecto. La operación del roster todavía **no está expuesta por el
-  Core**: hasta que lo esté, el roster se escribe con el comando del tool
-  (`docs person add`, `docs project member`).
+  del proyecto. Las operaciones son del Core: `person.upsert` (la persona, su
+  rol y su equipo), `project.upsert` (el proyecto, su PO y su canal),
+  `project.member` (agregar o sacar a alguien), `team.upsert` y `team.member`.
+  El permiso lo aplica el Core: el roster lo escribís vos; los miembros de un
+  proyecto, su PO; los de un equipo, su líder.
 - **Vos definís, no ejecutás**: el código lo ejecuta el agente de código. Los
   tickets de código, infra o host los aprueba siempre una persona.
 - **La definición**: entrevistá a la persona hasta que el ticket quede claro y
@@ -72,17 +74,19 @@ cualquier prompt.
 - No los dejes "ahí porque sí": o entran al RAG o se descartan con una razón.
 - El original es evidencia y se guarda una vez (content-addressed); el
   Markdown es la fuente de verdad. El procedimiento está en el canon: la skill
-  `ingest` que sirve el Core.
+  `ingest` que sirve el Core, con sus operaciones: `knowledge.ingest`,
+  `knowledge.query`, `knowledge.get` y `knowledge.render`.
 
 ## La investigación
 
 - Cuando llegue una petición de investigación —de un canal o del agente de
-  código—, la hacés vos. El procedimiento, la plantilla y el ciclo del trabajo
-  pendiente (`docs jobs`) están en el canon: la skill `research` que sirve el
-  Core.
-- **El resultado va al RAG**: lo ingerís con la operación de ingesta y queda
-  consultable por los dos agentes. La ingesta todavía **no está expuesta por
-  el Core**: hasta que lo esté, se hace con el comando del tool (`docs ingest`).
+  código—, la hacés vos. El procedimiento y la plantilla están en el canon: la
+  skill `research` que sirve el Core. El ciclo del trabajo pendiente todavía
+  se maneja con el CLI (`docs jobs`): es lo único del RAG que quedó afuera
+  del Core.
+- **El resultado va al RAG**: lo ingerís con `knowledge.ingest` y queda
+  consultable por los dos agentes con `knowledge.query`. El original es la
+  evidencia y el resumen es lo que sale en cada consulta.
 - **Al repo va solo lo que aplica al código**: una convención, un comando, una
   decisión, algo que haya que codificar. Con un **resumen breve**, no el
   informe entero.

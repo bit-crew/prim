@@ -15,7 +15,9 @@
 use serde_json::{json, Value};
 
 use super::skills::{Catalogo, Skill};
+use crate::domain::conocimiento;
 use crate::domain::memoria;
+use crate::domain::roster;
 use crate::domain::store::{hash, timestamp, Store};
 use crate::domain::ticket_store;
 use crate::domain::tickets;
@@ -334,6 +336,60 @@ fn herramientas_nombradas() -> Vec<Tool> {
             handler: people_resolve,
         },
         Tool {
+            nombre: "person.upsert",
+            descripcion: "Registra a una persona: su id de Discord, su nombre, su rol y su equipo. Lo escribe el OAS.",
+            esquema: esquema_de_persona,
+            handler: person_upsert,
+        },
+        Tool {
+            nombre: "project.upsert",
+            descripcion: "Registra un proyecto: su nombre, su PO y su canal. Lo escribe el OAS.",
+            esquema: esquema_de_proyecto,
+            handler: project_upsert,
+        },
+        Tool {
+            nombre: "project.member",
+            descripcion: "Agrega o saca a una persona de un proyecto. Lo hace el OAS o el PO del proyecto.",
+            esquema: esquema_de_miembro_de_proyecto,
+            handler: project_member,
+        },
+        Tool {
+            nombre: "team.upsert",
+            descripcion: "Registra un equipo: su nombre y su líder. Lo escribe el OAS.",
+            esquema: esquema_de_equipo,
+            handler: team_upsert,
+        },
+        Tool {
+            nombre: "team.member",
+            descripcion: "Agrega o saca a una persona de un equipo. Lo hace el OAS o el líder del equipo.",
+            esquema: esquema_de_miembro_de_equipo,
+            handler: team_member,
+        },
+        Tool {
+            nombre: "knowledge.ingest",
+            descripcion: "Ingiere un documento: lo extrae con AnyDoc, lo versiona y guarda el resumen que escribiste. Devuelve el id y la versión.",
+            esquema: esquema_de_ingerir,
+            handler: knowledge_ingest,
+        },
+        Tool {
+            nombre: "knowledge.query",
+            descripcion: "Busca documentos por texto y por similitud: lo que dice el documento y lo que se parece. Solo lo que la sesión puede ver.",
+            esquema: esquema_de_consultar,
+            handler: knowledge_query,
+        },
+        Tool {
+            nombre: "knowledge.get",
+            descripcion: "Trae un documento: el vigente o una versión. Con «field», solo ese campo: el resumen, el contenido o el título.",
+            esquema: esquema_de_traer,
+            handler: knowledge_get,
+        },
+        Tool {
+            nombre: "knowledge.render",
+            descripcion: "Trae un documento como HTML con el theme: la misma página que se sirve para verlo.",
+            esquema: esquema_de_renderizar,
+            handler: knowledge_render,
+        },
+        Tool {
             nombre: "memory.remember",
             descripcion: "Guarda una memoria: una decisión, una convención, un historial o un traspaso. El ámbito lo decide la sesión —el compartido del proyecto o el privado del agente—, no el cliente. Devuelve el id.",
             esquema: esquema_de_recordar,
@@ -537,6 +593,152 @@ fn esquema_de_resolver() -> Value {
             "query": {"type": "string", "description": "el nombre o el id que se busca"},
         },
         "required": ["query"],
+    })
+}
+
+/// El esquema de `person.upsert`.
+fn esquema_de_persona() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "id": {"type": "string", "description": "el id de Discord: la identidad de la persona"},
+            "name": {"type": "string", "description": "el nombre visible"},
+            "role": {"type": "string", "description": "el rol de trabajo"},
+            "team": {"type": "string", "description": "el equipo"},
+            "actor": {"type": "string", "enum": tickets::ACTORES, "description": "el rol de quien llama"},
+            "as": {"type": "string", "description": "la identidad de quien llama"},
+        },
+        "required": ["id", "name", "role"],
+    })
+}
+
+/// El esquema de `project.upsert`.
+fn esquema_de_proyecto() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "id": {"type": "string", "description": "el id del proyecto"},
+            "name": {"type": "string", "description": "el nombre del proyecto"},
+            "po": {"type": "string", "description": "el id de Discord del PO: tiene que estar en el roster"},
+            "channel": {"type": "string", "description": "el id del canal de Discord del proyecto"},
+            "actor": {"type": "string", "enum": tickets::ACTORES, "description": "el rol de quien llama"},
+            "as": {"type": "string", "description": "la identidad de quien llama"},
+        },
+        "required": ["id", "name"],
+    })
+}
+
+/// El esquema de `project.member`.
+fn esquema_de_miembro_de_proyecto() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "project": {"type": "string", "description": "el proyecto"},
+            "person": {"type": "string", "description": "el id de Discord de la persona"},
+            "remove": {"type": "boolean", "description": "si lo saca en vez de agregarlo"},
+            "actor": {"type": "string", "enum": tickets::ACTORES, "description": "el rol de quien llama"},
+            "as": {"type": "string", "description": "la identidad de quien llama"},
+        },
+        "required": ["project", "person"],
+    })
+}
+
+/// El esquema de `team.upsert`.
+fn esquema_de_equipo() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "id": {"type": "string", "description": "el id del equipo"},
+            "name": {"type": "string", "description": "el nombre del equipo"},
+            "lead": {"type": "string", "description": "el id de Discord del líder: tiene que estar en el roster"},
+            "actor": {"type": "string", "enum": tickets::ACTORES, "description": "el rol de quien llama"},
+            "as": {"type": "string", "description": "la identidad de quien llama"},
+        },
+        "required": ["id", "name"],
+    })
+}
+
+/// El esquema de `team.member`.
+fn esquema_de_miembro_de_equipo() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "team": {"type": "string", "description": "el equipo"},
+            "person": {"type": "string", "description": "el id de Discord de la persona"},
+            "remove": {"type": "boolean", "description": "si lo saca en vez de agregarlo"},
+            "actor": {"type": "string", "enum": tickets::ACTORES, "description": "el rol de quien llama"},
+            "as": {"type": "string", "description": "la identidad de quien llama"},
+        },
+        "required": ["team", "person"],
+    })
+}
+
+/// El esquema de `knowledge.ingest`.
+fn esquema_de_ingerir() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "la ruta del archivo que se ingiere"},
+            "summary": {"type": "string", "description": "el resumen: qué dice, en dos o tres frases"},
+            "title": {"type": "string", "description": "el título del documento"},
+            "source": {"type": "string", "description": "por dónde llegó: discord, email, archivo, web"},
+            "source_ref": {"type": "string", "description": "la referencia de origen: el id del mensaje, la url o la ruta"},
+            "project": {"type": "string", "description": "el proyecto al que pertenece"},
+            "scope": {"type": "string", "description": "el ámbito: company (transversal) o project"},
+            "sender": {"type": "string", "description": "quién lo mandó"},
+            "received_at": {"type": "string", "description": "cuándo llegó"},
+            "language": {"type": "string", "description": "el idioma del documento"},
+            "actor": {"type": "string", "enum": tickets::ACTORES, "description": "el rol de quien llama"},
+            "as": {"type": "string", "description": "la identidad de quien llama"},
+        },
+        "required": ["path", "summary"],
+    })
+}
+
+/// El esquema de `knowledge.query`.
+fn esquema_de_consultar() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "lo que se busca: por texto y por similitud"},
+            "scope": {"type": "string", "description": "el ámbito: company o project"},
+            "project": {"type": "string", "description": "el proyecto"},
+            "source": {"type": "string", "description": "por dónde llegó el documento"},
+            "since": {"type": "string", "description": "desde cuándo (inclusive)"},
+            "until": {"type": "string", "description": "hasta cuándo (inclusive)"},
+            "limit": {"type": "integer", "description": "cuántos documentos, como mucho"},
+            "actor": {"type": "string", "enum": tickets::ACTORES, "description": "el rol de quien llama"},
+            "as": {"type": "string", "description": "la identidad de quien llama"},
+        },
+        "required": ["query"],
+    })
+}
+
+/// El esquema de `knowledge.get`.
+fn esquema_de_traer() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "id": {"type": "string", "description": "el id del documento: doc-..."},
+            "version": {"type": "integer", "description": "la versión: si no se dice, la vigente"},
+            "field": {"type": "string", "enum": ["summary", "content", "title"], "description": "el campo que se quiere"},
+            "actor": {"type": "string", "enum": tickets::ACTORES, "description": "el rol de quien llama"},
+            "as": {"type": "string", "description": "la identidad de quien llama"},
+        },
+        "required": ["id"],
+    })
+}
+
+/// El esquema de `knowledge.render`.
+fn esquema_de_renderizar() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "id": {"type": "string", "description": "el id del documento: doc-..."},
+            "actor": {"type": "string", "enum": tickets::ACTORES, "description": "el rol de quien llama"},
+            "as": {"type": "string", "description": "la identidad de quien llama"},
+        },
+        "required": ["id"],
     })
 }
 
@@ -875,6 +1077,296 @@ fn people_resolve(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
         "personas": personas,
         "proyectos": proyectos,
         "equipos": equipos,
+    }))
+}
+
+/// Registra a una persona: el mismo camino que el CLI.
+fn person_upsert(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
+    let id = requerido(args, "id")?;
+    let nombre = requerido(args, "name")?;
+    let rol = requerido(args, "role")?;
+    let actor = actor_de(args)?;
+    let ctx = tickets::Contexto::nuevo(store, actor).map_err(dominio)?;
+    // El permiso lo aplica el dominio: el roster lo escribe el OAS.
+    roster::persona_upsert(
+        &ctx,
+        store,
+        &id,
+        &nombre,
+        &rol,
+        opcional(args, "team").as_deref(),
+    )
+    .map_err(dominio)?;
+    Ok(json!({
+        "id": id,
+        "name": nombre,
+        "role": rol,
+    }))
+}
+
+/// Registra un proyecto: el mismo camino que el CLI.
+fn project_upsert(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
+    let id = requerido(args, "id")?;
+    let nombre = requerido(args, "name")?;
+    let actor = actor_de(args)?;
+    let ctx = tickets::Contexto::nuevo(store, actor).map_err(dominio)?;
+    roster::proyecto_upsert(
+        &ctx,
+        store,
+        &id,
+        &nombre,
+        opcional(args, "po").as_deref(),
+        opcional(args, "channel").as_deref(),
+    )
+    .map_err(dominio)?;
+    Ok(json!({
+        "id": id,
+        "name": nombre,
+    }))
+}
+
+/// Agrega o saca a una persona de un proyecto.
+fn project_member(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
+    let proyecto = requerido(args, "project")?;
+    let persona = requerido(args, "person")?;
+    let quitar = args.get("remove").and_then(Value::as_bool).unwrap_or(false);
+    let actor = actor_de(args)?;
+    let ctx = tickets::Contexto::nuevo(store, actor).map_err(dominio)?;
+    // El permiso lo aplica el dominio: el OAS o el PO del proyecto.
+    roster::proyecto_miembro(&ctx, store, &proyecto, &persona, quitar).map_err(dominio)?;
+    Ok(json!({
+        "project": proyecto,
+        "person": persona,
+        "member": !quitar,
+    }))
+}
+
+/// Registra un equipo: el mismo camino que el CLI.
+fn team_upsert(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
+    let id = requerido(args, "id")?;
+    let nombre = requerido(args, "name")?;
+    let actor = actor_de(args)?;
+    let ctx = tickets::Contexto::nuevo(store, actor).map_err(dominio)?;
+    roster::equipo_upsert(&ctx, store, &id, &nombre, opcional(args, "lead").as_deref())
+        .map_err(dominio)?;
+    Ok(json!({
+        "id": id,
+        "name": nombre,
+    }))
+}
+
+/// Agrega o saca a una persona de un equipo.
+fn team_member(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
+    let equipo = requerido(args, "team")?;
+    let persona = requerido(args, "person")?;
+    let quitar = args.get("remove").and_then(Value::as_bool).unwrap_or(false);
+    let actor = actor_de(args)?;
+    let ctx = tickets::Contexto::nuevo(store, actor).map_err(dominio)?;
+    // El permiso lo aplica el dominio: el OAS o el líder del equipo.
+    roster::equipo_miembro(&ctx, store, &equipo, &persona, quitar).map_err(dominio)?;
+    Ok(json!({
+        "team": equipo,
+        "person": persona,
+        "member": !quitar,
+    }))
+}
+
+/// Ingiere un documento: el mismo camino que el CLI.
+fn knowledge_ingest(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
+    let ruta = requerido(args, "path")?;
+    let resumen = requerido(args, "summary")?;
+    let actor = actor_de(args)?;
+    let ctx = tickets::Contexto::nuevo(store, actor.clone()).map_err(dominio)?;
+    let proyecto =
+        opcional(args, "project").unwrap_or_else(|| conocimiento::SCOPE_COMPANY.to_string());
+    let scope = opcional(args, "scope").unwrap_or_else(|| {
+        if proyecto == conocimiento::SCOPE_COMPANY {
+            conocimiento::SCOPE_COMPANY.to_string()
+        } else {
+            "project".to_string()
+        }
+    });
+    // El permiso lo aplica el dominio: el OAS ingiere donde quiera; una
+    // persona, en el proyecto donde está.
+    match actor.role.as_str() {
+        "oas" => {}
+        "persona" => {
+            if scope == conocimiento::SCOPE_COMPANY {
+                return Err(dominio(
+                    "el ámbito transversal lo ingiere el OAS: no se puede desde una persona",
+                ));
+            }
+            if !ctx.en_proyecto(&proyecto) {
+                return Err(dominio(format!("no estás en el proyecto {proyecto}")));
+            }
+        }
+        otro => {
+            return Err(dominio(format!(
+                "la ingesta la hace el OAS o una persona del proyecto (no {otro})"
+            )));
+        }
+    }
+
+    let path = std::path::PathBuf::from(&ruta);
+    if !path.is_file() {
+        return Err(dominio(format!("no existe: {ruta}")));
+    }
+    let contenido = conocimiento::extraer(&path).map_err(dominio)?;
+
+    let mut ingesta = conocimiento::Ingesta::nueva(&ruta, &resumen);
+    ingesta.scope = scope;
+    ingesta.proyecto = proyecto;
+    ingesta.ingesta_por = actor.identidad();
+    if let Some(titulo) = opcional(args, "title") {
+        ingesta.titulo = titulo;
+    }
+    if let Some(origen) = opcional(args, "source") {
+        ingesta.origen = origen;
+    }
+    if let Some(referencia) = opcional(args, "source_ref") {
+        ingesta.referencia = referencia;
+    }
+    if let Some(emisor) = opcional(args, "sender") {
+        ingesta.emisor = emisor;
+    }
+    if let Some(recibido) = opcional(args, "received_at") {
+        ingesta.recibido = recibido;
+    }
+    if let Some(idioma) = opcional(args, "language") {
+        ingesta.idioma = idioma;
+    }
+
+    // El embedding lo hace el motor de afuera: si no hay, el documento se
+    // guarda igual y se busca por palabras.
+    let fuente = conocimiento::fuente();
+    let modelo = fuente.as_ref().map(|f| f.model()).unwrap_or_default();
+    let embedding = match fuente
+        .as_ref()
+        .and_then(|f| conocimiento::vector(f, &contenido, false))
+    {
+        Some(vector) => conocimiento::vector_como_valor(&vector),
+        None => conocimiento::vector_vacio(),
+    };
+    let resultado =
+        conocimiento::guardar(store, &ingesta, &contenido, &embedding, &modelo).map_err(dominio)?;
+    Ok(match resultado {
+        conocimiento::Resultado::Guardado { id, version } => {
+            json!({"id": id, "version": version, "stored": true})
+        }
+        conocimiento::Resultado::Duplicado { id, version } => {
+            json!({"id": id, "version": version, "stored": false})
+        }
+    })
+}
+
+/// Busca documentos: por texto y por similitud.
+fn knowledge_query(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
+    let consulta = requerido(args, "query")?;
+    let actor = actor_de(args)?;
+    let ctx = tickets::Contexto::nuevo(store, actor).map_err(dominio)?;
+    let filtros = conocimiento::Filtros {
+        scope: opcional(args, "scope"),
+        proyecto: opcional(args, "project"),
+        origen: opcional(args, "source"),
+        desde: opcional(args, "since"),
+        hasta: opcional(args, "until"),
+    };
+    let limite = limite_de(args);
+    let fuente = conocimiento::fuente();
+    let modelo = fuente.as_ref().map(|f| f.model()).unwrap_or_default();
+    let embedding = fuente
+        .as_ref()
+        .and_then(|f| conocimiento::vector(f, &consulta, true));
+    let hits = conocimiento::buscar(
+        store,
+        &consulta,
+        &filtros,
+        limite,
+        embedding.as_deref(),
+        &modelo,
+    )
+    .map_err(dominio)?;
+    // El ambito lo aplica el Core: quien llama solo ve lo que puede ver.
+    let documentos: Vec<Value> = hits
+        .iter()
+        .filter(|hit| conocimiento::puede_ver(&ctx, &hit.scope, &hit.proyecto))
+        .map(|hit| {
+            json!({
+                "id": hit.id,
+                "version": hit.version,
+                "title": hit.titulo,
+                "summary": hit.resumen,
+                "score": hit.score,
+                "scope": hit.scope,
+                "project": hit.proyecto,
+            })
+        })
+        .collect();
+    Ok(json!({"documents": documentos}))
+}
+
+/// Trae un documento: el vigente o una versión.
+fn knowledge_get(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
+    let id = requerido(args, "id")?;
+    let version = args.get("version").and_then(Value::as_i64);
+    let actor = actor_de(args)?;
+    let ctx = tickets::Contexto::nuevo(store, actor).map_err(dominio)?;
+    let Some(documento) = conocimiento::documento(store, &id, version).map_err(dominio)? else {
+        return Err(dominio(format!("no está el documento {id}")));
+    };
+    if !conocimiento::puede_ver(&ctx, &documento.scope, &documento.proyecto) {
+        return Err(dominio(format!("no tenés permiso sobre el documento {id}")));
+    }
+    let mut valor = json!({
+        "id": documento.id,
+        "version": documento.version,
+        "vigente": documento.vigente,
+        "scope": documento.scope,
+        "project": documento.proyecto,
+        "title": documento.titulo,
+        "summary": documento.resumen,
+        "content_hash": documento.content_hash,
+        "source": documento.origen,
+        "source_ref": documento.referencia,
+        "received_at": documento.recibido,
+        "ingested_at": documento.ingesta_at,
+        "ingested_by": documento.ingesta_por,
+    });
+    if let Some(campo) = opcional(args, "field") {
+        let contenido = match campo.as_str() {
+            "summary" => documento.resumen.clone(),
+            "content" => documento.contenido.clone(),
+            "title" => documento.titulo.clone(),
+            otro => {
+                return Err(param(format!(
+                    "campo desconocido: {otro} (valores: summary, content, title)"
+                )));
+            }
+        };
+        if let Some(objeto) = valor.as_object_mut() {
+            objeto.insert("value".to_string(), Value::from(contenido));
+        }
+    }
+    Ok(valor)
+}
+
+/// Trae un documento como HTML con el theme.
+fn knowledge_render(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
+    let id = requerido(args, "id")?;
+    let actor = actor_de(args)?;
+    let ctx = tickets::Contexto::nuevo(store, actor).map_err(dominio)?;
+    let Some(documento) = conocimiento::documento(store, &id, None).map_err(dominio)? else {
+        return Err(dominio(format!("no está el documento {id}")));
+    };
+    if !conocimiento::puede_ver(&ctx, &documento.scope, &documento.proyecto) {
+        return Err(dominio(format!("no tenés permiso sobre el documento {id}")));
+    }
+    let html = conocimiento::renderizar(store, &id).map_err(dominio)?;
+    Ok(json!({
+        "id": documento.id,
+        "version": documento.version,
+        "title": documento.titulo,
+        "html": html,
     }))
 }
 
@@ -1471,7 +1963,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("la lista de tools");
-        assert_eq!(tools.len(), 11);
+        assert_eq!(tools.len(), 20);
         let nombres: Vec<&str> = tools
             .iter()
             .filter_map(|tool| tool.get("name").and_then(Value::as_str))
@@ -1485,6 +1977,15 @@ mod tests {
                 "ticket.comment",
                 "ticket.search",
                 "people.resolve",
+                "person.upsert",
+                "project.upsert",
+                "project.member",
+                "team.upsert",
+                "team.member",
+                "knowledge.ingest",
+                "knowledge.query",
+                "knowledge.get",
+                "knowledge.render",
                 "memory.remember",
                 "memory.recall",
                 "memory.list",
@@ -2308,6 +2809,291 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
+    // El conocimiento: los documentos, por MCP.
+    // -----------------------------------------------------------------------
+
+    /// Un documento que AnyDoc sabe leer: un CSV.
+    fn documento_en(carpeta: &Path, nombre: &str, contenido: &str) -> PathBuf {
+        let ruta = carpeta.join(nombre);
+        std::fs::write(&ruta, contenido).expect("no se pudo escribir el documento");
+        ruta
+    }
+
+    /// El contenido de una consulta, como texto.
+    fn consultar(store: &Store, sql: &str) -> String {
+        store
+            .query(sql, &[])
+            .expect("consulta")
+            .iter()
+            .map(|fila| {
+                fila.iter()
+                    .map(|valor| valor.as_str().unwrap_or_default().to_string())
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn ingerir_y_consultar_un_documento_por_mcp() {
+        let base = BaseTemporal::nueva("conocimiento");
+        let catalogo = Catalogo::embebido();
+        let ruta = documento_en(
+            &base.carpeta,
+            "nota.csv",
+            "titulo,texto\nNota,La venta de la casa\n",
+        );
+        let valor = tool(
+            &base.store,
+            &catalogo,
+            "knowledge.ingest",
+            json!({
+                "path": ruta.to_string_lossy(),
+                "summary": "La venta de la casa.",
+                "title": "La venta",
+                "source": "discord",
+                "source_ref": "mensaje-42",
+            }),
+        );
+        let id = valor
+            .get("id")
+            .and_then(Value::as_str)
+            .expect("el id")
+            .to_string();
+        assert_eq!(valor.get("version").and_then(Value::as_i64), Some(1));
+
+        // El documento se busca por sus palabras.
+        let valor = tool(
+            &base.store,
+            &catalogo,
+            "knowledge.query",
+            json!({"query": "venta"}),
+        );
+        let documentos = valor
+            .get("documents")
+            .and_then(Value::as_array)
+            .expect("los documentos");
+        assert_eq!(documentos.len(), 1);
+        assert_eq!(
+            documentos[0].get("id").and_then(Value::as_str),
+            Some(id.as_str())
+        );
+
+        // Y se trae con su contenido.
+        let valor = tool(
+            &base.store,
+            &catalogo,
+            "knowledge.get",
+            json!({"id": id, "field": "summary"}),
+        );
+        assert_eq!(
+            valor.get("value").and_then(Value::as_str),
+            Some("La venta de la casa.")
+        );
+
+        // El mismo contenido no crea una versión nueva.
+        let valor = tool(
+            &base.store,
+            &catalogo,
+            "knowledge.ingest",
+            json!({
+                "path": ruta.to_string_lossy(),
+                "summary": "La venta de la casa.",
+                "source_ref": "mensaje-42",
+            }),
+        );
+        assert_eq!(valor.get("stored").and_then(Value::as_bool), Some(false));
+        assert_eq!(valor.get("version").and_then(Value::as_i64), Some(1));
+    }
+
+    #[test]
+    fn el_render_por_mcp_devuelve_el_html_del_documento() {
+        let base = BaseTemporal::nueva("render");
+        let catalogo = Catalogo::embebido();
+        let ruta = documento_en(
+            &base.carpeta,
+            "nota.csv",
+            "titulo,texto\nNota,La venta de la casa\n",
+        );
+        let valor = tool(
+            &base.store,
+            &catalogo,
+            "knowledge.ingest",
+            json!({"path": ruta.to_string_lossy(), "summary": "La venta de la casa."}),
+        );
+        let id = valor
+            .get("id")
+            .and_then(Value::as_str)
+            .expect("el id")
+            .to_string();
+
+        let respuesta = llamar(
+            &base.store,
+            &catalogo,
+            "tools/call",
+            json!({"name": "knowledge.render", "arguments": {"id": id}}),
+        );
+        let valor = resultado(&respuesta);
+        if valor.get("isError").and_then(Value::as_bool) == Some(true) {
+            // Sin el motor visual instalado, el error lo dice: no hay HTML.
+            let texto = valor
+                .get("content")
+                .and_then(Value::as_array)
+                .and_then(|c| c.first())
+                .and_then(|c| c.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            assert!(texto.contains("visual"), "{texto}");
+            return;
+        }
+        let html = valor
+            .get("structuredContent")
+            .and_then(|v| v.get("html"))
+            .and_then(Value::as_str)
+            .expect("el html");
+        assert!(html.contains("<html"), "{html}");
+        assert!(html.contains("La venta de la casa"), "{html}");
+    }
+
+    #[test]
+    fn una_persona_solo_ve_los_documentos_de_su_proyecto() {
+        let base = BaseTemporal::nueva("ambito");
+        let catalogo = Catalogo::embebido();
+        // El roster: dos personas y un proyecto con su PO.
+        ticket_store::upsert_persona(&base.store, "111", "Ana", "developer", Some("core"))
+            .expect("persona");
+        ticket_store::upsert_persona(&base.store, "222", "Beto", "developer", Some("core"))
+            .expect("persona");
+        ticket_store::upsert_proyecto(&base.store, "alpha", "Alpha", Some("111"), None)
+            .expect("proyecto");
+        let ruta = documento_en(
+            &base.carpeta,
+            "nota.csv",
+            "titulo,texto\nNota,La venta de la casa\n",
+        );
+        tool(
+            &base.store,
+            &catalogo,
+            "knowledge.ingest",
+            json!({
+                "path": ruta.to_string_lossy(),
+                "summary": "La venta de la casa.",
+                "project": "alpha",
+            }),
+        );
+
+        // La persona del proyecto lo ve.
+        let valor = tool(
+            &base.store,
+            &catalogo,
+            "knowledge.query",
+            json!({"query": "venta", "actor": "persona", "as": "111"}),
+        );
+        assert_eq!(
+            valor
+                .get("documents")
+                .and_then(Value::as_array)
+                .expect("los documentos")
+                .len(),
+            1
+        );
+
+        // La que no está, no.
+        let valor = tool(
+            &base.store,
+            &catalogo,
+            "knowledge.query",
+            json!({"query": "venta", "actor": "persona", "as": "222"}),
+        );
+        assert!(valor
+            .get("documents")
+            .and_then(Value::as_array)
+            .expect("los documentos")
+            .is_empty());
+    }
+
+    #[test]
+    fn el_roster_se_escribe_por_mcp() {
+        let base = BaseTemporal::nueva("roster-mcp");
+        let catalogo = Catalogo::embebido();
+        tool(
+            &base.store,
+            &catalogo,
+            "person.upsert",
+            json!({"id": "111", "name": "Ana", "role": "developer", "team": "core"}),
+        );
+        tool(
+            &base.store,
+            &catalogo,
+            "project.upsert",
+            json!({"id": "alpha", "name": "Proyecto Alpha", "po": "111", "channel": "c1"}),
+        );
+        tool(
+            &base.store,
+            &catalogo,
+            "project.member",
+            json!({"project": "alpha", "person": "111"}),
+        );
+        tool(
+            &base.store,
+            &catalogo,
+            "team.upsert",
+            json!({"id": "core", "name": "Equipo Core", "lead": "111"}),
+        );
+        tool(
+            &base.store,
+            &catalogo,
+            "team.member",
+            json!({"team": "core", "person": "111"}),
+        );
+
+        // El roster vive en las dimensiones del core.
+        let persona = consultar(
+            &base.store,
+            "SELECT kind, name, feature_json FROM entities WHERE entity_id = 'worker:111'",
+        );
+        assert!(persona.contains("Ana"), "{persona}");
+        assert!(persona.contains("developer"), "{persona}");
+        let proyecto = consultar(
+            &base.store,
+            "SELECT kind, feature_json FROM entities WHERE entity_id = 'project:alpha'",
+        );
+        assert!(proyecto.contains("111"), "{proyecto}");
+        let equipo = consultar(
+            &base.store,
+            "SELECT kind, feature_json FROM entities WHERE entity_id = 'team:core'",
+        );
+        assert!(equipo.contains("111"), "{equipo}");
+    }
+
+    #[test]
+    fn el_roster_no_lo_escribe_una_persona() {
+        let base = BaseTemporal::nueva("roster-permiso");
+        let catalogo = Catalogo::embebido();
+        let rechazado = tool_rechazada(
+            &base.store,
+            &catalogo,
+            "person.upsert",
+            json!({"id": "111", "name": "Ana", "role": "developer", "actor": "persona", "as": "111"}),
+        );
+        let texto = rechazado
+            .get("content")
+            .and_then(Value::as_array)
+            .and_then(|c| c.first())
+            .and_then(|c| c.get("text"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert!(texto.contains("OAS"), "{texto}");
+        // Y no se escribió nada.
+        let personas = consultar(
+            &base.store,
+            "SELECT entity_id FROM entities WHERE kind = 'worker'",
+        );
+        assert!(personas.trim().is_empty(), "{personas}");
+    }
+
+    // -----------------------------------------------------------------------
     // La paridad: el MCP y el CLI hacen lo mismo.
     // -----------------------------------------------------------------------
 
@@ -2325,18 +3111,7 @@ mod tests {
     /// llama a la misma función que él llama.
     fn cli(dsn: &str, home: &str, args: &[&str]) -> (i32, String) {
         match binario_docs() {
-            Some(binario) => {
-                let salida = Command::new(binario)
-                    .env("PRIM_DOCS_DSN", dsn)
-                    .env("HOME", home)
-                    .args(args)
-                    .output()
-                    .expect("no se pudo correr el binario");
-                (
-                    salida.status.code().unwrap_or(-1),
-                    String::from_utf8_lossy(&salida.stdout).to_string(),
-                )
-            }
+            Some(binario) => correr_docs(&binario, dsn, home, args),
             None => {
                 let argumentos: Vec<String> = args.iter().map(|a| a.to_string()).collect();
                 let anterior = std::env::var("PRIM_DOCS_DSN").ok();
@@ -2453,5 +3228,145 @@ mod tests {
         assert_eq!(por_cli.contract_hash, por_mcp.contract_hash);
         // El instante de la creación no se compara: son dosbase distintas.
         assert!(!por_cli.created_at.is_empty());
+    }
+
+    /// Corre el binario del CLI y devuelve su código y su salida.
+    fn correr_docs(binario: &Path, dsn: &str, home: &str, args: &[&str]) -> (i32, String) {
+        let salida = Command::new(binario)
+            .env("PRIM_DOCS_DSN", dsn)
+            .env("HOME", home)
+            .args(args)
+            .output()
+            .expect("no se pudo correr el binario");
+        (
+            salida.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&salida.stdout).to_string(),
+        )
+    }
+
+    /// Corre el CLI de los documentos y del roster: el binario de verdad.
+    ///
+    /// Sin el binario no hay paridad que probar: el CLI es el cliente del
+    /// Core y hay que correrlo.
+    fn cli_docs(dsn: &str, home: &str, args: &[&str]) -> (i32, String) {
+        let Some(binario) = binario_docs() else {
+            panic!("el binario `docs` no está: la paridad se prueba contra el CLI de verdad");
+        };
+        correr_docs(&binario, dsn, home, args)
+    }
+
+    #[test]
+    fn el_mcp_y_el_cli_dejan_el_mismo_documento() {
+        let catalogo = Catalogo::embebido();
+        let base_cli = BaseTemporal::nueva("paridad-doc-cli");
+        let base_mcp = BaseTemporal::nueva("paridad-doc-mcp");
+        // El mismo archivo para los dos: el id del documento sale de la
+        // referencia de origen.
+        let ruta = documento_en(
+            &base_cli.carpeta,
+            "nota.csv",
+            "titulo,texto\nNota,La venta de la casa\n",
+        );
+        let dsn = base_cli.ruta().to_string_lossy().to_string();
+        let home = base_cli.carpeta.to_string_lossy().to_string();
+
+        // El CLI ingiere.
+        let (codigo, salida) = cli_docs(
+            &dsn,
+            &home,
+            &[
+                "ingest",
+                &ruta.to_string_lossy(),
+                "--summary",
+                "La venta de la casa.",
+                "--source-ref",
+                "mensaje-42",
+            ],
+        );
+        assert_eq!(codigo, 0, "{salida}");
+
+        // El MCP ingiere el mismo documento.
+        let valor = tool(
+            &base_mcp.store,
+            &catalogo,
+            "knowledge.ingest",
+            json!({
+                "path": ruta.to_string_lossy(),
+                "summary": "La venta de la casa.",
+                "source_ref": "mensaje-42",
+            }),
+        );
+        let id = valor
+            .get("id")
+            .and_then(Value::as_str)
+            .expect("el id")
+            .to_string();
+
+        // La misma línea: el mismo documento y la misma versión.
+        assert_eq!(salida.trim(), format!("{id} v1"));
+
+        // Y el estado en las dos bases es el mismo.
+        let por_cli = consultar(
+            &base_cli.store,
+            "SELECT id, version, summary FROM documents",
+        );
+        let por_mcp = consultar(
+            &base_mcp.store,
+            "SELECT id, version, summary FROM documents",
+        );
+        assert_eq!(por_cli, por_mcp);
+        assert!(por_cli.contains("La venta de la casa."), "{por_cli}");
+    }
+
+    #[test]
+    fn el_mcp_y_el_cli_dejan_el_mismo_roster() {
+        let catalogo = Catalogo::embebido();
+        let base_cli = BaseTemporal::nueva("paridad-roster-cli");
+        let base_mcp = BaseTemporal::nueva("paridad-roster-mcp");
+        let dsn = base_cli.ruta().to_string_lossy().to_string();
+        let home = base_cli.carpeta.to_string_lossy().to_string();
+
+        // El CLI registra a la persona.
+        let (codigo, salida) = cli_docs(
+            &dsn,
+            &home,
+            &[
+                "person",
+                "add",
+                "--id",
+                "111",
+                "--name",
+                "Ana",
+                "--role",
+                "developer",
+                "--team",
+                "core",
+            ],
+        );
+        assert_eq!(codigo, 0, "{salida}");
+
+        // El MCP registra lo mismo.
+        let valor = tool(
+            &base_mcp.store,
+            &catalogo,
+            "person.upsert",
+            json!({"id": "111", "name": "Ana", "role": "developer", "team": "core"}),
+        );
+        assert_eq!(valor.get("id").and_then(Value::as_str), Some("111"));
+
+        // La misma línea del CLI.
+        assert_eq!(salida.trim(), "persona 111: Ana (developer)");
+
+        // Y la misma fila en las dos bases.
+        let por_cli = consultar(
+            &base_cli.store,
+            "SELECT entity_id, name, feature_json FROM entities WHERE entity_id = 'worker:111'",
+        );
+        let por_mcp = consultar(
+            &base_mcp.store,
+            "SELECT entity_id, name, feature_json FROM entities WHERE entity_id = 'worker:111'",
+        );
+        assert_eq!(por_cli, por_mcp);
+        assert!(por_cli.contains("Ana"), "{por_cli}");
     }
 }
