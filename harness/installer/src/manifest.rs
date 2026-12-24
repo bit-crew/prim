@@ -125,7 +125,7 @@ impl Tool {
 /// Un agente: una tecnologia con su contenido.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Agent {
-    /// El identificador (`pi`, `zeroclaw`).
+    /// El identificador (`pi`, `otro`).
     pub id: String,
     /// Su rol: `cag` u `oas`.
     #[serde(default)]
@@ -274,7 +274,7 @@ role = "cag"
 instructions = ["principles", "tech", "estandar"]
 
 [[agents]]
-id = "zeroclaw"
+id = "otro"
 role = "oas"
 instructions = ["principles", "oas"]
 
@@ -345,7 +345,7 @@ asset = "docs"
     #[test]
     fn the_assistant_gets_the_common_and_its_own() {
         let manifest = Manifest::parse(SAMPLE).expect("manifest");
-        let agent = manifest.agent("zeroclaw").expect("zeroclaw");
+        let agent = manifest.agent("otro").expect("otro");
         let files = manifest.instruction_files(agent);
         assert_eq!(files[1].1, "agents/oas/instructions/oas.md");
         let skills = manifest.skill_names(agent);
@@ -411,7 +411,7 @@ always = true
     #[test]
     fn el_asistente_recibe_las_comunes_y_las_suyas() {
         let manifest = Manifest::parse(SAMPLE).expect("manifest");
-        let agent = manifest.agent("zeroclaw").expect("zeroclaw");
+        let agent = manifest.agent("otro").expect("otro");
         let tools = manifest.tool_names(agent);
         assert_eq!(tools.len(), 2);
         assert_eq!(tools[0].0, "visual");

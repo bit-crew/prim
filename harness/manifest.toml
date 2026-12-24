@@ -196,7 +196,9 @@ asset = "prim-mcp"
 
 [[tools]]
 id = "embed"
-scope = "oas"
+# El motor de embeddings lo invoca el Core (el dominio del conocimiento lo
+# llama), y el agente de codigo lo tiene en el VPS.
+scope = "common"
 asset = "embed"
 
 # The style verifier travels with the harness: the rules that live in

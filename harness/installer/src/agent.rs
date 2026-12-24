@@ -946,7 +946,7 @@ id = "pi"
 role = "cag"
 
 [[agents]]
-id = "zeroclaw"
+id = "otro"
 role = "oas"
 "#;
 
@@ -954,7 +954,7 @@ role = "oas"
     fn sin_lista_se_instalan_los_agentes_del_manifest() {
         let manifest = Manifest::parse(SAMPLE).expect("manifest");
         let got = resolve_agents(&manifest, &[]);
-        assert_eq!(got, vec!["pi".to_string(), "zeroclaw".to_string()]);
+        assert_eq!(got, vec!["pi".to_string(), "otro".to_string()]);
     }
 
     #[test]

@@ -205,8 +205,9 @@ fn run_install(agents: Option<&str>) -> io::Result<()> {
 /// Installs the tools of every agent.
 ///
 /// The common ones go to everyone; the role ones only to that agent. The
-/// embedding model downloads only if an installed tool needs it: the coding
-/// agent does not use it, and it is 100 MB.
+/// embedding model downloads only if an installed tool needs it: `embed` is a
+/// common tool (the Core, that runs on the machine of the VPS, calls it), so
+/// the model comes with it. It is 100 MB.
 pub(crate) fn install_tools(manifest: &Manifest, wanted: &[String]) -> Result<(), String> {
     let mut needs_model = false;
     for id in wanted {
@@ -1320,9 +1321,9 @@ mod tests {
             ),
             (
                 "split form before keys",
-                vec!["--agents", "pi,zeroclaw"],
+                vec!["--agents", "pi,otro"],
                 vec![],
-                Some("pi,zeroclaw"),
+                Some("pi,otro"),
             ),
             ("equals form", vec!["--agents=pi"], vec![], Some("pi")),
             (
@@ -1345,16 +1346,16 @@ mod tests {
     fn parse_agents_matrix() {
         let cases: Vec<(&str, Vec<&str>)> = vec![
             ("one", vec!["pi"]),
-            ("two", vec!["pi", "zeroclaw"]),
-            ("spaces", vec!["pi", "zeroclaw"]),
+            ("two", vec!["pi", "otro"]),
+            ("spaces", vec!["pi", "otro"]),
             ("empty", vec![]),
             ("trailing comma", vec!["pi"]),
         ];
         for (name, expected) in cases {
             let list = match name {
                 "one" => "pi",
-                "two" => "pi,zeroclaw",
-                "spaces" => " pi , zeroclaw ",
+                "two" => "pi,otro",
+                "spaces" => " pi , otro ",
                 "empty" => "",
                 _ => "pi,",
             };
@@ -1554,8 +1555,12 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// The split: the coding agent gets the visual material and not the RAG
-    /// (the RAG is queried by the OAS, S33).
+    /// The split: the coding agent gets the visual material and the tools of
+    /// the RAG.
+    ///
+    /// `visual`, `docs` and `embed` are common tools: the Core calls `embed`
+    /// (it runs on the machine of the VPS) and the coding agent reads and
+    /// documents the documents.
     ///
     /// It needs the release to publish the tools: today it does not publish
     /// them yet (they are published when the branch merges). If they are
@@ -1563,7 +1568,7 @@ mod e2e {
     /// verification does not apply.
     #[test]
     #[ignore]
-    fn el_agente_de_codigo_recibe_visual_y_no_el_rag() {
+    fn el_agente_de_codigo_recibe_visual_y_el_rag() {
         let home = temp_home("reparto");
         std::env::set_var("HOME", &home);
         let manifest = Manifest::load(Path::new("../manifest.toml")).expect("manifest");
@@ -1576,11 +1581,11 @@ mod e2e {
             return;
         }
         assert!(
-            !bin.join("docs").exists(),
+            bin.join("docs").exists(),
             "docs no le toca al agente de codigo"
         );
         assert!(
-            !bin.join("embed").exists(),
+            bin.join("embed").exists(),
             "embed no le toca al agente de codigo"
         );
         let _ = std::fs::remove_dir_all(&home);

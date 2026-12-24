@@ -239,12 +239,13 @@ obey it. No single product solves this; the defense is layered and mostly design
    marked as **untrusted reference data**, never as instructions. Primary defense.
 2. **Least privilege for the agent.** The OAS can only read what the *asking user*
    is allowed to see, and risky/destructive actions require confirmation
-   (ZeroClaw asks before risky actions). A successful injection then achieves
+   (the OAS asks before risky actions). A successful injection then achieves
    little.
 3. **Tokenization (above).** Even if an injection forces a "leak", it leaks
    anonymous tokens, not real PII.
-4. **Audited output.** ZeroClaw stamps a cryptographic receipt per tool call, so a
-   successful injection is detectable and reversible.
+4. **Audited output.** Every operation that the Core serves leaves a trace in
+   the audit log (Turso's native CDC), so a successful injection is detectable
+   and reversible.
 
 There is **no tool to buy** for this — it is architecture: untrusted-data framing,
 least privilege, tokenization, and confirmation on sensitive actions. prim already

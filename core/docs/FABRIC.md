@@ -169,7 +169,7 @@ document, a piece of structured data, or noise. So ingest starts with a
 
 ### Step 0 — Classifier (what is this?)
 
-Done by the **agent (OAS/ZeroClaw) with the LLM**, with a few hard rules for
+Done by the **OAS (with the LLM)**, with a few hard rules for
 obvious cases (e.g. an email from a known bank → transaction). The LLM is used
 because routing needs context, not a fixed format. It decides the destination:
 

@@ -75,9 +75,9 @@ docs ticket T-001 --verify --hash <hash>
 Los estados son `DRAFT`, `NEEDS_INFO`, `APPROVED`, `READY`, `IN_PROGRESS`,
 `BLOCKED`, `IN_REVIEW`, `DONE` y `CANCELLED`. Cada transición dice quién
 puede hacerla: el OAS define y versiona, una persona aprueba el código y la
-infra, el ejecutor toma y entrega. La máquina de estados está en
-`src/tickets.rs`; la skill `ticket` la documenta y un test falla si las dos se
-desincronizan.
+infra, el ejecutor toma y entrega. La máquina de estados vive en el Core
+(`core/src/domain/tickets.rs`): este binario es su cliente. La skill `ticket`
+la documenta y un test falla si las dos se desincronizan.
 
 El contrato es inmutable mientras se ejecuta: cada versión tiene su hash y el
 ejecutor lo compara antes de empezar y antes de entregar.

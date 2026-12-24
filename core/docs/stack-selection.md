@@ -9,31 +9,45 @@ Roles are stable; the stack is swappable. Selection pending.
 | OAS | Operational Assistant | Conversational assistant over RAG. Answers in-channel, queries docs + DB + history, runs tasks via API. Not a coding agent. |
 | CAG | Coding Agent | Writes and executes code. Covered by Kiro. |
 
-## OAS: Operational Assistant (DECIDED: ZeroClaw)
+## OAS: Operational Assistant (DECIDED: an agent that speaks MCP)
 
-Criteria (Prim axioms): library/binary > service, Zero-Ops, minimalism, self-hosted, token-efficient.
+**Decision: the OAS is an agent that speaks MCP.** prim does not choose, does
+not install and does not operate its runtime: the organization does. What prim
+decides is its own side —the canon (rules, skills, procedures), the operations
+of the Core and the shared memory— and it serves them over MCP. Any MCP client
+can be the OAS (Muse, Grok, or any other): it receives the canon by the
+*Skills over MCP* extension and works against the same domain operations.
 
-| Candidate | Lang | Footprint (API mode) | MCP | Notes |
-|-----------|------|----------------------|-----|-------|
-| **ZeroClaw** | Rust | binary ~8.8 MB, **<5 MB RAM** | ✅ custom MCP servers | Single binary, no runtime deps. ~22 LLM providers (Anthropic/OpenAI/Ollama/...). Channels: Discord, Telegram, Matrix, email, voice, webhooks, CLI. Reads OpenClaw `SKILL.md`. Cryptographic receipt per tool call. **Chosen.** |
-| nanobot | Python | ~20–100 MB RAM | ✅ MCP-native | ~4k readable lines, WebUI, multi-agent. Needs a Python runtime. |
-| Hermes (Nous Research) | Python | **~2–4 GB RAM**, ~20 GB disk | ✅ included | Self-improving learning loop (writes/curates its own skills, RL on conversations), multi-agent. Powerful but heavy; the RL-on-your-conversations loop is a privacy/governance concern for fiscal/legal data. Too heavy for the current 3.7 GB VPS. |
-| PicoClaw | Go | <10 MB, <1 s | — | Single binary, tiny hardware. Pre-1.0. |
+Reasons, aligned with Prim axioms:
 
-**Decision: ZeroClaw.** Reasons, aligned with Prim axioms:
+1. **The OAS runtime is not a prim component.** The harness installs the coding
+   agent's runtime; the OAS's runtime belongs to the organization, that runs it
+   and maintains it. prim keeps out of that operation.
+2. **MCP is the contract, not the runtime.** The canon, the tickets and the
+   shared memory travel over MCP, so the OAS needs no adapter inside the
+   harness: a connection (the endpoint and the token that `prim-mcp --conexion`
+   prints) is enough.
+3. **The choice is reversible.** Any MCP client works, so the organization can
+   change the runtime without touching prim.
+4. **Self-hosted stays a property of the OAS's side.** The runtime that answers
+   in the channel keeps running where the organization puts it (the VPS); prim
+   only publishes the canon and the operations it serves.
 
-1. **Max Zero-Ops / cheapest hardware:** single Rust binary, <5 MB RAM in API mode (model inference is an external API key, not local). The current OVH VPS (3.7 GB RAM) has it to spare; it also runs on a $5 VPS or a Raspberry Pi.
-2. **MCP is first-class** (not a limitation): ZeroClaw acts through tools including **custom MCP servers** (per its docs) — so the OAS RAG can be wired as an MCP server (e.g. over the R2 vector index), and it composes with the rest of the MCP stack.
-3. **Not limited in practice:** ~22 LLM providers, Discord (the decided front) + many channels, shell/browser/HTTP/hardware tools, OpenClaw-compatible `SKILL.md` ecosystem.
-4. **Governance fit:** cryptographic receipt per tool call aligns with Prim's audit/approval model (the `[AGENT - Guardian]` controls in IPO).
+What that runtime has to support:
 
-Rejected: **Hermes** — most capable (self-improving, multi-agent) but Python + 2–4 GB RAM is too heavy for the current VPS, and its learning loop fine-tunes on conversation data, which clashes with fiscal/legal data governance. **nanobot** — solid middle ground (readable Python, MCP-native) kept as fallback if the team needs to audit/modify the agent in Python.
+- MCP over streamable HTTP, and the *Skills over MCP* extension — or, failing
+  that, reading the canon as resources (`prim://canon/<nombre>`).
+- The elicitation of the approvals when the Core asks for one (pending, see
+  `odd/tasks/harness-core.md`).
 
-Memory footprints are **API-mode** (inference via external provider). Running a local model (Ollama) would need 8–32+ GB RAM and is out of scope at current scale.
-
-**Open / to validate (spike before production):**
-1. ZeroClaw is young — validate Discord + RAG flow against a real deployment.
-2. Verify the repo/releases before pinning a version.
+**Superseded (2026-09):** the runtime of the OAS was decided to be ZeroClaw, a
+Rust agent with a small footprint. The owner left it for maintenance; the
+decision no longer holds, and with it the candidate table (nanobot, Hermes,
+PicoClaw) that was compared against it. The criteria that guided that
+comparison still stand for whoever picks the runtime: library/binary > service,
+Zero-Ops, minimalism, self-hosted, token-efficient. Memory footprints are
+**API-mode** (inference via external provider); running a local model (Ollama)
+would need 8–32+ GB RAM and is out of scope at current scale.
 
 ## OAS RAG Stack (DECIDED: AnyDoc + Turso vector, served over MCP)
 
@@ -46,7 +60,7 @@ classification and the incoming-documents pipeline this feeds.
 | **Ingest** (document → text) | **AnyDoc** (firecrawl/anydoc, Rust) | Converts Word/PPT/Excel/PDF/… → clean Markdown. Rust, library (no service). Feeds the editable `.md` + the intake catalog. |
 | **Embeddings** (text → vectors) | **External API** (same provider model as the LLM) | Keeps the VPS light (no local embedding model → no big RAM/GPU). Consistent with API-mode inference. |
 | **Vector index** (store + search) | **Turso native vector search** | Already the stack's DB (TDS + CAG memory). Vectors are a column next to the data; semantic search + relational filters (project, role, date) in one SQL query. No separate vector DB, no extension, no service. |
-| **Serving** | **MCP server over Turso** | ZeroClaw consumes the RAG as a custom MCP server that runs the vector query against Turso. |
+| **Serving** | **MCP server over Turso** | The OAS consumes the RAG as a custom MCP server that runs the vector query against Turso. |
 
 **Why Turso vector over LanceDB / FAISS:**
 
@@ -70,7 +84,8 @@ VPS only stores/searches vectors in Turso — light. Running a local embedding
 model would need real RAM/GPU and is out of scope.
 
 **Open / to validate (spike before production):**
-1. Wire and test the MCP-over-Turso RAG server with ZeroClaw end-to-end.
+1. Wire and test the MCP-over-Turso RAG server end-to-end with the OAS runtime
+   that the organization chooses.
 2. Confirm Turso vector search performance/space at the expected document volume
    (Turso vectors are recent — same maturity caveat as the rest of the Turso
    rewrite; fallback is LanceDB on R2 if volume outgrows it).
@@ -82,13 +97,13 @@ Two kinds of workload, two homes — the workload shape decides, not preference.
 | Workload | Shape | Home | Why |
 |----------|-------|------|-----|
 | On-demand services: file editing, signed-URL generation, R2 read/write, the data viewer, the data-gate | **ephemeral, per-request, scale-to-zero** | **Cloudflare Workers** | pay per use, nothing running when idle; Cloudflare is serverless-first and cheap for this |
-| The OAS agent (ZeroClaw): listening on Discord, persistent memory, answering anytime | **always-on daemon (24/7)** | **VPS (OVH)** | a permanent process is forced/expensive on Cloudflare (not its model); a minimal VPS is far cheaper for always-on. ZeroClaw is <5 MB RAM, so the cheapest VPS has it to spare |
+| The OAS agent: listening on Discord, persistent memory, answering anytime | **always-on daemon (24/7)** | **VPS (OVH)** | a permanent process is forced/expensive on Cloudflare (not its model); a minimal VPS is far cheaper for always-on. The runtime is light, so the cheapest VPS has it to spare |
 | Data (documents, vectors catalog, logs) | at rest | **R2** | egress-free (below) |
 | Transactional state + RAG vectors | queried | **Turso** | already the DB |
 
 **VPS provider: OVH.** At the moment OVH is cheaper than Hetzner, especially on
 **RAM and vCPU** (the metrics that matter for the agent — disk is irrelevant, the
-agent barely uses it). Any cheap VPS works since ZeroClaw is tiny; the point is
+agent barely uses it). Any cheap VPS works since that runtime is tiny; the point is
 **not Cloudflare for the always-on process.**
 
 **The R2↔VPS traffic is free.** A concern was "the agent streams data from

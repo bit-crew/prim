@@ -678,9 +678,9 @@ mod tests {
         let cases: Vec<(&str, Vec<&str>, Vec<&str>, Option<&str>)> = vec![
             (
                 "split form after key",
-                vec!["harness", "--agents", "pi,zeroclaw"],
+                vec!["harness", "--agents", "pi,otro"],
                 vec!["harness"],
-                Some("pi,zeroclaw"),
+                Some("pi,otro"),
             ),
             (
                 "split form before keys",
@@ -690,9 +690,9 @@ mod tests {
             ),
             (
                 "equals form",
-                vec!["--agents=zeroclaw", "harness"],
+                vec!["--agents=otro", "harness"],
                 vec!["harness"],
-                Some("zeroclaw"),
+                Some("otro"),
             ),
             (
                 "no agents at all",
@@ -756,7 +756,7 @@ mod tests {
         let cases: Vec<(bool, Option<&str>, Vec<&str>)> = vec![
             (false, None, vec![]),
             (false, Some("pi"), vec!["--agents", "pi"]),
-            (false, Some("pi,zeroclaw"), vec!["--agents", "pi,zeroclaw"]),
+            (false, Some("pi,otro"), vec!["--agents", "pi,otro"]),
             (true, None, vec!["--skills-only"]),
             (true, Some("pi"), vec!["--skills-only", "--agents", "pi"]),
         ];

@@ -36,9 +36,10 @@ const ALLOWED_DIRS: &[&str] = &["scripts", "references", "assets"];
 
 /// Las claves que el harness admite en el frontmatter de una skill.
 ///
-/// Son las del estándar de Agent Skills más las dos que ZeroClaw usa de forma
-/// nativa (`always` y `tags`). Cualquier otra clave es un error: casi siempre
-/// es una falta de ortografía o un resto de otra versión.
+/// Son las del estándar de Agent Skills más las dos que algunos runtimes de
+/// agentes usan de forma nativa (`always` y `tags`). Cualquier otra clave es
+/// un error: casi siempre es una falta de ortografía o un resto de otra
+/// versión.
 const ALLOWED_KEYS: &[&str] = &[
     "name",
     "description",

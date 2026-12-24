@@ -205,8 +205,7 @@ Employee asks in the channel
 │  Machine 1  │     │  Machine 2  │     │  Machine N  │
 │  (VPS/PC)   │     │  (tablet)   │     │  (client)   │
 │  OAS agent  │     │  OAS agent  │     │  OAS agent  │
-│ (ZeroClaw/  │     │ (ZeroClaw/  │     │ (ZeroClaw/  │
-│  nanobot)   │     │  nanobot)   │     │  nanobot)   │
+│   (MCP)     │     │   (MCP)     │     │   (MCP)     │
 └──────┬──────┘     └──────┬──────┘     └──────┬──────┘
        │                   │                   │
        └───────────────────┼───────────────────┘
@@ -459,8 +458,9 @@ interface, not a domain dependency**.
 - `AIProvider` interface; initial impl `OpenAIProvider`. The agent receives only
   available tools, schemas and needed context — **never secrets**.
 - Prim-core axiom (`library/binary > service`) is preserved by exposing the core
-  domain's typed tools as **MCP tools** the shared OAS (ZeroClaw/nanobot
-  candidates) consumes. The domain lives in Prim; the OAS is just one more frontend.
+  domain's typed tools as **MCP tools** the shared OAS (a runtime that speaks MCP,
+  chosen by the organization) consumes. The domain lives in Prim; the OAS is
+  just one more frontend.
 
 ### Turso adaptations (vs the spec's PostgreSQL assumption)
 

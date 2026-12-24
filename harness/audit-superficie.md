@@ -1,5 +1,11 @@
 # Surface audit of the prim harness
 
+> **This is a historical snapshot (2026-12-15), not the current state.** It is
+> kept as the record of that audit, with its author and its date. What the
+> harness is now —the Core independent of the agents, the OAS entering by MCP
+> and the harness keeping only the coding agent— is in
+> `odd/tasks/harness-core.md` and in `harness/README.md`.
+
 Date: 2026-12-15. Branch: `feat/harness`. Work unit: W22
 (`odd/tasks/harness-arquitectura.md`).
 

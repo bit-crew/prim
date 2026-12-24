@@ -1075,3 +1075,24 @@ gate en verde en cada uno. Cada commit deja el sistema funcionando.
   tabla con indice —es el cuaderno en git, con busqueda de texto—, asi que no
   queda indice que limpiar; lo unico que quedaba era la documentacion, y esta
   actualizada.
+
+- L20 (2026-12-24, parent): **la ultima limpieza de la reestructuracion.** Las
+  copias muertas del dominio que quedaban en el tool `docs`
+  (`tickets.rs`, `requests.rs` y `ticket_store.rs`) se borran: el dominio vive
+  en `core/src/domain/` y el binario quedo como cliente (el `README.md` del tool
+  apunta al archivo nuevo). Las menciones de ZeroClaw que quedaban se
+  actualizan: `harness/runtimes.md` dice que el harness instala el runtime del
+  agente de codigo y que el OAS entra por MCP (sin que el harness le instale
+  nada); `core/docs/stack-selection.md` decide que el OAS es un agente que
+  habla MCP, que lo elige la organizacion y que prim no lo opera; `FABRIC.md` y
+  `GOVERNANCE.md` hablan del OAS y del audit log del Core, no de un runtime;
+  `TODO.md` dibuja al OAS como un cliente MCP; `harness/audit-superficie.md`
+  queda como foto historica con su nota; `check_skill` nombra un runtime
+  generico. Los fixtures que usaban "zeroclaw" como id de agente (el
+  instalador y el CLI) usan un id generico: no cambian de comportamiento. El
+  scope de `embed` pasa de `oas` a `common`: ya no hay agente OAS en el harness
+  y el motor de embeddings lo invoca el Core, que corre en la maquina del VPS.
+  El test e2e del reparto (`el_agente_de_codigo_recibe_visual_y_el_rag`)
+  espera ahora que el agente de codigo reciba tambien `embed`; sigue ignorado
+  (e2e: red y release), y hoy la verificacion no aplica porque el release
+  publicado todavia no trae el set completo de tools.
