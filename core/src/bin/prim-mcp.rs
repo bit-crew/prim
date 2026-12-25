@@ -20,11 +20,18 @@
 //! conexion —el endpoint, el transporte y el token— en el formato que leen
 //! los clientes MCP, comentado para una persona.
 
+// En el Worker este binario no corre: lo que queda sin uso no es un error.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
+
 use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::ExitCode;
 
-use prim_core::api::{http, mcp, skills, stdio};
+use prim_core::api::skills;
+#[cfg(not(target_arch = "wasm32"))]
+use prim_core::api::{http, mcp, stdio};
 use prim_core::config;
+#[cfg(not(target_arch = "wasm32"))]
 use prim_core::domain::store;
 
 /// El puerto por defecto del transporte HTTP.
@@ -77,6 +84,7 @@ fn uso() -> String {
         .to_string()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match ejecutar(&args) {
@@ -88,7 +96,16 @@ fn main() -> ExitCode {
     }
 }
 
+/// El servidor MCP del Worker no es este binario.
+///
+/// Acá no hay sockets ni entrada estándar: el runtime del Worker atiende el
+/// protocolo por el `fetch`, desde el modulo wasm (`core/deploy/worker`).
+/// Este binario es del host.
+#[cfg(target_arch = "wasm32")]
+fn main() {}
+
 /// Levanta el servidor.
+#[cfg(not(target_arch = "wasm32"))]
 fn ejecutar(args: &[String]) -> Result<(), String> {
     let opciones = parsear(args)?;
     let catalogo = match &opciones.contenido {
@@ -104,7 +121,7 @@ fn ejecutar(args: &[String]) -> Result<(), String> {
     if opciones.mostrar_config {
         return mostrar_config(opciones.archivo_config.as_deref());
     }
-    let store = store::open()?;
+    let store = prim_core::bloquear(store::open())?;
     match opciones.modo.as_str() {
         "http" => {
             let escucha = http::escuchar(opciones.puerto)?;

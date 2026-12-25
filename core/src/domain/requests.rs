@@ -71,27 +71,33 @@ pub fn validar_actor(actor: &str) -> Result<(), String> {
 /// Registra una petición y devuelve su id.
 ///
 /// El tipo tiene que ser uno de la ruta: si no, no es una petición.
-pub fn add(store: &Store, kind: &str, slug: &str, actor: &str) -> Result<i64, String> {
+pub async fn add(store: &Store, kind: &str, slug: &str, actor: &str) -> Result<i64, String> {
     validar_tipo(kind)?;
     validar_actor(actor)?;
-    let id = siguiente_id(store)?;
-    store.execute(
-        "INSERT INTO requests (id, at, kind, slug, actor) VALUES (?, ?, ?, ?, ?)",
-        &[
-            Value::from(id),
-            Value::from(timestamp()),
-            Value::from(kind),
-            Value::from(recortar(slug, SLUG_MAX)),
-            Value::from(actor),
-        ],
-    )?;
+    let id = siguiente_id(store).await?;
+    store
+        .execute(
+            "INSERT INTO requests (id, at, kind, slug, actor) VALUES (?, ?, ?, ?, ?)",
+            &[
+                Value::from(id),
+                Value::from(timestamp()),
+                Value::from(kind),
+                Value::from(recortar(slug, SLUG_MAX)),
+                Value::from(actor),
+            ],
+        )
+        .await?;
     Ok(id)
 }
 
 /// Las peticiones más frecuentes por tipo, de más a menos.
 ///
 /// A igual conteo, ordena por tipo: la salida es estable.
-pub fn top(store: &Store, kind: Option<&str>, limit: usize) -> Result<Vec<(String, i64)>, String> {
+pub async fn top(
+    store: &Store,
+    kind: Option<&str>,
+    limit: usize,
+) -> Result<Vec<(String, i64)>, String> {
     let mut params: Vec<Value> = Vec::new();
     let where_clause = match kind {
         Some(kind) => {
@@ -104,7 +110,8 @@ pub fn top(store: &Store, kind: Option<&str>, limit: usize) -> Result<Vec<(Strin
         "SELECT kind, COUNT(*) FROM requests{where_clause} GROUP BY kind ORDER BY COUNT(*) DESC, kind ASC LIMIT {limit}"
     );
     Ok(store
-        .query(&sql, &params)?
+        .query(&sql, &params)
+        .await?
         .iter()
         .map(|row| {
             (
@@ -116,8 +123,10 @@ pub fn top(store: &Store, kind: Option<&str>, limit: usize) -> Result<Vec<(Strin
 }
 
 /// El siguiente id: el correlativo, como en la traza de los tickets.
-fn siguiente_id(store: &Store) -> Result<i64, String> {
-    let rows = store.query("SELECT COALESCE(MAX(id), 0) + 1 FROM requests", &[])?;
+async fn siguiente_id(store: &Store) -> Result<i64, String> {
+    let rows = store
+        .query("SELECT COALESCE(MAX(id), 0) + 1 FROM requests", &[])
+        .await?;
     Ok(rows.first().and_then(|row| row[0].as_i64()).unwrap_or(1))
 }
 
@@ -127,19 +136,19 @@ fn recortar(texto: &str, max: usize) -> String {
 }
 
 /// `docs requests`: registra una petición o lista las más frecuentes.
-pub fn command_requests(args: &[String]) -> u8 {
+pub async fn command_requests(args: &[String]) -> u8 {
     if args.iter().any(|a| a == "--add") {
-        return agregar(args);
+        return agregar(args).await;
     }
     if args.iter().any(|a| a == "--top") {
-        return contar(args);
+        return contar(args).await;
     }
     eprintln!("error: falta --add o --top (qué hacer con la traza)");
     2
 }
 
 /// Registra una petición: queda la fila y se imprime el id.
-fn agregar(args: &[String]) -> u8 {
+async fn agregar(args: &[String]) -> u8 {
     let Some(kind) = option(args, "--kind") else {
         eprintln!("error: falta --kind (el tipo de la ruta)");
         return 2;
@@ -154,14 +163,14 @@ fn agregar(args: &[String]) -> u8 {
         eprintln!("error: {motivo}");
         return 2;
     }
-    let store = match super::store::open() {
+    let store = match super::store::open().await {
         Ok(store) => store,
         Err(message) => {
             eprintln!("error: {message}");
             return 1;
         }
     };
-    match add(&store, &kind, &slug, &actor) {
+    match add(&store, &kind, &slug, &actor).await {
         Ok(id) => {
             print_line(&id.to_string());
             0
@@ -174,7 +183,7 @@ fn agregar(args: &[String]) -> u8 {
 }
 
 /// Lista las peticiones más frecuentes, con su conteo.
-fn contar(args: &[String]) -> u8 {
+async fn contar(args: &[String]) -> u8 {
     let limit = match limite(args) {
         Ok(limit) => limit,
         Err(mensaje) => {
@@ -189,14 +198,14 @@ fn contar(args: &[String]) -> u8 {
             return 2;
         }
     }
-    let store = match super::store::open() {
+    let store = match super::store::open().await {
         Ok(store) => store,
         Err(message) => {
             eprintln!("error: {message}");
             return 1;
         }
     };
-    match top(&store, kind.as_deref(), limit) {
+    match top(&store, kind.as_deref(), limit).await {
         Ok(conteos) => {
             for (kind, conteo) in conteos {
                 print_line(&format!("{kind}\t{conteo}"));
@@ -228,13 +237,13 @@ mod tests {
     /// Una base de prueba, en un archivo temporal.
     ///
     /// Devuelve la base y la ruta: al terminar, la prueba borra el archivo.
-    fn base(nombre: &str) -> (Store, std::path::PathBuf) {
+    async fn base(nombre: &str) -> (Store, std::path::PathBuf) {
         let path = std::env::temp_dir().join(format!(
             "docs-requests-{nombre}-{}.db",
             crate::domain::store::unique()
         ));
         let store = Store::open(&path.to_string_lossy()).expect("no se pudo abrir la base");
-        store.migrate().expect("no se pudo crear el esquema");
+        store.migrate().await.expect("no se pudo crear el esquema");
         (store, path)
     }
 
@@ -245,28 +254,40 @@ mod tests {
 
     #[test]
     fn una_peticion_queda_registrada_y_el_top_cuenta_las_mas_frecuentes() {
-        let (store, path) = base("top");
-        let uno = add(&store, "consulta", "cuánto factura el mes", "persona").expect("alta");
-        let dos = add(&store, "consulta", "qué hora es", "cag").expect("alta");
-        let tres = add(&store, "investigacion", "comparar bases", "oas").expect("alta");
-        assert_eq!(uno, 1);
-        assert_eq!(dos, 2);
-        assert_eq!(tres, 3);
-        let conteos = top(&store, None, 10).expect("top");
-        assert_eq!(conteos.len(), 2);
-        assert_eq!(conteos[0], ("consulta".to_string(), 2));
-        assert_eq!(conteos[1], ("investigacion".to_string(), 1));
-        limpiar(&path);
+        crate::bloquear(async {
+            let (store, path) = base("top").await;
+            let uno = add(&store, "consulta", "cuánto factura el mes", "persona")
+                .await
+                .expect("alta");
+            let dos = add(&store, "consulta", "qué hora es", "cag")
+                .await
+                .expect("alta");
+            let tres = add(&store, "investigacion", "comparar bases", "oas")
+                .await
+                .expect("alta");
+            assert_eq!(uno, 1);
+            assert_eq!(dos, 2);
+            assert_eq!(tres, 3);
+            let conteos = top(&store, None, 10).await.expect("top");
+            assert_eq!(conteos.len(), 2);
+            assert_eq!(conteos[0], ("consulta".to_string(), 2));
+            assert_eq!(conteos[1], ("investigacion".to_string(), 1));
+            limpiar(&path);
+        })
     }
 
     #[test]
     fn un_tipo_desconocido_no_se_registra() {
-        let (store, path) = base("tipo");
-        let error = add(&store, "codigo", "algo", "persona").expect_err("no es un tipo");
-        assert!(error.contains("tipo desconocido"), "{error}");
-        let conteos = top(&store, None, 10).expect("top");
-        assert!(conteos.is_empty());
-        limpiar(&path);
+        crate::bloquear(async {
+            let (store, path) = base("tipo").await;
+            let error = add(&store, "codigo", "algo", "persona")
+                .await
+                .expect_err("no es un tipo");
+            assert!(error.contains("tipo desconocido"), "{error}");
+            let conteos = top(&store, None, 10).await.expect("top");
+            assert!(conteos.is_empty());
+            limpiar(&path);
+        })
     }
 
     #[test]
@@ -279,39 +300,48 @@ mod tests {
 
     #[test]
     fn un_actor_desconocido_no_se_registra() {
-        let (store, path) = base("actor");
-        let error = add(&store, "consulta", "algo", "agente").expect_err("no es un actor");
-        assert!(error.contains("actor desconocido"), "{error}");
-        let conteos = top(&store, None, 10).expect("top");
-        assert!(conteos.is_empty());
-        limpiar(&path);
+        crate::bloquear(async {
+            let (store, path) = base("actor").await;
+            let error = add(&store, "consulta", "algo", "agente")
+                .await
+                .expect_err("no es un actor");
+            assert!(error.contains("actor desconocido"), "{error}");
+            let conteos = top(&store, None, 10).await.expect("top");
+            assert!(conteos.is_empty());
+            limpiar(&path);
+        })
     }
 
     #[test]
     fn el_filtro_por_tipo_cuenta_solo_lo_de_ese_tipo() {
-        let (store, path) = base("filtro");
-        add(&store, "consulta", "a", "persona").expect("alta");
-        add(&store, "consulta", "b", "persona").expect("alta");
-        add(&store, "explicacion", "c", "oas").expect("alta");
-        let conteos = top(&store, Some("consulta"), 10).expect("top");
-        assert_eq!(conteos.len(), 1);
-        assert_eq!(conteos[0], ("consulta".to_string(), 2));
-        limpiar(&path);
+        crate::bloquear(async {
+            let (store, path) = base("filtro").await;
+            add(&store, "consulta", "a", "persona").await.expect("alta");
+            add(&store, "consulta", "b", "persona").await.expect("alta");
+            add(&store, "explicacion", "c", "oas").await.expect("alta");
+            let conteos = top(&store, Some("consulta"), 10).await.expect("top");
+            assert_eq!(conteos.len(), 1);
+            assert_eq!(conteos[0], ("consulta".to_string(), 2));
+            limpiar(&path);
+        })
     }
 
     #[test]
     fn el_resumen_corto_se_recorta() {
-        let (store, path) = base("slug");
-        let largo = "x".repeat(200);
-        let id = add(&store, "consulta", &largo, "").expect("alta");
-        let rows = store
-            .query("SELECT slug FROM requests WHERE id = ?", &[Value::from(id)])
-            .expect("no se pudo leer");
-        assert_eq!(
-            rows[0][0].as_str().unwrap_or_default().chars().count(),
-            SLUG_MAX
-        );
-        limpiar(&path);
+        crate::bloquear(async {
+            let (store, path) = base("slug").await;
+            let largo = "x".repeat(200);
+            let id = add(&store, "consulta", &largo, "").await.expect("alta");
+            let rows = store
+                .query("SELECT slug FROM requests WHERE id = ?", &[Value::from(id)])
+                .await
+                .expect("no se pudo leer");
+            assert_eq!(
+                rows[0][0].as_str().unwrap_or_default().chars().count(),
+                SLUG_MAX
+            );
+            limpiar(&path);
+        })
     }
 
     #[test]

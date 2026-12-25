@@ -25,14 +25,17 @@ pub fn atender(store: &Store, catalogo: &Catalogo) -> Result<(), String> {
     let salida = std::io::stdout();
     let mut lector = BufReader::new(entrada.lock());
     let mut escritor = salida.lock();
-    atender_con(&mut lector, &mut escritor, store, catalogo)
+    // El dispatcher es asíncrono y el bucle lee línea por línea: el binario
+    // local no es el Worker, así que espera cada respuesta con el executor
+    // mínimo.
+    crate::bloquear(atender_con(&mut lector, &mut escritor, store, catalogo))
 }
 
 /// Atiende el protocolo con la entrada y la salida que se le pasan.
 ///
 /// La entrada y la salida son parámetros para que el ida y vuelta se pueda
 /// probar sin un proceso: lo que se lee y lo que se escribe.
-fn atender_con<R: BufRead, W: Write>(
+async fn atender_con<R: BufRead, W: Write>(
     lector: &mut R,
     escritor: &mut W,
     store: &Store,
@@ -54,7 +57,7 @@ fn atender_con<R: BufRead, W: Write>(
         }
         // La respuesta del cliente a una elicitation: no es una petición, es
         // la contestación a una pregunta que el Core ya hizo.
-        if let Some(respuesta) = responder_elicitacion(&mut estado, store, texto, None) {
+        if let Some(respuesta) = responder_elicitacion(&mut estado, store, texto, None).await {
             escribir(escritor, &respuesta)?;
             continue;
         }
@@ -75,7 +78,7 @@ fn atender_con<R: BufRead, W: Write>(
                 mcp::VERSION_PROTOCOLO
             );
         }
-        match mcp::despachar_con_estado(&mut estado, store, catalogo, &peticion) {
+        match mcp::despachar_con_estado(&mut estado, store, catalogo, &peticion).await {
             mcp::Despliegue::Respuesta(respuesta) => {
                 if respuesta.hay_respuesta() {
                     escribir(escritor, &respuesta)?;
@@ -85,7 +88,8 @@ fn atender_con<R: BufRead, W: Write>(
                 // La pregunta al cliente: la petición de elicitation sale por
                 // el mismo canal, y se espera su respuesta.
                 escribir_peticion(escritor, &pregunta.peticion)?;
-                if let Some(respuesta) = esperar_elicitacion(lector, &mut estado, store, &pregunta)
+                if let Some(respuesta) =
+                    esperar_elicitacion(lector, &mut estado, store, &pregunta).await
                 {
                     escribir(escritor, &respuesta)?;
                 }
@@ -99,7 +103,7 @@ fn atender_con<R: BufRead, W: Write>(
 ///
 /// La respuesta trae el id de la pregunta a la que contesta: si no hay una
 /// pregunta esperando ese id, la línea es otra cosa.
-fn responder_elicitacion(
+async fn responder_elicitacion(
     estado: &mut mcp::Estado,
     store: &Store,
     texto: &str,
@@ -118,7 +122,7 @@ fn responder_elicitacion(
         }
     }
     let resultado = valor.get("result").cloned().unwrap_or(Value::Null);
-    mcp::responder_elicitacion(estado, store, id, &resultado)
+    mcp::responder_elicitacion(estado, store, id, &resultado).await
 }
 
 /// Espera la respuesta del cliente a la pregunta que se hizo.
@@ -126,7 +130,7 @@ fn responder_elicitacion(
 /// Se leen líneas hasta que llega la respuesta con el id de la pregunta.
 /// Las que no son —otra petición del cliente, una notificación— se pasan por
 /// alto: el orden del protocolo las trae después.
-fn esperar_elicitacion<R: BufRead>(
+async fn esperar_elicitacion<R: BufRead>(
     lector: &mut R,
     estado: &mut mcp::Estado,
     store: &Store,
@@ -145,7 +149,7 @@ fn esperar_elicitacion<R: BufRead>(
             continue;
         }
         if let Some(respuesta) =
-            responder_elicitacion(estado, store, texto, pregunta.peticion.id.as_ref())
+            responder_elicitacion(estado, store, texto, pregunta.peticion.id.as_ref()).await
         {
             return Some(respuesta);
         }
@@ -203,7 +207,7 @@ mod tests {
             std::fs::create_dir_all(&carpeta).expect("no se pudo crear la carpeta");
             let ruta = carpeta.join("docs.db");
             let store = Store::open(&ruta.to_string_lossy()).expect("no se pudo abrir la base");
-            store.migrate().expect("no se pudo crear el esquema");
+            crate::bloquear(store.migrate()).expect("no se pudo crear el esquema");
             BaseTemporal { store, carpeta }
         }
     }
@@ -215,120 +219,141 @@ mod tests {
     }
 
     /// El roster mínimo: Ana es la PO del proyecto.
-    fn roster(store: &Store) {
-        ticket_store::upsert_persona(store, "111", "Ana", "developer", Some("core"))
-            .expect("no se pudo escribir la persona");
-        ticket_store::upsert_proyecto(store, "alpha", "Alfa", Some("111"), None)
-            .expect("no se pudo escribir el proyecto");
+    async fn roster(store: &Store) {
+        crate::bloquear(ticket_store::upsert_persona(
+            store,
+            "111",
+            "Ana",
+            "developer",
+            Some("core"),
+        ))
+        .expect("no se pudo escribir la persona");
+        crate::bloquear(ticket_store::upsert_proyecto(
+            store,
+            "alpha",
+            "Alfa",
+            Some("111"),
+            None,
+        ))
+        .expect("no se pudo escribir el proyecto");
     }
 
     #[test]
     fn el_transporte_stdio_hace_el_ida_y_vuelta_de_la_aprobacion() {
-        let base = BaseTemporal::nueva("aprobacion");
-        let catalogo = Catalogo::embebido();
-        roster(&base.store);
-        let hash = crate::domain::store::hash(CONTRATO);
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("aprobacion");
+            let catalogo = Catalogo::embebido();
+            roster(&base.store).await;
+            let hash = crate::domain::store::hash(CONTRATO);
 
-        // El cliente habla: declara la capacidad, abre el ticket, pide la
-        // aprobación y contesta la pregunta.
-        let entrada = [
-            json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "_meta": {
-                        mcp::CLAVE_CAPACIDADES_CLIENTE: {
-                            "elicitation": {"mode": mcp::MODO_ELICITACION},
-                            "session": {"identity": "111"},
+            // El cliente habla: declara la capacidad, abre el ticket, pide la
+            // aprobación y contesta la pregunta.
+            let entrada = [
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "_meta": {
+                            mcp::CLAVE_CAPACIDADES_CLIENTE: {
+                                "elicitation": {"mode": mcp::MODO_ELICITACION},
+                                "session": {"identity": "111"},
+                            }
                         }
                     }
-                }
-            }),
-            json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": {
-                    "name": "ticket.open",
-                    "arguments": {
-                        "title": "Agregar el comando de tickets",
-                        "contract": CONTRATO,
-                        "kind": "codigo",
-                        "executor": "cag",
-                        "project": "alpha",
-                        "role": "developer",
+                }),
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "ticket.open",
+                        "arguments": {
+                            "title": "Agregar el comando de tickets",
+                            "contract": CONTRATO,
+                            "kind": "codigo",
+                            "executor": "cag",
+                            "project": "alpha",
+                            "role": "developer",
+                        }
                     }
-                }
-            }),
-            json!({
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {
-                    "name": "ticket.approve",
-                    "arguments": {"id": "T-001"}
-                }
-            }),
-            json!({
-                "jsonrpc": "2.0",
-                "id": "elic-1",
-                "result": {
-                    "action": "accept",
-                    "content": {
-                        "ticket_id": "T-001",
-                        "contract_version": 1,
-                        "contract_hash": hash,
-                        "approved_by": "111",
-                        "confirmed": true,
+                }),
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "ticket.approve",
+                        "arguments": {"id": "T-001"}
                     }
-                }
-            }),
-        ]
-        .iter()
-        .map(|linea| linea.to_string())
-        .collect::<Vec<String>>()
-        .join("\n");
-
-        let mut lector = BufReader::new(entrada.as_bytes());
-        let mut salida: Vec<u8> = Vec::new();
-        atender_con(&mut lector, &mut salida, &base.store, &catalogo).expect("atiende");
-
-        let texto = String::from_utf8(salida).expect("utf8");
-        let lineas: Vec<Value> = texto
-            .lines()
-            .map(|linea| serde_json::from_str(linea).expect("json"))
-            .collect();
-        assert_eq!(lineas.len(), 4, "{texto}");
-        // La tercera línea es la pregunta al cliente.
-        let pregunta = &lineas[2];
-        assert_eq!(
-            pregunta.get("method").and_then(Value::as_str),
-            Some("elicitation/create")
-        );
-        assert_eq!(pregunta.get("id").and_then(Value::as_str), Some("elic-1"));
-        // Y la cuarta es el resultado de la tool call, ya con el ticket
-        // aprobado y la identidad de quien aprobó.
-        let contenido = lineas[3].get("result").expect("el resultado");
-        let estructurado = contenido.get("structuredContent").expect("el contenido");
-        assert_eq!(
-            estructurado.get("state").and_then(Value::as_str),
-            Some("APPROVED")
-        );
-        assert_eq!(
-            estructurado.get("approved_by").and_then(Value::as_str),
-            Some("111")
-        );
-        // Y el ticket quedó aprobado, con el aprobador en el evento.
-        let ticket = ticket_store::get(&base.store, "T-001")
-            .expect("lee")
-            .expect("está");
-        assert_eq!(ticket.state, "APPROVED");
-        let eventos = ticket_store::eventos_de(&base.store, "ticket:T-001").expect("lee");
-        let evento = eventos
+                }),
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": "elic-1",
+                    "result": {
+                        "action": "accept",
+                        "content": {
+                            "ticket_id": "T-001",
+                            "contract_version": 1,
+                            "contract_hash": hash,
+                            "approved_by": "111",
+                            "confirmed": true,
+                        }
+                    }
+                }),
+            ]
             .iter()
-            .find(|evento| evento.kind == "ticket_approved")
-            .expect("el evento");
-        assert_eq!(evento.actor_id, "111");
+            .map(|linea| linea.to_string())
+            .collect::<Vec<String>>()
+            .join("\n");
+
+            let mut lector = BufReader::new(entrada.as_bytes());
+            let mut salida: Vec<u8> = Vec::new();
+            crate::bloquear(atender_con(
+                &mut lector,
+                &mut salida,
+                &base.store,
+                &catalogo,
+            ))
+            .expect("atiende");
+
+            let texto = String::from_utf8(salida).expect("utf8");
+            let lineas: Vec<Value> = texto
+                .lines()
+                .map(|linea| serde_json::from_str(linea).expect("json"))
+                .collect();
+            assert_eq!(lineas.len(), 4, "{texto}");
+            // La tercera línea es la pregunta al cliente.
+            let pregunta = &lineas[2];
+            assert_eq!(
+                pregunta.get("method").and_then(Value::as_str),
+                Some("elicitation/create")
+            );
+            assert_eq!(pregunta.get("id").and_then(Value::as_str), Some("elic-1"));
+            // Y la cuarta es el resultado de la tool call, ya con el ticket
+            // aprobado y la identidad de quien aprobó.
+            let contenido = lineas[3].get("result").expect("el resultado");
+            let estructurado = contenido.get("structuredContent").expect("el contenido");
+            assert_eq!(
+                estructurado.get("state").and_then(Value::as_str),
+                Some("APPROVED")
+            );
+            assert_eq!(
+                estructurado.get("approved_by").and_then(Value::as_str),
+                Some("111")
+            );
+            // Y el ticket quedó aprobado, con el aprobador en el evento.
+            let ticket = crate::bloquear(ticket_store::get(&base.store, "T-001"))
+                .expect("lee")
+                .expect("está");
+            assert_eq!(ticket.state, "APPROVED");
+            let eventos = crate::bloquear(ticket_store::eventos_de(&base.store, "ticket:T-001"))
+                .expect("lee");
+            let evento = eventos
+                .iter()
+                .find(|evento| evento.kind == "ticket_approved")
+                .expect("el evento");
+            assert_eq!(evento.actor_id, "111");
+        })
     }
 }

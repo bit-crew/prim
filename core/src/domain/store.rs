@@ -11,7 +11,9 @@
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::{JsCast, JsValue};
@@ -39,96 +41,212 @@ pub struct MotorLocal;
 // El cliente HTTP: la costura entre el binario y el Worker.
 // ---------------------------------------------------------------------------
 
+/// Una petición HTTP: lo que el cliente necesita saber.
+///
+/// El cuerpo va como JSON: es lo que habla Turso y lo que habla la API de
+/// los embeddings.
+#[derive(Debug, Clone)]
+pub struct PeticionHttp<'a> {
+    /// El método: `GET` o `POST`.
+    pub metodo: &'a str,
+    /// La URL.
+    pub url: &'a str,
+    /// Las cabeceras: la de autorización y las de la plataforma.
+    pub cabeceras: Vec<(&'static str, String)>,
+    /// El cuerpo: el JSON de la petición, si lo hay.
+    pub cuerpo: Option<&'a Value>,
+}
+
+/// La respuesta de una petición HTTP.
+///
+/// El estado va aparte del cuerpo: un 404 no es un fallo del transporte, es
+/// una respuesta, y el que la pidió decide qué hacer con ella.
+#[derive(Debug, Clone)]
+pub struct RespuestaHttp {
+    /// El código de estado.
+    pub estado: u16,
+    /// El cuerpo, como texto.
+    pub cuerpo: String,
+}
+
 /// El cliente HTTP del Store.
 ///
 /// El Store habla con Turso por su API HTTP. El cliente esta detras de un
 /// trait para que cada runtime use el suyo —`ureq` en el binario, la Fetch API
 /// del Worker— sin que el dominio se entere de la diferencia.
+///
+/// La peticion es asincrona: el runtime del Worker no tiene I/O sincronico, y
+/// el dominio no puede ser sincrono si ha de correr alla.
 pub trait ClienteHttp {
-    /// POST de un cuerpo JSON; devuelve la respuesta ya parseada.
-    fn post(&self, url: &str, autorizacion: &str, cuerpo: &Value) -> Result<Value, String>;
+    /// Hace la petición y devuelve la respuesta.
+    ///
+    /// Un estado que no es 2xx no es un error del transporte: la respuesta
+    /// vuelve con su estado y su cuerpo, y el que la pidió decide.
+    fn pedir<'a>(
+        &'a self,
+        peticion: PeticionHttp<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<RespuestaHttp, String>> + 'a>>;
 }
 
 /// El cliente HTTP del binario: `ureq`.
+///
+/// `ureq` es bloqueante: la peticion sale en un hilo aparte y el futuro
+/// espera el resultado. El ejecutor no se queda esperando la red.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Default)]
 pub struct ClienteUreq;
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ClienteHttp for ClienteUreq {
-    fn post(&self, url: &str, autorizacion: &str, cuerpo: &Value) -> Result<Value, String> {
-        let respuesta = ureq::post(url)
-            .header("Authorization", autorizacion)
-            .send_json(cuerpo)
-            .map_err(|e| format!("no se pudo hablar con Turso: {e}"))?;
-        respuesta
-            .into_body()
-            .read_json()
-            .map_err(|e| format!("respuesta inválida de Turso: {e}"))
+    fn pedir<'a>(
+        &'a self,
+        peticion: PeticionHttp<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<RespuestaHttp, String>> + 'a>> {
+        let metodo = peticion.metodo.to_string();
+        let url = peticion.url.to_string();
+        let cabeceras = peticion.cabeceras.clone();
+        let cuerpo = peticion.cuerpo.cloned();
+        Box::pin(async move {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let aviso = std::sync::Arc::new(std::sync::Mutex::new(None::<std::task::Waker>));
+            let aviso_del_hilo = std::sync::Arc::clone(&aviso);
+            std::thread::spawn(move || {
+                let resultado = pedir_con_ureq(&metodo, &url, &cabeceras, cuerpo.as_ref());
+                let _ = tx.send(resultado);
+                // El que espera puede estar dormido: lo despertamos.
+                if let Ok(mut slot) = aviso_del_hilo.lock() {
+                    if let Some(despertador) = slot.take() {
+                        despertador.wake();
+                    }
+                }
+            });
+            std::future::poll_fn(move |cx| {
+                // El despertador se guarda antes de mirar la respuesta: si el
+                // hilo termina entre las dos cosas, la señal no se pierde.
+                *aviso.lock().expect("el candado del aviso") = Some(cx.waker().clone());
+                match rx.try_recv() {
+                    Ok(resultado) => std::task::Poll::Ready(resultado),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => std::task::Poll::Pending,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => std::task::Poll::Ready(
+                        Err("la petición HTTP terminó sin respuesta".to_string()),
+                    ),
+                }
+            })
+            .await
+        })
     }
+}
+
+/// La peticion con `ureq`: el transporte bloqueante del binario.
+///
+/// Un estado que no es 2xx no es un error: vuelve con su estado, y el que la
+/// pidió decide.
+#[cfg(not(target_arch = "wasm32"))]
+fn pedir_con_ureq(
+    metodo: &str,
+    url: &str,
+    cabeceras: &[(&'static str, String)],
+    cuerpo: Option<&Value>,
+) -> Result<RespuestaHttp, String> {
+    let agente = agente();
+    let respuesta = match metodo {
+        "GET" => {
+            let mut peticion = agente.get(url);
+            for (nombre, valor) in cabeceras {
+                peticion = peticion.header(*nombre, valor);
+            }
+            peticion.call()
+        }
+        "POST" => {
+            let mut peticion = agente.post(url);
+            for (nombre, valor) in cabeceras {
+                peticion = peticion.header(*nombre, valor);
+            }
+            match cuerpo {
+                Some(cuerpo) => peticion.send_json(cuerpo),
+                None => peticion.send_empty(),
+            }
+        }
+        otro => return Err(format!("método HTTP desconocido: {otro}")),
+    };
+    let respuesta = respuesta.map_err(|e| e.to_string())?;
+    let estado = respuesta.status().as_u16();
+    let cuerpo = respuesta
+        .into_body()
+        .read_to_string()
+        .map_err(|e| e.to_string())?;
+    Ok(RespuestaHttp { estado, cuerpo })
+}
+
+/// El agente de `ureq`: uno solo, con los estados que no son errores.
+#[cfg(not(target_arch = "wasm32"))]
+fn agente() -> &'static ureq::Agent {
+    static AGENTE: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENTE.get_or_init(|| {
+        ureq::Agent::new_with_config(
+            ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .build(),
+        )
+    })
 }
 
 /// El cliente HTTP del Worker: la Fetch API del runtime.
 ///
-/// La Fetch API es asincrona: por eso la peticion real esta en
-/// `post_async`, que es la que usa el entry point del modulo wasm. El metodo
-/// sincrono del trait no puede existir en el Worker —el runtime no tiene I/O
-/// sincrono— asi que lo dice, en vez de fingir que la peticion salio.
+/// La Fetch API es asincrona: la respuesta es una promesa, y el futuro la
+/// espera.
 #[cfg(target_arch = "wasm32")]
 #[derive(Debug, Default)]
 pub struct ClienteFetch;
 
 #[cfg(target_arch = "wasm32")]
-impl ClienteFetch {
-    /// La peticion asincrona: la Fetch API del runtime.
-    pub async fn post_async(
-        &self,
-        url: &str,
-        autorizacion: &str,
-        cuerpo: &Value,
-    ) -> Result<Value, String> {
-        let texto = serde_json::to_string(cuerpo)
-            .map_err(|e| format!("no se pudo armar el cuerpo de la petición: {e}"))?;
-        let init = web_sys::RequestInit::new();
-        init.set_method("POST");
-        init.set_headers(&cabeceras(autorizacion)?);
-        init.set_body(&JsValue::from_str(&texto));
-        let peticion = web_sys::Request::new_with_str_and_init(url, &init)
-            .map_err(|e| format!("no se pudo armar la petición: {e:?}"))?;
-        let respuesta = fetch(&peticion).await?;
-        let promesa = respuesta
-            .text()
-            .map_err(|e| format!("no se pudo leer la respuesta: {e:?}"))?;
-        let promesa = js_sys::Promise::from(promesa);
-        let cuerpo: String = wasm_bindgen_futures::JsFuture::from(promesa)
-            .await
-            .map_err(|e| format!("no se pudo leer la respuesta: {e:?}"))?
-            .as_string()
-            .ok_or("la respuesta de Turso no es texto".to_string())?;
-        serde_json::from_str(&cuerpo).map_err(|e| format!("respuesta inválida de Turso: {e}"))
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
 impl ClienteHttp for ClienteFetch {
-    fn post(&self, url: &str, _autorizacion: &str, _cuerpo: &Value) -> Result<Value, String> {
-        Err(format!(
-            "el runtime del Worker no tiene I/O sincronico: la petición a {url} tiene que salir por ClienteFetch::post_async"
-        ))
+    fn pedir<'a>(
+        &'a self,
+        peticion: PeticionHttp<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<RespuestaHttp, String>> + 'a>> {
+        Box::pin(async move {
+            let init = web_sys::RequestInit::new();
+            init.set_method(peticion.metodo);
+            init.set_headers(&cabeceras(&peticion.cabeceras, peticion.cuerpo.is_some())?);
+            if let Some(cuerpo) = peticion.cuerpo {
+                let texto = serde_json::to_string(cuerpo)
+                    .map_err(|e| format!("no se pudo armar el cuerpo de la petición: {e}"))?;
+                init.set_body(&JsValue::from_str(&texto));
+            }
+            let peticion = web_sys::Request::new_with_str_and_init(peticion.url, &init)
+                .map_err(|e| format!("no se pudo armar la petición: {e:?}"))?;
+            let respuesta = fetch(&peticion).await?;
+            let estado = respuesta.status();
+            let promesa = respuesta
+                .text()
+                .map_err(|e| format!("no se pudo leer la respuesta: {e:?}"))?;
+            let promesa = js_sys::Promise::from(promesa);
+            let cuerpo: String = wasm_bindgen_futures::JsFuture::from(promesa)
+                .await
+                .map_err(|e| format!("no se pudo leer la respuesta: {e:?}"))?
+                .as_string()
+                .ok_or("la respuesta no es texto".to_string())?;
+            Ok(RespuestaHttp { estado, cuerpo })
+        })
     }
 }
 
-/// La cabecera de autorizacion, como la espera la Fetch API.
+/// Las cabeceras, como la espera la Fetch API.
 #[cfg(target_arch = "wasm32")]
-fn cabeceras(autorizacion: &str) -> Result<JsValue, String> {
-    let cabeceras = web_sys::Headers::new().map_err(|e| format!("cabeceras: {e:?}"))?;
-    cabeceras
-        .set("Authorization", autorizacion)
-        .map_err(|e| format!("cabeceras: {e:?}"))?;
-    cabeceras
-        .set("Content-Type", "application/json")
-        .map_err(|e| format!("cabeceras: {e:?}"))?;
-    Ok(JsValue::from(cabeceras))
+fn cabeceras(cabeceras: &[(&'static str, String)], con_cuerpo: bool) -> Result<JsValue, String> {
+    let headers = web_sys::Headers::new().map_err(|e| format!("cabeceras: {e:?}"))?;
+    for (nombre, valor) in cabeceras {
+        headers
+            .set(*nombre, valor)
+            .map_err(|e| format!("cabeceras: {e:?}"))?;
+    }
+    if con_cuerpo {
+        headers
+            .set("Content-Type", "application/json")
+            .map_err(|e| format!("cabeceras: {e:?}"))?;
+    }
+    Ok(JsValue::from(headers))
 }
 
 /// La llamada al `fetch` global del runtime.
@@ -154,14 +272,17 @@ async fn fetch(peticion: &web_sys::Request) -> Result<web_sys::Response, String>
 }
 
 /// El cliente HTTP del runtime: `ureq` en el binario, la Fetch API en el Worker.
+///
+/// Lo usa el Store, y también el dominio que habla con otra API por HTTP: la
+/// de los embeddings y la de la plataforma de la memoria.
 #[cfg(not(target_arch = "wasm32"))]
-fn cliente() -> &'static dyn ClienteHttp {
+pub(crate) fn cliente() -> &'static dyn ClienteHttp {
     &ClienteUreq
 }
 
 /// El cliente HTTP del runtime: `ureq` en el binario, la Fetch API en el Worker.
 #[cfg(target_arch = "wasm32")]
-fn cliente() -> &'static dyn ClienteHttp {
+pub(crate) fn cliente() -> &'static dyn ClienteHttp {
     &ClienteFetch
 }
 
@@ -218,12 +339,12 @@ impl Store {
     }
 
     /// Crea la tabla si no esta y agrega las columnas nuevas.
-    pub fn migrate(&self) -> Result<(), String> {
-        schema::apply_schema(self)
+    pub async fn migrate(&self) -> Result<(), String> {
+        schema::apply_schema(self).await
     }
 
     /// Corre una consulta y devuelve las filas.
-    pub fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Vec<Value>>, String> {
+    pub async fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Vec<Value>>, String> {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
             Store::Sqlite(connection) => {
@@ -246,12 +367,12 @@ impl Store {
             }
             #[cfg(target_arch = "wasm32")]
             Store::Sqlite(_) => Err(SIN_SQLITE.to_string()),
-            Store::Turso { base, token } => turso_query(cliente(), base, token, sql, params),
+            Store::Turso { base, token } => turso_query(cliente(), base, token, sql, params).await,
         }
     }
 
     /// Corre una sentencia que no devuelve filas.
-    pub fn execute(&self, sql: &str, params: &[Value]) -> Result<(), String> {
+    pub async fn execute(&self, sql: &str, params: &[Value]) -> Result<(), String> {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
             Store::Sqlite(connection) => connection
@@ -263,17 +384,17 @@ impl Store {
                 .map_err(|e| format!("no se pudo escribir: {e}")),
             #[cfg(target_arch = "wasm32")]
             Store::Sqlite(_) => Err(SIN_SQLITE.to_string()),
-            Store::Turso { base, token } => {
-                turso_query(cliente(), base, token, sql, params).map(|_| ())
-            }
+            Store::Turso { base, token } => turso_query(cliente(), base, token, sql, params)
+                .await
+                .map(|_| ()),
         }
     }
 }
 
 /// Abre la base del DSN y deja el esquema listo.
-pub fn open() -> Result<Store, String> {
+pub async fn open() -> Result<Store, String> {
     let store = Store::open(&dsn())?;
-    schema::apply_schema(&store)?;
+    schema::apply_schema(&store).await?;
     Ok(store)
 }
 
@@ -285,7 +406,7 @@ const SIN_SQLITE: &str = "en el Worker no hay SQLite: el unico camino es Turso";
 ///
 /// El cliente HTTP va por parametro: asi el binario usa `ureq`, el Worker
 /// usa la Fetch API, y el test usa el suyo.
-pub fn turso_query(
+pub async fn turso_query(
     cliente: &dyn ClienteHttp,
     base: &str,
     token: &str,
@@ -299,11 +420,24 @@ pub fn turso_query(
             {"type": "close"}
         ]
     });
-    let body = cliente.post(
-        &format!("https://{base}/v2/pipeline"),
-        &format!("Bearer {token}"),
-        &request,
-    )?;
+    let url = format!("https://{base}/v2/pipeline");
+    let respuesta = cliente
+        .pedir(PeticionHttp {
+            metodo: "POST",
+            url: &url,
+            cabeceras: vec![("Authorization", format!("Bearer {token}"))],
+            cuerpo: Some(&request),
+        })
+        .await
+        .map_err(|e| format!("no se pudo hablar con Turso: {e}"))?;
+    if !(200..300).contains(&respuesta.estado) {
+        return Err(format!(
+            "no se pudo hablar con Turso: http status: {}",
+            respuesta.estado
+        ));
+    }
+    let body: Value = serde_json::from_str(&respuesta.cuerpo)
+        .map_err(|e| format!("respuesta inválida de Turso: {e}"))?;
     // Turso puede mandar el error de la sentencia arriba de todo.
     if let Some(error) = body.get("error") {
         let mensaje = error
@@ -498,14 +632,19 @@ pub fn unique() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::Future;
+    use std::pin::Pin;
+
+    /// Lo que le pidieron al cliente: la url, las cabeceras y el cuerpo.
+    type Llamada = (String, Vec<(String, String)>, Option<Value>);
 
     /// Un cliente HTTP de mentira: devuelve lo que el test quiere y deja
     /// registrado lo que le pidieron.
     struct ClienteFalso {
-        /// Lo que contesta.
+        /// Lo que contesta: el cuerpo de la respuesta.
         respuesta: Result<Value, String>,
-        /// Lo que le pidieron: la url, la cabecera y el cuerpo.
-        llamadas: std::cell::RefCell<Vec<(String, String, Value)>>,
+        /// Lo que le pidieron: la url, las cabeceras y el cuerpo.
+        llamadas: std::cell::RefCell<Vec<Llamada>>,
     }
 
     impl ClienteFalso {
@@ -518,13 +657,28 @@ mod tests {
     }
 
     impl ClienteHttp for ClienteFalso {
-        fn post(&self, url: &str, autorizacion: &str, cuerpo: &Value) -> Result<Value, String> {
-            self.llamadas.borrow_mut().push((
-                url.to_string(),
-                autorizacion.to_string(),
-                cuerpo.clone(),
-            ));
-            self.respuesta.clone()
+        fn pedir<'a>(
+            &'a self,
+            peticion: PeticionHttp<'a>,
+        ) -> Pin<Box<dyn Future<Output = Result<RespuestaHttp, String>> + 'a>> {
+            let cabeceras = peticion
+                .cabeceras
+                .iter()
+                .map(|(nombre, valor)| (nombre.to_string(), valor.clone()))
+                .collect();
+            let cuerpo = peticion.cuerpo.cloned();
+            let url = peticion.url.to_string();
+            self.llamadas.borrow_mut().push((url, cabeceras, cuerpo));
+            let respuesta = self.respuesta.clone();
+            Box::pin(async move {
+                match respuesta {
+                    Ok(valor) => Ok(RespuestaHttp {
+                        estado: 200,
+                        cuerpo: valor.to_string(),
+                    }),
+                    Err(mensaje) => Err(mensaje),
+                }
+            })
         }
     }
 
@@ -535,19 +689,22 @@ mod tests {
         let cliente = ClienteFalso::nuevo(Ok(serde_json::json!({
             "results": [{"response": {"result": {"rows": [[{"type": "text", "value": "Turso"}]]}}}]
         })));
-        let filas = turso_query(
+        let filas = crate::bloquear(turso_query(
             &cliente,
             "db-org.turso.io",
             "secreto",
             "SELECT 1",
             &[Value::from("x")],
-        )
+        ))
         .expect("consulta");
         let llamadas = cliente.llamadas.borrow();
         assert_eq!(llamadas.len(), 1);
         assert_eq!(llamadas[0].0, "https://db-org.turso.io/v2/pipeline");
-        assert_eq!(llamadas[0].1, "Bearer secreto");
-        let peticiones = llamadas[0].2["requests"].as_array().expect("requests");
+        assert_eq!(llamadas[0].1[0].0, "Authorization");
+        assert_eq!(llamadas[0].1[0].1, "Bearer secreto");
+        let peticiones = llamadas[0].2.as_ref().expect("cuerpo")["requests"]
+            .as_array()
+            .expect("requests");
         assert_eq!(peticiones[0]["stmt"]["sql"], serde_json::json!("SELECT 1"));
         assert_eq!(peticiones[0]["stmt"]["args"][0], serde_json::json!("x"));
         // Las celdas tipadas de Turso salen como valores planos.
@@ -560,8 +717,14 @@ mod tests {
         let cliente = ClienteFalso::nuevo(Ok(serde_json::json!({
             "results": [{"response": {"result": {"rows": [[{"type": "null"}]]}}}]
         })));
-        let filas =
-            turso_query(&cliente, "db.turso.io", "secreto", "SELECT 1", &[]).expect("consulta");
+        let filas = crate::bloquear(turso_query(
+            &cliente,
+            "db.turso.io",
+            "secreto",
+            "SELECT 1",
+            &[],
+        ))
+        .expect("consulta");
         assert_eq!(filas, vec![vec![Value::Null]]);
     }
 
@@ -572,8 +735,14 @@ mod tests {
         let cliente = ClienteFalso::nuevo(Ok(serde_json::json!({
             "error": {"message": "no such table: tickets"}
         })));
-        let error =
-            turso_query(&cliente, "db.turso.io", "secreto", "SELECT 1", &[]).expect_err("error");
+        let error = crate::bloquear(turso_query(
+            &cliente,
+            "db.turso.io",
+            "secreto",
+            "SELECT 1",
+            &[],
+        ))
+        .expect_err("error");
         assert!(error.contains("no such table: tickets"), "{error}");
     }
 
@@ -583,9 +752,31 @@ mod tests {
         let cliente = ClienteFalso::nuevo(Ok(serde_json::json!({
             "results": [{"error": {"message": "constraint failed"}}]
         })));
-        let error =
-            turso_query(&cliente, "db.turso.io", "secreto", "INSERT", &[]).expect_err("error");
+        let error = crate::bloquear(turso_query(
+            &cliente,
+            "db.turso.io",
+            "secreto",
+            "INSERT",
+            &[],
+        ))
+        .expect_err("error");
         assert!(error.contains("constraint failed"), "{error}");
+    }
+
+    /// Un estado que no es 2xx es un error: la respuesta se rechaza con el
+    /// estado que dio el servidor.
+    #[test]
+    fn un_estado_que_no_es_2xx_es_un_error() {
+        let cliente = ClienteFalso::nuevo(Err("http status: 401".to_string()));
+        let error = crate::bloquear(turso_query(
+            &cliente,
+            "db.turso.io",
+            "secreto",
+            "SELECT 1",
+            &[],
+        ))
+        .expect_err("error");
+        assert!(error.contains("no se pudo hablar con Turso"), "{error}");
     }
 
     /// Un DSN de Turso es Turso: el Store no lo confunde con un archivo.
@@ -608,10 +799,9 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("docs.db");
         let store = Store::open(path.to_str().unwrap_or("docs.db")).expect("base");
-        store.migrate().expect("esquema");
-        let rows = store
-            .query("SELECT COUNT(*) FROM documents", &[])
-            .expect("consulta");
+        crate::bloquear(store.migrate()).expect("esquema");
+        let rows =
+            crate::bloquear(store.query("SELECT COUNT(*) FROM documents", &[])).expect("consulta");
         assert_eq!(rows.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -623,21 +813,20 @@ mod tests {
         let path = dir.join("docs.db");
         {
             let store = Store::open(path.to_str().unwrap_or("docs.db")).expect("base");
-            store.migrate().expect("esquema");
+            crate::bloquear(store.migrate()).expect("esquema");
             // Se simula una base vieja: sin la columna del modelo.
-            store.execute("DROP TABLE documents", &[]).expect("drop");
-            store
-                .execute(
-                    "CREATE TABLE documents (id TEXT NOT NULL, version INTEGER NOT NULL, embedding TEXT NOT NULL)",
-                    &[],
-                )
-                .expect("tabla vieja");
+            crate::bloquear(store.execute("DROP TABLE documents", &[])).expect("drop");
+            crate::bloquear(store.execute(
+                "CREATE TABLE documents (id TEXT NOT NULL, version INTEGER NOT NULL, embedding TEXT NOT NULL)",
+                &[],
+            ))
+            .expect("tabla vieja");
         }
         let store = Store::open(path.to_str().unwrap_or("docs.db")).expect("base");
-        store.migrate().expect("migracion");
-        let rows = store
-            .query("SELECT embedding_model FROM documents LIMIT 1", &[])
-            .expect("consulta");
+        crate::bloquear(store.migrate()).expect("migracion");
+        let rows =
+            crate::bloquear(store.query("SELECT embedding_model FROM documents LIMIT 1", &[]))
+                .expect("consulta");
         assert!(rows.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -648,42 +837,40 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("docs.db");
         let store = Store::open(path.to_str().unwrap_or("docs.db")).expect("base");
-        store.migrate().expect("esquema");
-        store
-            .execute(
-                "INSERT INTO documents (id, version, vigente, scope, project, title, sender, received_at, source, source_ref, url_original, mime, pages, language, content, summary, content_hash, embedding, embedding_model, superseded_by, ingested_at, ingested_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                &[
-                    Value::from("a"),
-                    Value::from(1),
-                    Value::from(1),
-                    Value::from("company"),
-                    Value::from("company"),
-                    Value::from("Título"),
-                    Value::from("ana"),
-                    Value::from("2026-11-29"),
-                    Value::from("discord"),
-                    Value::from("m1"),
-                    Value::from("blob:sha"),
-                    Value::from("application/pdf"),
-                    Value::from(3),
-                    Value::from("es"),
-                    Value::from("contenido"),
-                    Value::from("resumen"),
-                    Value::from("hash"),
-                    Value::from("[]"),
-                    Value::from(""),
-                    Value::from(""),
-                    Value::from("2026-11-29"),
-                    Value::from("agent"),
-                ],
-            )
-            .expect("inserción");
-        let rows = store
-            .query(
-                "SELECT title, pages FROM documents WHERE id = ?",
-                &[Value::from("a")],
-            )
-            .expect("consulta");
+        crate::bloquear(store.migrate()).expect("esquema");
+        crate::bloquear(store.execute(
+            "INSERT INTO documents (id, version, vigente, scope, project, title, sender, received_at, source, source_ref, url_original, mime, pages, language, content, summary, content_hash, embedding, embedding_model, superseded_by, ingested_at, ingested_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            &[
+                Value::from("a"),
+                Value::from(1),
+                Value::from(1),
+                Value::from("company"),
+                Value::from("company"),
+                Value::from("Título"),
+                Value::from("ana"),
+                Value::from("2026-11-29"),
+                Value::from("discord"),
+                Value::from("m1"),
+                Value::from("blob:sha"),
+                Value::from("application/pdf"),
+                Value::from(3),
+                Value::from("es"),
+                Value::from("contenido"),
+                Value::from("resumen"),
+                Value::from("hash"),
+                Value::from("[]"),
+                Value::from(""),
+                Value::from(""),
+                Value::from("2026-11-29"),
+                Value::from("agent"),
+            ],
+        ))
+        .expect("inserción");
+        let rows = crate::bloquear(store.query(
+            "SELECT title, pages FROM documents WHERE id = ?",
+            &[Value::from("a")],
+        ))
+        .expect("consulta");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0][0], Value::from("Título"));
         assert_eq!(rows[0][1], Value::from(3));

@@ -7,6 +7,10 @@
 //!
 //! Las variables no salen del ambiente del proceso (en el Worker no hay): las
 //! pasa el shim (`core/deploy/src/worker.js`), que las lee de los bindings.
+//!
+//! La respuesta es una promesa de JavaScript: el dominio es asincrono —el
+//! Store habla con Turso por HTTP y en el Worker el unico cliente es la Fetch
+//! API del runtime—, y el shim la espera antes de responder.
 
 use std::sync::OnceLock;
 
@@ -46,37 +50,41 @@ fn base(dsn: &str, token: &str) -> Result<Store, String> {
 ///
 /// El shim la llama con el cuerpo de la peticion y con los bindings: lo que
 /// sale es el cuerpo de la respuesta, en JSON.
+///
+/// Lo que sale es una promesa: el dispatcher es asincrono y su respuesta sale
+/// cuando termina. El shim la espera.
 #[wasm_bindgen]
-pub fn mcp_responder(peticion: &str, dsn: &str, token: &str) -> String {
-    let store = match base(dsn, token) {
-        Ok(store) => store,
-        Err(mensaje) => return error_json(&mensaje),
+pub fn mcp_responder(peticion: &str, dsn: &str, token: &str) -> JsValue {
+    let peticion = peticion.to_string();
+    let dsn = dsn.to_string();
+    let token = token.to_string();
+    let futuro = async move {
+        match atender(&peticion, &dsn, &token).await {
+            Ok(cuerpo) => Ok(JsValue::from_str(&cuerpo)),
+            Err(mensaje) => Err(JsValue::from_str(&mensaje)),
+        }
     };
+    prim_core::future_to_promise(futuro).into()
+}
+
+/// La peticion atendida: el cuerpo de la respuesta, en JSON.
+async fn atender(peticion: &str, dsn: &str, token: &str) -> Result<String, String> {
+    let store = base(dsn, token)?;
     let peticion = match mcp::Peticion::desde_json(peticion) {
         Ok(peticion) => peticion,
         Err((codigo, mensaje)) => {
-            return serde_json::json!({
+            return Ok(serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": serde_json::Value::Null,
                 "error": {"code": codigo, "message": mensaje},
             })
-            .to_string();
+            .to_string());
         }
     };
-    let respuesta = mcp::despachar(&store, catalogo(), &peticion);
+    let respuesta = mcp::despachar(&store, catalogo(), &peticion).await;
     if !respuesta.hay_respuesta() {
         // Una notificacion no se responde: el shim contesta 202.
-        return String::new();
+        return Ok(String::new());
     }
-    respuesta.a_json().to_string()
-}
-
-/// El error de la peticion, en JSON: el shim lo devuelve como error HTTP.
-fn error_json(mensaje: &str) -> String {
-    serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": serde_json::Value::Null,
-        "error": {"code": mcp::ERROR_INTERNO, "message": mensaje},
-    })
-    .to_string()
+    Ok(respuesta.a_json().to_string())
 }

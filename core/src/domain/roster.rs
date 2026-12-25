@@ -65,8 +65,8 @@ fn permiso_miembros_equipo(ctx: &Contexto, equipo: &str) -> Result<(), String> {
 ///
 /// Si el roster no se puede leer, es un error: no se asume que la persona no
 /// existe.
-fn persona_existe(store: &Store, id: &str) -> Result<(), String> {
-    match ticket_store::persona_por_discord(store, id)? {
+async fn persona_existe(store: &Store, id: &str) -> Result<(), String> {
+    match ticket_store::persona_por_discord(store, id).await? {
         Some(_) => Ok(()),
         None => Err(format!("no está la persona {id} en el roster")),
     }
@@ -79,7 +79,7 @@ fn persona_existe(store: &Store, id: &str) -> Result<(), String> {
 /// Registra a una persona: su id de Discord, su nombre, su rol y su equipo.
 ///
 /// Lo escribe el OAS: la identidad de la organización no se escribe a mano.
-pub fn persona_upsert(
+pub async fn persona_upsert(
     ctx: &Contexto,
     store: &Store,
     id: &str,
@@ -88,13 +88,13 @@ pub fn persona_upsert(
     equipo: Option<&str>,
 ) -> Result<(), String> {
     permiso_roster(ctx)?;
-    ticket_store::upsert_persona(store, id, nombre, rol, equipo)
+    ticket_store::upsert_persona(store, id, nombre, rol, equipo).await
 }
 
 /// Registra un proyecto: su espacio, su PO y sus miembros.
 ///
 /// Los miembros no se pisan: los mantiene `proyecto_miembro`.
-pub fn proyecto_upsert(
+pub async fn proyecto_upsert(
     ctx: &Contexto,
     store: &Store,
     id: &str,
@@ -105,15 +105,15 @@ pub fn proyecto_upsert(
     permiso_roster(ctx)?;
     // El PO es una persona: si no está en el roster, no lo es.
     if let Some(po) = po {
-        persona_existe(store, po)?;
+        persona_existe(store, po).await?;
     }
-    ticket_store::upsert_proyecto(store, id, nombre, po, canal)
+    ticket_store::upsert_proyecto(store, id, nombre, po, canal).await
 }
 
 /// Agrega o saca a una persona de un proyecto.
 ///
 /// Lo hace el OAS o el PO del proyecto: quien no es, no escribe.
-pub fn proyecto_miembro(
+pub async fn proyecto_miembro(
     ctx: &Contexto,
     store: &Store,
     proyecto: &str,
@@ -122,14 +122,14 @@ pub fn proyecto_miembro(
 ) -> Result<(), String> {
     permiso_miembros_proyecto(ctx, proyecto)?;
     // Si la persona no existe, no hay nada que agregar.
-    persona_existe(store, persona)?;
-    ticket_store::miembro_de_proyecto(store, proyecto, persona, quitar)
+    persona_existe(store, persona).await?;
+    ticket_store::miembro_de_proyecto(store, proyecto, persona, quitar).await
 }
 
 /// Registra un equipo: sus miembros y su líder.
 ///
 /// Los miembros no se pisan: los mantiene `equipo_miembro`.
-pub fn equipo_upsert(
+pub async fn equipo_upsert(
     ctx: &Contexto,
     store: &Store,
     id: &str,
@@ -139,15 +139,15 @@ pub fn equipo_upsert(
     permiso_roster(ctx)?;
     // El líder es una persona: si no está en el roster, no lo es.
     if let Some(lider) = lider {
-        persona_existe(store, lider)?;
+        persona_existe(store, lider).await?;
     }
-    ticket_store::upsert_equipo(store, id, nombre, lider)
+    ticket_store::upsert_equipo(store, id, nombre, lider).await
 }
 
 /// Agrega o saca a una persona de un equipo.
 ///
 /// Lo hace el OAS o el líder del equipo: quien no es, no escribe.
-pub fn equipo_miembro(
+pub async fn equipo_miembro(
     ctx: &Contexto,
     store: &Store,
     equipo: &str,
@@ -155,8 +155,8 @@ pub fn equipo_miembro(
     quitar: bool,
 ) -> Result<(), String> {
     permiso_miembros_equipo(ctx, equipo)?;
-    persona_existe(store, persona)?;
-    ticket_store::miembro_de_equipo(store, equipo, persona, quitar)
+    persona_existe(store, persona).await?;
+    ticket_store::miembro_de_equipo(store, equipo, persona, quitar).await
 }
 
 // ---------------------------------------------------------------------------
@@ -171,7 +171,7 @@ pub fn equipo_miembro(
 // ---------------------------------------------------------------------------
 
 /// El roster de las personas.
-pub fn command_person(args: &[String]) -> u8 {
+pub async fn command_person(args: &[String]) -> u8 {
     if args.first().map(String::as_str) != Some("add") {
         eprintln!(
             "error: uso: docs person add --id <discord_id> --name <nombre> --role <rol> [--team <equipo>]"
@@ -191,14 +191,14 @@ pub fn command_person(args: &[String]) -> u8 {
         return 2;
     };
     let equipo = option(args, "--team");
-    let (store, ctx) = match abrir_contexto(args) {
+    let (store, ctx) = match abrir_contexto(args).await {
         Ok(valores) => valores,
         Err((code, message)) => {
             eprintln!("error: {message}");
             return code;
         }
     };
-    if let Err(motivo) = persona_upsert(&ctx, &store, &id, &nombre, &rol, equipo.as_deref()) {
+    if let Err(motivo) = persona_upsert(&ctx, &store, &id, &nombre, &rol, equipo.as_deref()).await {
         eprintln!("error: {motivo}");
         return 1;
     }
@@ -207,10 +207,10 @@ pub fn command_person(args: &[String]) -> u8 {
 }
 
 /// El roster de los proyectos.
-pub fn command_project(args: &[String]) -> u8 {
+pub async fn command_project(args: &[String]) -> u8 {
     match args.first().map(String::as_str) {
-        Some("add") => command_project_add(&args[1..]),
-        Some("member") => command_project_member(&args[1..]),
+        Some("add") => command_project_add(&args[1..]).await,
+        Some("member") => command_project_member(&args[1..]).await,
         _ => {
             eprintln!(
                 "error: uso: docs project add --id <proyecto> --name <nombre> [--po <discord_id>] [--channel <canal>] | docs project member --project <p> --person <discord_id> [--remove]"
@@ -221,7 +221,7 @@ pub fn command_project(args: &[String]) -> u8 {
 }
 
 /// Registra un proyecto: su espacio, su PO y sus miembros.
-fn command_project_add(args: &[String]) -> u8 {
+async fn command_project_add(args: &[String]) -> u8 {
     let Some(id) = option(args, "--id").filter(|valor| !valor.is_empty()) else {
         eprintln!("error: falta --id (el id del proyecto)");
         return 2;
@@ -232,7 +232,7 @@ fn command_project_add(args: &[String]) -> u8 {
     };
     let po = option(args, "--po");
     let canal = option(args, "--channel");
-    let (store, ctx) = match abrir_contexto(args) {
+    let (store, ctx) = match abrir_contexto(args).await {
         Ok(valores) => valores,
         Err((code, message)) => {
             eprintln!("error: {message}");
@@ -240,7 +240,7 @@ fn command_project_add(args: &[String]) -> u8 {
         }
     };
     if let Err(motivo) =
-        proyecto_upsert(&ctx, &store, &id, &nombre, po.as_deref(), canal.as_deref())
+        proyecto_upsert(&ctx, &store, &id, &nombre, po.as_deref(), canal.as_deref()).await
     {
         eprintln!("error: {motivo}");
         return 1;
@@ -250,7 +250,7 @@ fn command_project_add(args: &[String]) -> u8 {
 }
 
 /// Agrega o saca a una persona de un proyecto.
-fn command_project_member(args: &[String]) -> u8 {
+async fn command_project_member(args: &[String]) -> u8 {
     let Some(proyecto) = option(args, "--project").filter(|valor| !valor.is_empty()) else {
         eprintln!("error: falta --project (el proyecto)");
         return 2;
@@ -260,14 +260,14 @@ fn command_project_member(args: &[String]) -> u8 {
         return 2;
     };
     let quitar = args.iter().any(|a| a == "--remove");
-    let (store, ctx) = match abrir_contexto(args) {
+    let (store, ctx) = match abrir_contexto(args).await {
         Ok(valores) => valores,
         Err((code, message)) => {
             eprintln!("error: {message}");
             return code;
         }
     };
-    if let Err(motivo) = proyecto_miembro(&ctx, &store, &proyecto, &persona, quitar) {
+    if let Err(motivo) = proyecto_miembro(&ctx, &store, &proyecto, &persona, quitar).await {
         eprintln!("error: {motivo}");
         return 1;
     }
@@ -279,10 +279,10 @@ fn command_project_member(args: &[String]) -> u8 {
 }
 
 /// El roster de los equipos.
-pub fn command_team(args: &[String]) -> u8 {
+pub async fn command_team(args: &[String]) -> u8 {
     match args.first().map(String::as_str) {
-        Some("add") => command_team_add(&args[1..]),
-        Some("member") => command_team_member(&args[1..]),
+        Some("add") => command_team_add(&args[1..]).await,
+        Some("member") => command_team_member(&args[1..]).await,
         _ => {
             eprintln!(
                 "error: uso: docs team add --id <equipo> --name <nombre> [--lead <discord_id>] | docs team member --team <t> --person <discord_id> [--remove]"
@@ -293,7 +293,7 @@ pub fn command_team(args: &[String]) -> u8 {
 }
 
 /// Registra un equipo: sus miembros y su líder.
-fn command_team_add(args: &[String]) -> u8 {
+async fn command_team_add(args: &[String]) -> u8 {
     let Some(id) = option(args, "--id").filter(|valor| !valor.is_empty()) else {
         eprintln!("error: falta --id (el id del equipo)");
         return 2;
@@ -303,14 +303,14 @@ fn command_team_add(args: &[String]) -> u8 {
         return 2;
     };
     let lead = option(args, "--lead");
-    let (store, ctx) = match abrir_contexto(args) {
+    let (store, ctx) = match abrir_contexto(args).await {
         Ok(valores) => valores,
         Err((code, message)) => {
             eprintln!("error: {message}");
             return code;
         }
     };
-    if let Err(motivo) = equipo_upsert(&ctx, &store, &id, &nombre, lead.as_deref()) {
+    if let Err(motivo) = equipo_upsert(&ctx, &store, &id, &nombre, lead.as_deref()).await {
         eprintln!("error: {motivo}");
         return 1;
     }
@@ -319,7 +319,7 @@ fn command_team_add(args: &[String]) -> u8 {
 }
 
 /// Agrega o saca a una persona de un equipo.
-fn command_team_member(args: &[String]) -> u8 {
+async fn command_team_member(args: &[String]) -> u8 {
     let Some(equipo) = option(args, "--team").filter(|valor| !valor.is_empty()) else {
         eprintln!("error: falta --team (el equipo)");
         return 2;
@@ -329,14 +329,14 @@ fn command_team_member(args: &[String]) -> u8 {
         return 2;
     };
     let quitar = args.iter().any(|a| a == "--remove");
-    let (store, ctx) = match abrir_contexto(args) {
+    let (store, ctx) = match abrir_contexto(args).await {
         Ok(valores) => valores,
         Err((code, message)) => {
             eprintln!("error: {message}");
             return code;
         }
     };
-    if let Err(motivo) = equipo_miembro(&ctx, &store, &equipo, &persona, quitar) {
+    if let Err(motivo) = equipo_miembro(&ctx, &store, &equipo, &persona, quitar).await {
         eprintln!("error: {motivo}");
         return 1;
     }
@@ -367,7 +367,7 @@ mod tests {
 
     impl BaseTemporal {
         /// La base nueva, con el esquema listo.
-        fn nueva(nombre: &str) -> BaseTemporal {
+        async fn nueva(nombre: &str) -> BaseTemporal {
             let carpeta = std::env::temp_dir().join(format!(
                 "prim-roster-{nombre}-{}",
                 crate::domain::store::unique()
@@ -375,7 +375,7 @@ mod tests {
             std::fs::create_dir_all(&carpeta).expect("no se pudo crear la carpeta");
             let ruta = carpeta.join("docs.db");
             let store = Store::open(&ruta.to_string_lossy()).expect("no se pudo abrir la base");
-            store.migrate().expect("no se pudo crear el esquema");
+            store.migrate().await.expect("no se pudo crear el esquema");
             BaseTemporal { store, carpeta }
         }
     }
@@ -387,7 +387,7 @@ mod tests {
     }
 
     /// El contexto de una sesión.
-    fn contexto(store: &Store, rol: &str, id: Option<&str>) -> Contexto {
+    async fn contexto(store: &Store, rol: &str, id: Option<&str>) -> Contexto {
         Contexto::nuevo(
             store,
             Actor {
@@ -396,70 +396,106 @@ mod tests {
                 work_role: None,
             },
         )
+        .await
         .expect("contexto")
     }
 
     #[test]
     fn el_roster_lo_escribe_el_oas() {
-        let base = BaseTemporal::nueva("permiso");
-        let ctx = contexto(&base.store, "oas", None);
-        persona_upsert(&ctx, &base.store, "111", "Ana", "developer", Some("core"))
-            .expect("la persona se escribe");
-        // Y la persona está en el roster.
-        let personas = crate::domain::tickets::buscar_personas(&base.store, "ana").expect("busca");
-        assert_eq!(personas.len(), 1);
-        assert_eq!(personas[0].id, "111");
-        // Un agente que no es el OAS no escribe el roster.
-        let ctx = contexto(&base.store, "cag", None);
-        let error = persona_upsert(&ctx, &base.store, "222", "Beto", "developer", None)
-            .expect_err("no se puede");
-        assert!(error.contains("el roster lo escribe el OAS"), "{error}");
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("permiso").await;
+            let ctx = contexto(&base.store, "oas", None).await;
+            persona_upsert(&ctx, &base.store, "111", "Ana", "developer", Some("core"))
+                .await
+                .expect("la persona se escribe");
+            // Y la persona está en el roster.
+            let personas = crate::domain::tickets::buscar_personas(&base.store, "ana")
+                .await
+                .expect("busca");
+            assert_eq!(personas.len(), 1);
+            assert_eq!(personas[0].id, "111");
+            // Un agente que no es el OAS no escribe el roster.
+            let ctx = contexto(&base.store, "cag", None).await;
+            let error = persona_upsert(&ctx, &base.store, "222", "Beto", "developer", None)
+                .await
+                .expect_err("no se puede");
+            assert!(error.contains("el roster lo escribe el OAS"), "{error}");
+        })
     }
 
     #[test]
     fn el_po_escribe_los_miembros_de_su_proyecto() {
-        let base = BaseTemporal::nueva("po");
-        let ctx = contexto(&base.store, "oas", None);
-        persona_upsert(&ctx, &base.store, "111", "Ana", "developer", None).expect("persona");
-        persona_upsert(&ctx, &base.store, "222", "Beto", "developer", None).expect("persona");
-        proyecto_upsert(&ctx, &base.store, "alpha", "Alpha", Some("111"), None).expect("proyecto");
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("po").await;
+            let ctx = contexto(&base.store, "oas", None).await;
+            persona_upsert(&ctx, &base.store, "111", "Ana", "developer", None)
+                .await
+                .expect("persona");
+            persona_upsert(&ctx, &base.store, "222", "Beto", "developer", None)
+                .await
+                .expect("persona");
+            proyecto_upsert(&ctx, &base.store, "alpha", "Alpha", Some("111"), None)
+                .await
+                .expect("proyecto");
 
-        // El PO agrega a alguien y lo saca.
-        let ctx = contexto(&base.store, "persona", Some("111"));
-        proyecto_miembro(&ctx, &base.store, "alpha", "222", false).expect("miembro");
-        proyecto_miembro(&ctx, &base.store, "alpha", "222", true).expect("miembro");
-        // Otra persona del proyecto no puede: no es el PO.
-        let ctx = contexto(&base.store, "persona", Some("222"));
-        let error =
-            proyecto_miembro(&ctx, &base.store, "alpha", "111", false).expect_err("no se puede");
-        assert!(error.contains("no sos el PO"), "{error}");
+            // El PO agrega a alguien y lo saca.
+            let ctx = contexto(&base.store, "persona", Some("111")).await;
+            proyecto_miembro(&ctx, &base.store, "alpha", "222", false)
+                .await
+                .expect("miembro");
+            proyecto_miembro(&ctx, &base.store, "alpha", "222", true)
+                .await
+                .expect("miembro");
+            // Otra persona del proyecto no puede: no es el PO.
+            let ctx = contexto(&base.store, "persona", Some("222")).await;
+            let error = proyecto_miembro(&ctx, &base.store, "alpha", "111", false)
+                .await
+                .expect_err("no se puede");
+            assert!(error.contains("no sos el PO"), "{error}");
+        })
     }
 
     #[test]
     fn una_persona_que_no_existe_no_se_agrega() {
-        let base = BaseTemporal::nueva("fantasma");
-        let ctx = contexto(&base.store, "oas", None);
-        proyecto_upsert(&ctx, &base.store, "alpha", "Alpha", None, None).expect("proyecto");
-        let error =
-            proyecto_miembro(&ctx, &base.store, "alpha", "999", false).expect_err("no se puede");
-        assert!(error.contains("no está la persona 999"), "{error}");
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("fantasma").await;
+            let ctx = contexto(&base.store, "oas", None).await;
+            proyecto_upsert(&ctx, &base.store, "alpha", "Alpha", None, None)
+                .await
+                .expect("proyecto");
+            let error = proyecto_miembro(&ctx, &base.store, "alpha", "999", false)
+                .await
+                .expect_err("no se puede");
+            assert!(error.contains("no está la persona 999"), "{error}");
+        })
     }
 
     #[test]
     fn el_lider_escribe_los_miembros_de_su_equipo() {
-        let base = BaseTemporal::nueva("lider");
-        let ctx = contexto(&base.store, "oas", None);
-        persona_upsert(&ctx, &base.store, "111", "Ana", "developer", None).expect("persona");
-        persona_upsert(&ctx, &base.store, "222", "Beto", "developer", None).expect("persona");
-        equipo_upsert(&ctx, &base.store, "core", "Core", Some("111")).expect("equipo");
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("lider").await;
+            let ctx = contexto(&base.store, "oas", None).await;
+            persona_upsert(&ctx, &base.store, "111", "Ana", "developer", None)
+                .await
+                .expect("persona");
+            persona_upsert(&ctx, &base.store, "222", "Beto", "developer", None)
+                .await
+                .expect("persona");
+            equipo_upsert(&ctx, &base.store, "core", "Core", Some("111"))
+                .await
+                .expect("equipo");
 
-        let ctx = contexto(&base.store, "persona", Some("111"));
-        equipo_miembro(&ctx, &base.store, "core", "222", false).expect("miembro");
-        // Otra persona del equipo no puede.
-        let ctx = contexto(&base.store, "persona", Some("222"));
-        let error =
-            equipo_miembro(&ctx, &base.store, "core", "111", true).expect_err("no se puede");
-        assert!(error.contains("no sos el líder"), "{error}");
+            let ctx = contexto(&base.store, "persona", Some("111")).await;
+            equipo_miembro(&ctx, &base.store, "core", "222", false)
+                .await
+                .expect("miembro");
+            // Otra persona del equipo no puede.
+            let ctx = contexto(&base.store, "persona", Some("222")).await;
+            let error = equipo_miembro(&ctx, &base.store, "core", "111", true)
+                .await
+                .expect_err("no se puede");
+            assert!(error.contains("no sos el líder"), "{error}");
+        })
     }
 
     #[test]

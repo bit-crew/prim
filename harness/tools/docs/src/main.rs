@@ -21,28 +21,30 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    ExitCode::from(run(&args))
+    // El dominio es asíncrono —el Worker no tiene I/O síncrono— y el binario
+    // local es secuencial: el executor mínimo lo sostiene.
+    ExitCode::from(prim_core::bloquear(run(&args)))
 }
 
 /// Los comandos: el mismo flujo, con los argumentos ya separados.
-fn run(args: &[String]) -> u8 {
+async fn run(args: &[String]) -> u8 {
     match args.first().map(String::as_str) {
-        Some("ingest") => command_ingest(&args[1..]),
+        Some("ingest") => command_ingest(&args[1..]).await,
         Some("extract") => command_extract(&args[1..]),
-        Some("get") => command_get(&args[1..]),
-        Some("search") => command_search(&args[1..]),
-        Some("list") => command_list(&args[1..]),
-        Some("render") => command_render(&args[1..]),
-        Some("reembed") => command_reembed(&args[1..]),
-        Some("investigar") => command_investigar(&args[1..]),
-        Some("jobs") => command_jobs(&args[1..]),
-        Some("job") => command_job(&args[1..]),
-        Some("ticket") => tickets::command_ticket(&args[1..]),
-        Some("tickets") => tickets::command_tickets(&args[1..]),
-        Some("person") => roster::command_person(&args[1..]),
-        Some("project") => roster::command_project(&args[1..]),
-        Some("team") => roster::command_team(&args[1..]),
-        Some("requests") => requests::command_requests(&args[1..]),
+        Some("get") => command_get(&args[1..]).await,
+        Some("search") => command_search(&args[1..]).await,
+        Some("list") => command_list(&args[1..]).await,
+        Some("render") => command_render(&args[1..]).await,
+        Some("reembed") => command_reembed(&args[1..]).await,
+        Some("investigar") => command_investigar(&args[1..]).await,
+        Some("jobs") => command_jobs(&args[1..]).await,
+        Some("job") => command_job(&args[1..]).await,
+        Some("ticket") => tickets::command_ticket(&args[1..]).await,
+        Some("tickets") => tickets::command_tickets(&args[1..]).await,
+        Some("person") => roster::command_person(&args[1..]).await,
+        Some("project") => roster::command_project(&args[1..]).await,
+        Some("team") => roster::command_team(&args[1..]).await,
+        Some("requests") => requests::command_requests(&args[1..]).await,
         Some("dsn") => command_dsn(),
         Some("-h") | Some("--help") | None => {
             print_usage();
@@ -59,12 +61,12 @@ fn run(args: &[String]) -> u8 {
 /// Abre la base y deja el esquema listo.
 ///
 /// Los esquemas los aplica el Core: el binario solo pide la base.
-fn open() -> Result<Store, String> {
-    prim_core::domain::store::open()
+async fn open() -> Result<Store, String> {
+    prim_core::domain::store::open().await
 }
 
 /// Ingiere un documento.
-fn command_ingest(args: &[String]) -> u8 {
+async fn command_ingest(args: &[String]) -> u8 {
     let Some(file) = args.first().cloned() else {
         eprintln!("error: falta el archivo");
         return 2;
@@ -120,25 +122,28 @@ fn command_ingest(args: &[String]) -> u8 {
 
     let source = conocimiento::fuente();
     let model = source.as_ref().map(|s| s.model()).unwrap_or_default();
-    let embedding = match source
-        .as_ref()
-        .and_then(|s| conocimiento::vector(s, &content, false))
-    {
-        Some(vector) => conocimiento::vector_como_valor(&vector),
+    let embedding = match source.as_ref() {
+        Some(s) => match conocimiento::vector(s, &content, false).await {
+            Some(vector) => conocimiento::vector_como_valor(&vector),
+            None => {
+                eprintln!("aviso: sin embeddings; el documento se guarda sin vector");
+                conocimiento::vector_vacio()
+            }
+        },
         None => {
             eprintln!("aviso: sin embeddings; el documento se guarda sin vector");
             conocimiento::vector_vacio()
         }
     };
 
-    let store = match open() {
+    let store = match open().await {
         Ok(store) => store,
         Err(message) => {
             eprintln!("error: {message}");
             return 1;
         }
     };
-    match conocimiento::guardar(&store, &ingest, &content, &embedding, &model) {
+    match conocimiento::guardar(&store, &ingest, &content, &embedding, &model).await {
         Ok(conocimiento::Resultado::Guardado { id, version }) => {
             println!("{id} v{version}");
             0
@@ -177,13 +182,13 @@ fn command_extract(args: &[String]) -> u8 {
 }
 
 /// Trae un documento.
-fn command_get(args: &[String]) -> u8 {
+async fn command_get(args: &[String]) -> u8 {
     let Some(id) = args.first().cloned() else {
         eprintln!("error: falta el id del documento");
         return 2;
     };
     let field = option(args, "--field").unwrap_or_else(|| "summary".into());
-    let store = match open() {
+    let store = match open().await {
         Ok(store) => store,
         Err(message) => {
             eprintln!("error: {message}");
@@ -191,7 +196,7 @@ fn command_get(args: &[String]) -> u8 {
         }
     };
     let version = option(args, "--version").map(|value| value.parse::<i64>().unwrap_or_default());
-    match conocimiento::campo(&store, &id, version, &field) {
+    match conocimiento::campo(&store, &id, version, &field).await {
         Ok(Some(value)) => {
             println!("{value}");
             0
@@ -208,7 +213,7 @@ fn command_get(args: &[String]) -> u8 {
 }
 
 /// Busca documentos.
-fn command_search(args: &[String]) -> u8 {
+async fn command_search(args: &[String]) -> u8 {
     let Some(query) = args.first().cloned() else {
         eprintln!("error: falta la consulta");
         return 2;
@@ -223,7 +228,7 @@ fn command_search(args: &[String]) -> u8 {
     let limit = option(args, "--limit")
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(10);
-    let store = match open() {
+    let store = match open().await {
         Ok(store) => store,
         Err(message) => {
             eprintln!("error: {message}");
@@ -232,9 +237,10 @@ fn command_search(args: &[String]) -> u8 {
     };
     let source = conocimiento::fuente();
     let model = source.as_ref().map(|s| s.model()).unwrap_or_default();
-    let embedding = source
-        .as_ref()
-        .and_then(|s| conocimiento::vector(s, &query, true));
+    let embedding = match source.as_ref() {
+        Some(s) => conocimiento::vector(s, &query, true).await,
+        None => None,
+    };
     match conocimiento::buscar(
         &store,
         &query,
@@ -242,7 +248,9 @@ fn command_search(args: &[String]) -> u8 {
         limit,
         embedding.as_deref(),
         &model,
-    ) {
+    )
+    .await
+    {
         Ok(hits) => {
             for hit in hits {
                 print_line(&format!(
@@ -260,11 +268,11 @@ fn command_search(args: &[String]) -> u8 {
 }
 
 /// Lista los documentos vigentes.
-fn command_list(args: &[String]) -> u8 {
+async fn command_list(args: &[String]) -> u8 {
     let limit = option(args, "--limit")
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(20);
-    let store = match open() {
+    let store = match open().await {
         Ok(store) => store,
         Err(message) => {
             eprintln!("error: {message}");
@@ -273,7 +281,7 @@ fn command_list(args: &[String]) -> u8 {
     };
     let project = option(args, "--project");
     let scope = option(args, "--scope");
-    match conocimiento::listar(&store, project.as_deref(), scope.as_deref(), limit) {
+    match conocimiento::listar(&store, project.as_deref(), scope.as_deref(), limit).await {
         Ok(lista) => {
             for documento in lista {
                 print_line(&format!(
@@ -291,12 +299,12 @@ fn command_list(args: &[String]) -> u8 {
 }
 
 /// Devuelve el documento como HTML con el theme.
-fn command_render(args: &[String]) -> u8 {
+async fn command_render(args: &[String]) -> u8 {
     let Some(id) = args.first().cloned() else {
         eprintln!("error: falta el id del documento");
         return 2;
     };
-    let store = match open() {
+    let store = match open().await {
         Ok(store) => store,
         Err(message) => {
             eprintln!("error: {message}");
@@ -307,7 +315,9 @@ fn command_render(args: &[String]) -> u8 {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let (theme, _) = visual::theme::Theme::resolve(&cwd);
         Ok(visual::doc::markdown_to_html(contenido, &theme, titulo))
-    }) {
+    })
+    .await
+    {
         Ok(html) => html,
         Err(message) => {
             eprintln!("error: {message}");
@@ -322,20 +332,20 @@ fn command_render(args: &[String]) -> u8 {
 ///
 /// Solo toca las filas cuyo vector es de otro modelo (o no hay): una llamada
 /// por documento y se puede correr de nuevo.
-fn command_reembed(_args: &[String]) -> u8 {
+async fn command_reembed(_args: &[String]) -> u8 {
     let Some(source) = conocimiento::fuente() else {
         eprintln!("error: no hay embeddings configurados (PRIM_EMBED_* o el modelo local)");
         return 1;
     };
     let model = source.model();
-    let store = match open() {
+    let store = match open().await {
         Ok(store) => store,
         Err(message) => {
             eprintln!("error: {message}");
             return 1;
         }
     };
-    let reembed = match conocimiento::reembed(&store, &source) {
+    let reembed = match conocimiento::reembed(&store, &source).await {
         Ok(reembed) => reembed,
         Err(message) => {
             eprintln!("error: {message}");
@@ -361,21 +371,21 @@ fn command_reembed(_args: &[String]) -> u8 {
 ///
 /// El turno sigue: el pedido queda registrado y el OAS lo toma, lo resuelve y
 /// lo cierra con el resumen. Quien lo pidió lo encuentra con `docs job <id>`.
-fn command_investigar(args: &[String]) -> u8 {
+async fn command_investigar(args: &[String]) -> u8 {
     let Some(question) = args.first().cloned() else {
         eprintln!("error: falta la pregunta");
         return 2;
     };
     let requested_by = option(args, "--por").unwrap_or_else(|| "desconocido".into());
     let channel = option(args, "--canal").unwrap_or_else(|| "mcp".into());
-    let store = match open() {
+    let store = match open().await {
         Ok(store) => store,
         Err(message) => {
             eprintln!("error: {message}");
             return 1;
         }
     };
-    match create(&store, "investigar", &question, &requested_by, &channel) {
+    match create(&store, "investigar", &question, &requested_by, &channel).await {
         Ok(id) => {
             println!("{id}");
             0
@@ -388,11 +398,11 @@ fn command_investigar(args: &[String]) -> u8 {
 }
 
 /// Los trabajos: los pendientes primero, y el filtro por estado si se pide.
-fn command_jobs(args: &[String]) -> u8 {
+async fn command_jobs(args: &[String]) -> u8 {
     let limit = option(args, "--limit")
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(20);
-    let store = match open() {
+    let store = match open().await {
         Ok(store) => store,
         Err(message) => {
             eprintln!("error: {message}");
@@ -400,7 +410,7 @@ fn command_jobs(args: &[String]) -> u8 {
         }
     };
     let status = option(args, "--status");
-    match list(&store, status.as_deref(), limit) {
+    match list(&store, status.as_deref(), limit).await {
         Ok(list) => {
             for job in list {
                 print_line(&format!(
@@ -421,12 +431,12 @@ fn command_jobs(args: &[String]) -> u8 {
 ///
 /// Tomar (`--take`), cerrar (`--close`) y fallar (`--fail`) son excluyentes:
 /// un trabajo se toma una vez y se cierra una vez.
-fn command_job(args: &[String]) -> u8 {
+async fn command_job(args: &[String]) -> u8 {
     let Some(id) = args.first().cloned() else {
         eprintln!("error: falta el id del trabajo");
         return 2;
     };
-    let store = match open() {
+    let store = match open().await {
         Ok(store) => store,
         Err(message) => {
             eprintln!("error: {message}");
@@ -448,7 +458,7 @@ fn command_job(args: &[String]) -> u8 {
     }
 
     let outcome = if do_take {
-        take(&store, &id).map(|()| "tomado".to_string())
+        take(&store, &id).await.map(|()| "tomado".to_string())
     } else if do_close {
         match option(args, "--summary") {
             Some(summary) => close(
@@ -457,6 +467,7 @@ fn command_job(args: &[String]) -> u8 {
                 &summary,
                 &option(args, "--documents").unwrap_or_default(),
             )
+            .await
             .map(|()| "cerrado".to_string()),
             None => {
                 eprintln!(
@@ -467,14 +478,16 @@ fn command_job(args: &[String]) -> u8 {
         }
     } else if do_fail {
         match option(args, "--reason") {
-            Some(reason) => fail(&store, &id, &reason).map(|()| "fallo".to_string()),
+            Some(reason) => fail(&store, &id, &reason)
+                .await
+                .map(|()| "fallo".to_string()),
             None => {
                 eprintln!("error: fallar un trabajo necesita --reason (el motivo)");
                 return 2;
             }
         }
     } else {
-        match get(&store, &id) {
+        match get(&store, &id).await {
             Ok(Some(job)) => {
                 println!("estado: {}", job.status);
                 println!("tipo: {}", job.kind);
@@ -620,7 +633,7 @@ struct Job {
 ///
 /// El id lleva los nanos: dos pedidos iguales en el mismo segundo son dos
 /// trabajos, no uno con id repetido.
-fn create(
+async fn create(
     store: &Store,
     kind: &str,
     question: &str,
@@ -644,14 +657,14 @@ fn create(
             Value::from(channel),
             Value::from(now),
         ],
-    )?;
+    ).await?;
     Ok(id)
 }
 
 /// Los trabajos, del más viejo al más nuevo.
 ///
 /// Con `status` se filtran; sin filtro salen todos.
-fn list(store: &Store, status: Option<&str>, limit: usize) -> Result<Vec<Job>, String> {
+async fn list(store: &Store, status: Option<&str>, limit: usize) -> Result<Vec<Job>, String> {
     let mut clauses = Vec::new();
     let mut params: Vec<Value> = Vec::new();
     if let Some(status) = status {
@@ -667,7 +680,8 @@ fn list(store: &Store, status: Option<&str>, limit: usize) -> Result<Vec<Job>, S
         "SELECT id, kind, question, status, requested_by, channel, summary, document_ids, created_at, finished_at FROM jobs{where_clause} ORDER BY created_at ASC LIMIT {limit}"
     );
     Ok(store
-        .query(&sql, &params)?
+        .query(&sql, &params)
+        .await?
         .iter()
         .map(|row| Job {
             id: row[0].as_str().unwrap_or_default().to_string(),
@@ -685,11 +699,11 @@ fn list(store: &Store, status: Option<&str>, limit: usize) -> Result<Vec<Job>, S
 }
 
 /// Un trabajo por su id.
-fn get(store: &Store, id: &str) -> Result<Option<Job>, String> {
+async fn get(store: &Store, id: &str) -> Result<Option<Job>, String> {
     let rows = store.query(
         "SELECT id, kind, question, status, requested_by, channel, summary, document_ids, created_at, finished_at FROM jobs WHERE id = ?",
         &[Value::from(id)],
-    )?;
+    ).await?;
     Ok(rows.first().map(|row| Job {
         id: row[0].as_str().unwrap_or_default().to_string(),
         kind: row[1].as_str().unwrap_or_default().to_string(),
@@ -707,42 +721,48 @@ fn get(store: &Store, id: &str) -> Result<Option<Job>, String> {
 /// El OAS toma el trabajo: queda corriendo.
 ///
 /// Solo un trabajo pendiente se puede tomar.
-fn take(store: &Store, id: &str) -> Result<(), String> {
-    let job = get(store, id)?.ok_or_else(|| format!("no está el trabajo {id}"))?;
+async fn take(store: &Store, id: &str) -> Result<(), String> {
+    let job = get(store, id)
+        .await?
+        .ok_or_else(|| format!("no está el trabajo {id}"))?;
     if job.status != PENDIENTE {
         return Err(format!(
             "el trabajo {id} no está pendiente (está {})",
             job.status
         ));
     }
-    store.execute(
-        "UPDATE jobs SET status = ? WHERE id = ?",
-        &[Value::from(CORRIENDO), Value::from(id)],
-    )?;
+    store
+        .execute(
+            "UPDATE jobs SET status = ? WHERE id = ?",
+            &[Value::from(CORRIENDO), Value::from(id)],
+        )
+        .await?;
     Ok(())
 }
 
 /// El OAS cierra el trabajo: queda hecho, con su resumen y sus documentos.
 ///
 /// Un trabajo ya cerrado no se vuelve a cerrar.
-fn close(store: &Store, id: &str, summary: &str, document_ids: &str) -> Result<(), String> {
-    finish(store, id, HECHO, summary, document_ids)
+async fn close(store: &Store, id: &str, summary: &str, document_ids: &str) -> Result<(), String> {
+    finish(store, id, HECHO, summary, document_ids).await
 }
 
 /// El trabajo no se pudo hacer: queda en fallo, con el motivo.
-fn fail(store: &Store, id: &str, reason: &str) -> Result<(), String> {
-    finish(store, id, FALLO, reason, "")
+async fn fail(store: &Store, id: &str, reason: &str) -> Result<(), String> {
+    finish(store, id, FALLO, reason, "").await
 }
 
 /// Cierra el trabajo con un estado final.
-fn finish(
+async fn finish(
     store: &Store,
     id: &str,
     status: &str,
     summary: &str,
     document_ids: &str,
 ) -> Result<(), String> {
-    let job = get(store, id)?.ok_or_else(|| format!("no está el trabajo {id}"))?;
+    let job = get(store, id)
+        .await?
+        .ok_or_else(|| format!("no está el trabajo {id}"))?;
     if job.status == HECHO || job.status == FALLO {
         return Err(format!(
             "el trabajo {id} ya está cerrado (está {})",
@@ -758,7 +778,7 @@ fn finish(
             Value::from(timestamp()),
             Value::from(id),
         ],
-    )?;
+    ).await?;
     Ok(())
 }
 
@@ -781,138 +801,184 @@ mod tests_trabajos {
     ];
 
     /// Una base propia para cada prueba, con el esquema listo.
-    fn test_db(name: &str) -> (Store, std::path::PathBuf) {
+    async fn test_db(name: &str) -> (Store, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("docs_jobs_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("directorio");
         let path = dir.join("docs.db");
         let store = Store::open(path.to_str().unwrap_or("docs.db")).expect("base");
-        store.migrate().expect("esquema");
+        store.migrate().await.expect("esquema");
         (store, dir)
     }
 
     /// Deja un trabajo en el estado inicial del escenario.
-    fn job_en(store: &Store, status: &str) -> String {
-        let id = create(store, "investigar", "¿qué más?", "cag", "mcp").expect("crea");
+    async fn job_en(store: &Store, status: &str) -> String {
+        let id = create(store, "investigar", "¿qué más?", "cag", "mcp")
+            .await
+            .expect("crea");
         if status == CORRIENDO {
-            take(store, &id).expect("toma");
+            take(store, &id).await.expect("toma");
         }
         id
     }
 
     #[test]
     fn un_trabajo_nace_pendiente_con_quien_lo_pidio() {
-        let (store, dir) = test_db("nace");
-        let id = create(&store, "investigar", "qué es X", "cag", "mcp").expect("crea");
-        let job = get(&store, &id).expect("lee").expect("existe");
-        assert_eq!(job.status, PENDIENTE);
-        assert_eq!(job.question, "qué es X");
-        assert_eq!(job.requested_by, "cag");
-        assert_eq!(job.channel, "mcp");
-        assert_eq!(job.summary, "");
-        assert_eq!(job.finished_at, "");
-        let _ = std::fs::remove_dir_all(&dir);
+        prim_core::bloquear(async {
+            let (store, dir) = test_db("nace").await;
+            let id = create(&store, "investigar", "qué es X", "cag", "mcp")
+                .await
+                .expect("crea");
+            let job = get(&store, &id).await.expect("lee").expect("existe");
+            assert_eq!(job.status, PENDIENTE);
+            assert_eq!(job.question, "qué es X");
+            assert_eq!(job.requested_by, "cag");
+            assert_eq!(job.channel, "mcp");
+            assert_eq!(job.summary, "");
+            assert_eq!(job.finished_at, "");
+            let _ = std::fs::remove_dir_all(&dir);
+        })
     }
 
     #[test]
     fn dos_pedidos_iguales_son_dos_trabajos() {
-        let (store, dir) = test_db("iguales");
-        let uno = create(&store, "investigar", "qué es X", "cag", "mcp").expect("crea");
-        let otro = create(&store, "investigar", "qué es X", "cag", "mcp").expect("crea");
-        assert_ne!(uno, otro);
-        let _ = std::fs::remove_dir_all(&dir);
+        prim_core::bloquear(async {
+            let (store, dir) = test_db("iguales").await;
+            let uno = create(&store, "investigar", "qué es X", "cag", "mcp")
+                .await
+                .expect("crea");
+            let otro = create(&store, "investigar", "qué es X", "cag", "mcp")
+                .await
+                .expect("crea");
+            assert_ne!(uno, otro);
+            let _ = std::fs::remove_dir_all(&dir);
+        })
     }
 
     #[test]
     fn los_trabajos_se_listan_y_se_filtran_por_estado() {
-        let (store, dir) = test_db("lista");
-        let pendiente = create(&store, "investigar", "a", "cag", "mcp").expect("crea");
-        let hecho = create(&store, "investigar", "b", "cag", "mcp").expect("crea");
-        close(&store, &hecho, "el resumen", "doc-1").expect("cierra");
-        let todos = list(&store, None, 10).expect("lista");
-        assert_eq!(todos.len(), 2);
-        let hechos = list(&store, Some(HECHO), 10).expect("lista");
-        assert_eq!(hechos.len(), 1);
-        assert_eq!(hechos[0].id, hecho);
-        let pendientes = list(&store, Some(PENDIENTE), 10).expect("lista");
-        assert_eq!(pendientes.len(), 1);
-        assert_eq!(pendientes[0].id, pendiente);
-        let _ = std::fs::remove_dir_all(&dir);
+        prim_core::bloquear(async {
+            let (store, dir) = test_db("lista").await;
+            let pendiente = create(&store, "investigar", "a", "cag", "mcp")
+                .await
+                .expect("crea");
+            let hecho = create(&store, "investigar", "b", "cag", "mcp")
+                .await
+                .expect("crea");
+            close(&store, &hecho, "el resumen", "doc-1")
+                .await
+                .expect("cierra");
+            let todos = list(&store, None, 10).await.expect("lista");
+            assert_eq!(todos.len(), 2);
+            let hechos = list(&store, Some(HECHO), 10).await.expect("lista");
+            assert_eq!(hechos.len(), 1);
+            assert_eq!(hechos[0].id, hecho);
+            let pendientes = list(&store, Some(PENDIENTE), 10).await.expect("lista");
+            assert_eq!(pendientes.len(), 1);
+            assert_eq!(pendientes[0].id, pendiente);
+            let _ = std::fs::remove_dir_all(&dir);
+        })
     }
 
     #[test]
     fn el_ciclo_de_vida_cambia_el_estado_como_corresponde() {
-        for (name, inicial, operacion, esperado) in CICLO {
-            let (store, dir) = test_db(name);
-            let id = job_en(&store, inicial);
-            let resultado = match *operacion {
-                "tomar" => take(&store, &id),
-                "cerrar" => close(&store, &id, "el resumen", "doc-1"),
-                _ => fail(&store, &id, "no se pudo"),
-            };
-            assert!(resultado.is_ok(), "{name}: {resultado:?}");
-            let job = get(&store, &id).expect("lee").expect("existe");
-            assert_eq!(job.status, *esperado, "{name}");
-            let _ = std::fs::remove_dir_all(&dir);
-        }
+        prim_core::bloquear(async {
+            for (name, inicial, operacion, esperado) in CICLO {
+                let (store, dir) = test_db(name).await;
+                let id = job_en(&store, inicial).await;
+                let resultado = match *operacion {
+                    "tomar" => take(&store, &id).await,
+                    "cerrar" => close(&store, &id, "el resumen", "doc-1").await,
+                    _ => fail(&store, &id, "no se pudo").await,
+                };
+                assert!(resultado.is_ok(), "{name}: {resultado:?}");
+                let job = get(&store, &id).await.expect("lee").expect("existe");
+                assert_eq!(job.status, *esperado, "{name}");
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        })
     }
 
     #[test]
     fn cerrar_deja_el_resumen_los_documentos_y_la_hora() {
-        let (store, dir) = test_db("cierra");
-        let id = create(&store, "investigar", "a", "cag", "mcp").expect("crea");
-        take(&store, &id).expect("toma");
-        close(&store, &id, "el resumen", "doc-1,doc-2").expect("cierra");
-        let job = get(&store, &id).expect("lee").expect("existe");
-        assert_eq!(job.status, HECHO);
-        assert_eq!(job.summary, "el resumen");
-        assert_eq!(job.document_ids, "doc-1,doc-2");
-        assert!(!job.finished_at.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
+        prim_core::bloquear(async {
+            let (store, dir) = test_db("cierra").await;
+            let id = create(&store, "investigar", "a", "cag", "mcp")
+                .await
+                .expect("crea");
+            take(&store, &id).await.expect("toma");
+            close(&store, &id, "el resumen", "doc-1,doc-2")
+                .await
+                .expect("cierra");
+            let job = get(&store, &id).await.expect("lee").expect("existe");
+            assert_eq!(job.status, HECHO);
+            assert_eq!(job.summary, "el resumen");
+            assert_eq!(job.document_ids, "doc-1,doc-2");
+            assert!(!job.finished_at.is_empty());
+            let _ = std::fs::remove_dir_all(&dir);
+        })
     }
 
     #[test]
     fn fallar_deja_el_motivo() {
-        let (store, dir) = test_db("falla");
-        let id = create(&store, "investigar", "a", "cag", "mcp").expect("crea");
-        fail(&store, &id, "no hay red").expect("falla");
-        let job = get(&store, &id).expect("lee").expect("existe");
-        assert_eq!(job.status, FALLO);
-        assert_eq!(job.summary, "no hay red");
-        assert!(!job.finished_at.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
+        prim_core::bloquear(async {
+            let (store, dir) = test_db("falla").await;
+            let id = create(&store, "investigar", "a", "cag", "mcp")
+                .await
+                .expect("crea");
+            fail(&store, &id, "no hay red").await.expect("falla");
+            let job = get(&store, &id).await.expect("lee").expect("existe");
+            assert_eq!(job.status, FALLO);
+            assert_eq!(job.summary, "no hay red");
+            assert!(!job.finished_at.is_empty());
+            let _ = std::fs::remove_dir_all(&dir);
+        })
     }
 
     #[test]
     fn un_trabajo_cerrado_no_se_cierra_dos_veces() {
-        let (store, dir) = test_db("recierra");
-        let id = create(&store, "investigar", "a", "cag", "mcp").expect("crea");
-        close(&store, &id, "el resumen", "").expect("cierra");
-        let error = close(&store, &id, "otro resumen", "").expect_err("no se puede");
-        assert!(error.contains("ya está cerrado"), "{error}");
-        let job = get(&store, &id).expect("lee").expect("existe");
-        assert_eq!(job.summary, "el resumen");
-        let _ = std::fs::remove_dir_all(&dir);
+        prim_core::bloquear(async {
+            let (store, dir) = test_db("recierra").await;
+            let id = create(&store, "investigar", "a", "cag", "mcp")
+                .await
+                .expect("crea");
+            close(&store, &id, "el resumen", "").await.expect("cierra");
+            let error = close(&store, &id, "otro resumen", "")
+                .await
+                .expect_err("no se puede");
+            assert!(error.contains("ya está cerrado"), "{error}");
+            let job = get(&store, &id).await.expect("lee").expect("existe");
+            assert_eq!(job.summary, "el resumen");
+            let _ = std::fs::remove_dir_all(&dir);
+        })
     }
 
     #[test]
     fn un_trabajo_ya_tomado_no_se_toma_dos_veces() {
-        let (store, dir) = test_db("retoma");
-        let id = create(&store, "investigar", "a", "cag", "mcp").expect("crea");
-        take(&store, &id).expect("toma");
-        let error = take(&store, &id).expect_err("no se puede");
-        assert!(error.contains("no está pendiente"), "{error}");
-        let _ = std::fs::remove_dir_all(&dir);
+        prim_core::bloquear(async {
+            let (store, dir) = test_db("retoma").await;
+            let id = create(&store, "investigar", "a", "cag", "mcp")
+                .await
+                .expect("crea");
+            take(&store, &id).await.expect("toma");
+            let error = take(&store, &id).await.expect_err("no se puede");
+            assert!(error.contains("no está pendiente"), "{error}");
+            let _ = std::fs::remove_dir_all(&dir);
+        })
     }
 
     #[test]
     fn un_trabajo_que_no_existe_da_error() {
-        let (store, dir) = test_db("fantasma");
-        let error = get(&store, "job-nada").expect("lee");
-        assert!(error.is_none());
-        let error = take(&store, "job-nada").expect_err("no se puede tomar");
-        assert!(error.contains("no está el trabajo"), "{error}");
-        let _ = std::fs::remove_dir_all(&dir);
+        prim_core::bloquear(async {
+            let (store, dir) = test_db("fantasma").await;
+            let error = get(&store, "job-nada").await.expect("lee");
+            assert!(error.is_none());
+            let error = take(&store, "job-nada")
+                .await
+                .expect_err("no se puede tomar");
+            assert!(error.contains("no está el trabajo"), "{error}");
+            let _ = std::fs::remove_dir_all(&dir);
+        })
     }
 }
 
@@ -952,7 +1018,7 @@ mod tests_cli {
         };
         println!("{OUT_START}");
         eprintln!("{ERR_START}");
-        let code = run(&args);
+        let code = prim_core::bloquear(run(&args));
         eprintln!("{ERR_END}");
         println!("{OUT_END}");
         std::process::exit(i32::from(code));
@@ -1350,7 +1416,7 @@ mod tests_cli_requests {
         };
         println!("{OUT_START}");
         eprintln!("{ERR_START}");
-        let code = crate::run(&args);
+        let code = prim_core::bloquear(crate::run(&args));
         eprintln!("{ERR_END}");
         println!("{OUT_END}");
         std::process::exit(i32::from(code));

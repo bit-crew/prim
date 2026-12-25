@@ -12,6 +12,9 @@
 //! especificación del Model Context Protocol: es la que declara `server/discover`
 //! y la extensión de skills (`io.modelcontextprotocol/skills`).
 
+use std::future::Future;
+use std::pin::Pin;
+
 use serde_json::{json, Value};
 
 use super::skills::{Catalogo, Skill};
@@ -202,9 +205,9 @@ impl Respuesta {
 /// Es el camino puro: no hay sesión ni ida y vuelta. El
 /// `despachar_con_estado` de abajo es el camino de los transportes que
 /// pueden preguntar al cliente.
-pub fn despachar(store: &Store, catalogo: &Catalogo, peticion: &Peticion) -> Respuesta {
+pub async fn despachar(store: &Store, catalogo: &Catalogo, peticion: &Peticion) -> Respuesta {
     let mut estado = Estado::nuevo();
-    match despachar_con_estado(&mut estado, store, catalogo, peticion) {
+    match despachar_con_estado(&mut estado, store, catalogo, peticion).await {
         Despliegue::Respuesta(respuesta) => respuesta,
         // Sin sesión no hay elicitation: la pregunta no llega a nadie.
         Despliegue::Pregunta(pregunta) => Respuesta::error(
@@ -220,7 +223,7 @@ pub fn despachar(store: &Store, catalogo: &Catalogo, peticion: &Peticion) -> Res
 /// Es el camino de los transportes que hacen el ida y vuelta. La respuesta
 /// del cliente a una elicitation puede venir en el request siguiente, en
 /// `inputResponses`: primero se aplica esa, y después se sigue.
-pub fn despachar_con_estado(
+pub async fn despachar_con_estado(
     estado: &mut Estado,
     store: &Store,
     catalogo: &Catalogo,
@@ -229,12 +232,9 @@ pub fn despachar_con_estado(
     // Las respuestas del cliente a una elicitation: las trae el request
     // siguiente.
     if let Some(respuestas) = input_responses(peticion) {
-        return Despliegue::Respuesta(responder_input_responses(
-            estado,
-            store,
-            respuestas,
-            peticion.id.clone(),
-        ));
+        return Despliegue::Respuesta(
+            responder_input_responses(estado, store, respuestas, peticion.id.clone()).await,
+        );
     }
     let Some(id) = peticion.id.clone() else {
         return Despliegue::Respuesta(Respuesta::notificacion());
@@ -250,17 +250,14 @@ pub fn despachar_con_estado(
         "tools/list" => {
             Despliegue::Respuesta(Respuesta::resultado(id, json!({"tools": herramientas()})))
         }
-        "tools/call" => tools_call(estado, store, id, peticion.params.as_ref()),
+        "tools/call" => tools_call(estado, store, id, peticion.params.as_ref()).await,
         "resources/list" => Despliegue::Respuesta(Respuesta::resultado(id, recursos(catalogo))),
         "resources/templates/list" => {
             Despliegue::Respuesta(Respuesta::resultado(id, plantillas_de_recursos()))
         }
-        "resources/read" => Despliegue::Respuesta(resources_read(
-            store,
-            catalogo,
-            id,
-            peticion.params.as_ref(),
-        )),
+        "resources/read" => Despliegue::Respuesta(
+            resources_read(store, catalogo, id, peticion.params.as_ref()).await,
+        ),
         "prompts/list" => Despliegue::Respuesta(Respuesta::resultado(id, prompts())),
         "prompts/get" => Despliegue::Respuesta(prompts_get(catalogo, id, peticion.params.as_ref())),
         "skills/list" => Despliegue::Respuesta(Respuesta::resultado(id, skills_list(catalogo))),
@@ -345,6 +342,14 @@ fn dominio(mensaje: impl Into<String>) -> ErrorDeTool {
     ErrorDeTool::Dominio(mensaje.into())
 }
 
+/// El handler de una tool: la operación del dominio, como un futuro.
+///
+/// El futuro va en una caja para que el handler sea un puntero a función: la
+/// tabla de las tools es una lista, y cada tool tiene su operación. La
+/// operación es asíncrona porque llama al dominio, y el dominio habla con la
+/// base.
+type HandlerTool<'a> = Pin<Box<dyn Future<Output = Result<Value, ErrorDeTool>> + 'a>>;
+
 /// Una tool: su nombre, su descripción, su esquema y su handler.
 struct Tool {
     /// El nombre: `ticket.open`.
@@ -354,7 +359,7 @@ struct Tool {
     /// El esquema de la entrada.
     esquema: fn() -> Value,
     /// El handler: la entrada es lo que dice el llamador.
-    handler: fn(&Store, &Value) -> Result<Value, ErrorDeTool>,
+    handler: for<'a> fn(&'a Store, &'a Value) -> HandlerTool<'a>,
 }
 
 /// Las tools del servidor.
@@ -486,7 +491,12 @@ fn herramientas_nombradas() -> Vec<Tool> {
 ///
 /// La aprobación es la única operación que necesita el ida y vuelta: el Core
 /// pregunta al cliente y espera su respuesta. Las demás contestan de una.
-fn tools_call(estado: &mut Estado, store: &Store, id: Value, params: Option<&Value>) -> Despliegue {
+async fn tools_call(
+    estado: &mut Estado,
+    store: &Store,
+    id: Value,
+    params: Option<&Value>,
+) -> Despliegue {
     let Some(params) = params else {
         return Despliegue::Respuesta(Respuesta::error(
             id,
@@ -504,7 +514,7 @@ fn tools_call(estado: &mut Estado, store: &Store, id: Value, params: Option<&Val
         .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
     // La aprobación tiene su propio camino: pregunta y espera.
     if nombre == "ticket.approve" {
-        return match pedir_aprobacion(estado, store, &argumentos, id.clone()) {
+        return match pedir_aprobacion(estado, store, &argumentos, id.clone()).await {
             Ok(despliegue) => despliegue,
             Err(error) => Despliegue::Respuesta(respuesta_de_error(id, error)),
         };
@@ -519,7 +529,7 @@ fn tools_call(estado: &mut Estado, store: &Store, id: Value, params: Option<&Val
             format!("tool desconocida: {nombre}"),
         ));
     };
-    match (tool.handler)(store, &argumentos) {
+    match (tool.handler)(store, &argumentos).await {
         Ok(valor) => Despliegue::Respuesta(Respuesta::resultado(id, resultado_de_tool(valor))),
         Err(ErrorDeTool::Parametros(mensaje)) => {
             Despliegue::Respuesta(Respuesta::error(id, ERROR_PARAMETROS_INVALIDOS, mensaje))
@@ -862,199 +872,225 @@ fn esquema_de_consultar_memoria() -> Value {
 }
 
 /// Abre un ticket: el mismo camino que el CLI.
-fn ticket_open(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
-    let titulo = requerido(args, "title")?;
-    let contrato = requerido(args, "contract")?;
-    let proyecto = requerido(args, "project")?;
-    let rol = requerido(args, "role")?;
-    let tipo = opcional(args, "kind").unwrap_or_else(|| "gestion".to_string());
-    let ejecutor = opcional(args, "executor").unwrap_or_default();
-    let riesgo = opcional(args, "risk").unwrap_or_else(|| "bajo".to_string());
-    let origen = opcional(args, "origin").unwrap_or_default();
-    let reversible = opcional(args, "reversible").unwrap_or_default();
-    let nota = opcional(args, "note").unwrap_or_default();
+fn ticket_open<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+    Box::pin(async move {
+        let titulo = requerido(args, "title")?;
+        let contrato = requerido(args, "contract")?;
+        let proyecto = requerido(args, "project")?;
+        let rol = requerido(args, "role")?;
+        let tipo = opcional(args, "kind").unwrap_or_else(|| "gestion".to_string());
+        let ejecutor = opcional(args, "executor").unwrap_or_default();
+        let riesgo = opcional(args, "risk").unwrap_or_else(|| "bajo".to_string());
+        let origen = opcional(args, "origin").unwrap_or_default();
+        let reversible = opcional(args, "reversible").unwrap_or_default();
+        let nota = opcional(args, "note").unwrap_or_default();
 
-    // Los vocabularios son cerrados: los del dominio.
-    if !tickets::TIPOS.contains(&tipo.as_str()) {
-        return Err(param(format!(
-            "tipo desconocido: {tipo} (valores: {})",
-            tickets::TIPOS.join(", ")
-        )));
-    }
-    if !tickets::EJECUTORES.contains(&ejecutor.as_str()) {
-        return Err(param(format!(
-            "ejecutor desconocido: {ejecutor} (valores: {})",
-            tickets::EJECUTORES.join(", ")
-        )));
-    }
-    if !tickets::RIESGOS.contains(&riesgo.as_str()) {
-        return Err(param(format!(
-            "riesgo desconocido: {riesgo} (valores: {})",
-            tickets::RIESGOS.join(", ")
-        )));
-    }
-    if contrato.trim().is_empty() {
-        return Err(param("el contrato está vacío"));
-    }
-
-    let actor = actor_de(args)?;
-    let ctx = tickets::Contexto::nuevo(store, actor.clone()).map_err(dominio)?;
-    // El permiso lo aplica el dominio: abrir un ticket es del OAS o de una
-    // persona, y la persona solo en su proyecto y su rol.
-    tickets::permiso_abrir(&ctx, &proyecto, &rol).map_err(dominio)?;
-
-    // El ticket que este destraba: queda esperando al que se abre.
-    let bloqueado = match opcional(args, "blocks") {
-        Some(id) => {
-            let otro = ticket_store::get(store, &id).map_err(dominio)?;
-            let Some(otro) = otro else {
-                return Err(dominio(format!("no está el ticket {id}")));
-            };
-            if !ctx.puede_ver(&otro) {
-                return Err(dominio(format!("no tenés permiso sobre el ticket {id}")));
-            }
-            Some(otro)
+        // Los vocabularios son cerrados: los del dominio.
+        if !tickets::TIPOS.contains(&tipo.as_str()) {
+            return Err(param(format!(
+                "tipo desconocido: {tipo} (valores: {})",
+                tickets::TIPOS.join(", ")
+            )));
         }
-        None => None,
-    };
+        if !tickets::EJECUTORES.contains(&ejecutor.as_str()) {
+            return Err(param(format!(
+                "ejecutor desconocido: {ejecutor} (valores: {})",
+                tickets::EJECUTORES.join(", ")
+            )));
+        }
+        if !tickets::RIESGOS.contains(&riesgo.as_str()) {
+            return Err(param(format!(
+                "riesgo desconocido: {riesgo} (valores: {})",
+                tickets::RIESGOS.join(", ")
+            )));
+        }
+        if contrato.trim().is_empty() {
+            return Err(param("el contrato está vacío"));
+        }
 
-    let id = ticket_store::siguiente_id(store).map_err(dominio)?;
-    let ahora = timestamp();
-    let ticket = tickets::Ticket {
-        id: id.clone(),
-        title: titulo,
-        kind: tipo,
-        executor: ejecutor,
-        role: rol,
-        project: proyecto,
-        state: "DRAFT".to_string(),
-        state_before: String::new(),
-        version: 1,
-        contract_hash: hash(&contrato),
-        risk: riesgo,
-        reversible,
-        origin: origen,
-        assignee: String::new(),
-        verdict: String::new(),
-        created_at: ahora.clone(),
-        updated_at: ahora,
-    };
-    let extra: Vec<(&str, Value)> = match &bloqueado {
-        Some(otro) => vec![("blocks", json!([otro.id.clone()]))],
-        None => Vec::new(),
-    };
-    ticket_store::crear(store, &ticket, &contrato, &actor, &extra).map_err(dominio)?;
-    if let Some(otro) = bloqueado {
-        let nota = if nota.is_empty() {
-            format!("queda esperando a {id}")
-        } else {
-            nota
+        let actor = actor_de(args)?;
+        let ctx = tickets::Contexto::nuevo(store, actor.clone())
+            .await
+            .map_err(dominio)?;
+        // El permiso lo aplica el dominio: abrir un ticket es del OAS o de una
+        // persona, y la persona solo en su proyecto y su rol.
+        tickets::permiso_abrir(&ctx, &proyecto, &rol).map_err(dominio)?;
+
+        // El ticket que este destraba: queda esperando al que se abre.
+        let bloqueado = match opcional(args, "blocks") {
+            Some(id) => {
+                let otro = ticket_store::get(store, &id).await.map_err(dominio)?;
+                let Some(otro) = otro else {
+                    return Err(dominio(format!("no está el ticket {id}")));
+                };
+                if !ctx.puede_ver(&otro) {
+                    return Err(dominio(format!("no tenés permiso sobre el ticket {id}")));
+                }
+                Some(otro)
+            }
+            None => None,
         };
-        ticket_store::esperar_a(store, &otro, &ticket, &actor, &nota).map_err(dominio)?;
-    }
-    Ok(json!({
-        "id": id,
-        "state": "DRAFT",
-        "version": ticket.version,
-        "contract_hash": ticket.contract_hash,
-    }))
+
+        let id = ticket_store::siguiente_id(store).await.map_err(dominio)?;
+        let ahora = timestamp();
+        let ticket = tickets::Ticket {
+            id: id.clone(),
+            title: titulo,
+            kind: tipo,
+            executor: ejecutor,
+            role: rol,
+            project: proyecto,
+            state: "DRAFT".to_string(),
+            state_before: String::new(),
+            version: 1,
+            contract_hash: hash(&contrato),
+            risk: riesgo,
+            reversible,
+            origin: origen,
+            assignee: String::new(),
+            verdict: String::new(),
+            created_at: ahora.clone(),
+            updated_at: ahora,
+        };
+        let extra: Vec<(&str, Value)> = match &bloqueado {
+            Some(otro) => vec![("blocks", json!([otro.id.clone()]))],
+            None => Vec::new(),
+        };
+        ticket_store::crear(store, &ticket, &contrato, &actor, &extra)
+            .await
+            .map_err(dominio)?;
+        if let Some(otro) = bloqueado {
+            let nota = if nota.is_empty() {
+                format!("queda esperando a {id}")
+            } else {
+                nota
+            };
+            ticket_store::esperar_a(store, &otro, &ticket, &actor, &nota)
+                .await
+                .map_err(dominio)?;
+        }
+        Ok(json!({
+            "id": id,
+            "state": "DRAFT",
+            "version": ticket.version,
+            "contract_hash": ticket.contract_hash,
+        }))
+    })
 }
 
 /// Valida un contrato: informa, no cambia nada.
-fn ticket_validate(_store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
-    let contrato = requerido(args, "contract")?;
-    let validacion = tickets::validar_contrato(&contrato);
-    Ok(json!({
-        "ok": validacion.ok,
-        "faltantes": validacion.faltantes,
-    }))
+fn ticket_validate<'a>(_store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+    Box::pin(async move {
+        let contrato = requerido(args, "contract")?;
+        let validacion = tickets::validar_contrato(&contrato);
+        Ok(json!({
+            "ok": validacion.ok,
+            "faltantes": validacion.faltantes,
+        }))
+    })
 }
 
 /// Mueve un ticket: el mismo camino que el CLI.
-fn ticket_transition(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
-    let id = requerido(args, "id")?;
-    let destino = requerido(args, "to")?;
-    let actor = actor_de(args)?;
-    let ctx = tickets::Contexto::nuevo(store, actor.clone()).map_err(dominio)?;
-    let ticket = ticket_store::get(store, &id).map_err(dominio)?;
-    let Some(ticket) = ticket else {
-        return Err(dominio(format!("no está el ticket {id}")));
-    };
-    if !ctx.puede_ver(&ticket) {
-        return Err(dominio(format!("no tenés permiso para ver el ticket {id}")));
-    }
-    // El permiso de runtime y la máquina de estados: los del dominio.
-    tickets::permiso_transicion(&ctx, &ticket, &destino).map_err(dominio)?;
-    let policy = tickets::Policy::cargar();
-    tickets::transicion(&ticket, &destino, &actor, &policy).map_err(dominio)?;
-    let nota = opcional(args, "note").unwrap_or_default();
-    // Tomar es atómico: lo decide el motor, no la lectura del estado.
-    let resultado = if ticket.state == "READY" && destino == "IN_PROGRESS" {
-        ticket_store::tomar(store, &ticket, &actor)
-    } else {
-        ticket_store::mover(store, &ticket, &destino, &actor, &nota)
-    };
-    resultado.map_err(dominio)?;
-    Ok(json!({
-        "id": ticket.id,
-        "state": destino,
-        "previous_state": ticket.state,
-    }))
+fn ticket_transition<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+    Box::pin(async move {
+        let id = requerido(args, "id")?;
+        let destino = requerido(args, "to")?;
+        let actor = actor_de(args)?;
+        let ctx = tickets::Contexto::nuevo(store, actor.clone())
+            .await
+            .map_err(dominio)?;
+        let ticket = ticket_store::get(store, &id).await.map_err(dominio)?;
+        let Some(ticket) = ticket else {
+            return Err(dominio(format!("no está el ticket {id}")));
+        };
+        if !ctx.puede_ver(&ticket) {
+            return Err(dominio(format!("no tenés permiso para ver el ticket {id}")));
+        }
+        // El permiso de runtime y la máquina de estados: los del dominio.
+        tickets::permiso_transicion(&ctx, &ticket, &destino).map_err(dominio)?;
+        let policy = tickets::Policy::cargar();
+        tickets::transicion(&ticket, &destino, &actor, &policy).map_err(dominio)?;
+        let nota = opcional(args, "note").unwrap_or_default();
+        // Tomar es atómico: lo decide el motor, no la lectura del estado.
+        let resultado = if ticket.state == "READY" && destino == "IN_PROGRESS" {
+            ticket_store::tomar(store, &ticket, &actor).await
+        } else {
+            ticket_store::mover(store, &ticket, &destino, &actor, &nota).await
+        };
+        resultado.map_err(dominio)?;
+        Ok(json!({
+            "id": ticket.id,
+            "state": destino,
+            "previous_state": ticket.state,
+        }))
+    })
 }
 
 /// La aprobación, sin transporte: no hay a quién preguntar.
 ///
 /// El camino sin sesión no puede sostener la ida y vuelta de la elicitation:
 /// la aprobación va por el transporte que la sostiene. Nunca se aprueba sola.
-fn ticket_approve(_store: &Store, _args: &Value) -> Result<Value, ErrorDeTool> {
-    Err(dominio(
-        "la aprobación se pide por elicitation: este transporte no la puede sostener",
-    ))
+fn ticket_approve<'a>(_store: &'a Store, _args: &'a Value) -> HandlerTool<'a> {
+    Box::pin(async move {
+        Err(dominio(
+            "la aprobación se pide por elicitation: este transporte no la puede sostener",
+        ))
+    })
 }
 
 /// Comenta un ticket: el mismo camino que el CLI.
-fn ticket_comment(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
-    let id = requerido(args, "id")?;
-    let nota = requerido(args, "note")?;
-    let actor = actor_de(args)?;
-    let ctx = tickets::Contexto::nuevo(store, actor.clone()).map_err(dominio)?;
-    let ticket = ticket_store::get(store, &id).map_err(dominio)?;
-    let Some(ticket) = ticket else {
-        return Err(dominio(format!("no está el ticket {id}")));
-    };
-    tickets::permiso_comentar(&ctx, &ticket).map_err(dominio)?;
-    ticket_store::comentario(store, &ticket, &actor, &nota).map_err(dominio)?;
-    Ok(json!({
-        "id": ticket.id,
-        "state": ticket.state,
-        "comment": nota,
-    }))
+fn ticket_comment<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+    Box::pin(async move {
+        let id = requerido(args, "id")?;
+        let nota = requerido(args, "note")?;
+        let actor = actor_de(args)?;
+        let ctx = tickets::Contexto::nuevo(store, actor.clone())
+            .await
+            .map_err(dominio)?;
+        let ticket = ticket_store::get(store, &id).await.map_err(dominio)?;
+        let Some(ticket) = ticket else {
+            return Err(dominio(format!("no está el ticket {id}")));
+        };
+        tickets::permiso_comentar(&ctx, &ticket).map_err(dominio)?;
+        ticket_store::comentario(store, &ticket, &actor, &nota)
+            .await
+            .map_err(dominio)?;
+        Ok(json!({
+            "id": ticket.id,
+            "state": ticket.state,
+            "comment": nota,
+        }))
+    })
 }
 
 /// Lista los tickets: los mismos filtros del CLI.
-fn ticket_search(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
-    let actor = actor_de(args)?;
-    let ctx = tickets::Contexto::nuevo(store, actor).map_err(dominio)?;
-    let filtros = ticket_store::Filtros {
-        state: opcional(args, "state"),
-        executor: opcional(args, "executor"),
-        project: opcional(args, "project"),
-        role: opcional(args, "role"),
-        assignee: opcional(args, "assignee"),
-    };
-    let limite = args
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(20)
-        .min(200) as usize;
-    let tickets = ticket_store::list(store, &filtros).map_err(dominio)?;
-    let visibles: Vec<Value> = tickets
-        .iter()
-        .filter(|ticket| ctx.puede_ver(ticket))
-        .take(limite)
-        .map(ticket_de_json)
-        .collect();
-    Ok(json!({"tickets": visibles}))
+fn ticket_search<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+    Box::pin(async move {
+        let actor = actor_de(args)?;
+        let ctx = tickets::Contexto::nuevo(store, actor)
+            .await
+            .map_err(dominio)?;
+        let filtros = ticket_store::Filtros {
+            state: opcional(args, "state"),
+            executor: opcional(args, "executor"),
+            project: opcional(args, "project"),
+            role: opcional(args, "role"),
+            assignee: opcional(args, "assignee"),
+        };
+        let limite = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(20)
+            .min(200) as usize;
+        let tickets = ticket_store::list(store, &filtros).await.map_err(dominio)?;
+        let visibles: Vec<Value> = tickets
+            .iter()
+            .filter(|ticket| ctx.puede_ver(ticket))
+            .take(limite)
+            .map(ticket_de_json)
+            .collect();
+        Ok(json!({"tickets": visibles}))
+    })
 }
 
 /// El ticket, en JSON: lo que se ve de él.
@@ -1078,360 +1114,421 @@ fn ticket_de_json(ticket: &tickets::Ticket) -> Value {
 }
 
 /// Busca en el roster: una persona, un proyecto o un equipo.
-fn people_resolve(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
-    let texto = requerido(args, "query")?;
-    let buscada = texto.to_lowercase();
-    let personas: Vec<Value> = tickets::buscar_personas(store, &texto)
-        .map_err(dominio)?
-        .into_iter()
-        .map(|persona| {
-            json!({
-                "id": persona.id,
-                "name": persona.nombre,
-                "role": persona.rol,
-                "team": persona.equipo,
+fn people_resolve<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+    Box::pin(async move {
+        let texto = requerido(args, "query")?;
+        let buscada = texto.to_lowercase();
+        let personas: Vec<Value> = tickets::buscar_personas(store, &texto)
+            .await
+            .map_err(dominio)?
+            .into_iter()
+            .map(|persona| {
+                json!({
+                    "id": persona.id,
+                    "name": persona.nombre,
+                    "role": persona.rol,
+                    "team": persona.equipo,
+                })
             })
-        })
-        .collect();
-    let proyectos: Vec<Value> = ticket_store::proyectos(store)
-        .map_err(dominio)?
-        .into_iter()
-        .filter(|proyecto| {
-            buscada.is_empty()
-                || proyecto.id.to_lowercase().contains(&buscada)
-                || proyecto.nombre.to_lowercase().contains(&buscada)
-        })
-        .map(|proyecto| {
-            json!({
-                "id": proyecto.id,
-                "name": proyecto.nombre,
-                "po": proyecto.po,
-                "members": proyecto.miembros,
+            .collect();
+        let proyectos: Vec<Value> = ticket_store::proyectos(store)
+            .await
+            .map_err(dominio)?
+            .into_iter()
+            .filter(|proyecto| {
+                buscada.is_empty()
+                    || proyecto.id.to_lowercase().contains(&buscada)
+                    || proyecto.nombre.to_lowercase().contains(&buscada)
             })
-        })
-        .collect();
-    let equipos: Vec<Value> = ticket_store::grupos(store)
-        .map_err(dominio)?
-        .into_iter()
-        .filter(|grupo| {
-            buscada.is_empty()
-                || grupo.id.to_lowercase().contains(&buscada)
-                || grupo.nombre.to_lowercase().contains(&buscada)
-        })
-        .map(|grupo| {
-            json!({
-                "id": grupo.id,
-                "name": grupo.nombre,
-                "lead": grupo.lead,
-                "members": grupo.miembros,
-                "roles": grupo.roles,
+            .map(|proyecto| {
+                json!({
+                    "id": proyecto.id,
+                    "name": proyecto.nombre,
+                    "po": proyecto.po,
+                    "members": proyecto.miembros,
+                })
             })
-        })
-        .collect();
-    Ok(json!({
-        "personas": personas,
-        "proyectos": proyectos,
-        "equipos": equipos,
-    }))
+            .collect();
+        let equipos: Vec<Value> = ticket_store::grupos(store)
+            .await
+            .map_err(dominio)?
+            .into_iter()
+            .filter(|grupo| {
+                buscada.is_empty()
+                    || grupo.id.to_lowercase().contains(&buscada)
+                    || grupo.nombre.to_lowercase().contains(&buscada)
+            })
+            .map(|grupo| {
+                json!({
+                    "id": grupo.id,
+                    "name": grupo.nombre,
+                    "lead": grupo.lead,
+                    "members": grupo.miembros,
+                    "roles": grupo.roles,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "personas": personas,
+            "proyectos": proyectos,
+            "equipos": equipos,
+        }))
+    })
 }
 
 /// Registra a una persona: el mismo camino que el CLI.
-fn person_upsert(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
-    let id = requerido(args, "id")?;
-    let nombre = requerido(args, "name")?;
-    let rol = requerido(args, "role")?;
-    let actor = actor_de(args)?;
-    let ctx = tickets::Contexto::nuevo(store, actor).map_err(dominio)?;
-    // El permiso lo aplica el dominio: el roster lo escribe el OAS.
-    roster::persona_upsert(
-        &ctx,
-        store,
-        &id,
-        &nombre,
-        &rol,
-        opcional(args, "team").as_deref(),
-    )
-    .map_err(dominio)?;
-    Ok(json!({
-        "id": id,
-        "name": nombre,
-        "role": rol,
-    }))
+fn person_upsert<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+    Box::pin(async move {
+        let id = requerido(args, "id")?;
+        let nombre = requerido(args, "name")?;
+        let rol = requerido(args, "role")?;
+        let actor = actor_de(args)?;
+        let ctx = tickets::Contexto::nuevo(store, actor)
+            .await
+            .map_err(dominio)?;
+        // El permiso lo aplica el dominio: el roster lo escribe el OAS.
+        roster::persona_upsert(
+            &ctx,
+            store,
+            &id,
+            &nombre,
+            &rol,
+            opcional(args, "team").as_deref(),
+        )
+        .await
+        .map_err(dominio)?;
+        Ok(json!({
+            "id": id,
+            "name": nombre,
+            "role": rol,
+        }))
+    })
 }
 
 /// Registra un proyecto: el mismo camino que el CLI.
-fn project_upsert(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
-    let id = requerido(args, "id")?;
-    let nombre = requerido(args, "name")?;
-    let actor = actor_de(args)?;
-    let ctx = tickets::Contexto::nuevo(store, actor).map_err(dominio)?;
-    roster::proyecto_upsert(
-        &ctx,
-        store,
-        &id,
-        &nombre,
-        opcional(args, "po").as_deref(),
-        opcional(args, "channel").as_deref(),
-    )
-    .map_err(dominio)?;
-    Ok(json!({
-        "id": id,
-        "name": nombre,
-    }))
+fn project_upsert<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+    Box::pin(async move {
+        let id = requerido(args, "id")?;
+        let nombre = requerido(args, "name")?;
+        let actor = actor_de(args)?;
+        let ctx = tickets::Contexto::nuevo(store, actor)
+            .await
+            .map_err(dominio)?;
+        roster::proyecto_upsert(
+            &ctx,
+            store,
+            &id,
+            &nombre,
+            opcional(args, "po").as_deref(),
+            opcional(args, "channel").as_deref(),
+        )
+        .await
+        .map_err(dominio)?;
+        Ok(json!({
+            "id": id,
+            "name": nombre,
+        }))
+    })
 }
 
 /// Agrega o saca a una persona de un proyecto.
-fn project_member(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
-    let proyecto = requerido(args, "project")?;
-    let persona = requerido(args, "person")?;
-    let quitar = args.get("remove").and_then(Value::as_bool).unwrap_or(false);
-    let actor = actor_de(args)?;
-    let ctx = tickets::Contexto::nuevo(store, actor).map_err(dominio)?;
-    // El permiso lo aplica el dominio: el OAS o el PO del proyecto.
-    roster::proyecto_miembro(&ctx, store, &proyecto, &persona, quitar).map_err(dominio)?;
-    Ok(json!({
-        "project": proyecto,
-        "person": persona,
-        "member": !quitar,
-    }))
+fn project_member<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+    Box::pin(async move {
+        let proyecto = requerido(args, "project")?;
+        let persona = requerido(args, "person")?;
+        let quitar = args.get("remove").and_then(Value::as_bool).unwrap_or(false);
+        let actor = actor_de(args)?;
+        let ctx = tickets::Contexto::nuevo(store, actor)
+            .await
+            .map_err(dominio)?;
+        // El permiso lo aplica el dominio: el OAS o el PO del proyecto.
+        roster::proyecto_miembro(&ctx, store, &proyecto, &persona, quitar)
+            .await
+            .map_err(dominio)?;
+        Ok(json!({
+            "project": proyecto,
+            "person": persona,
+            "member": !quitar,
+        }))
+    })
 }
 
 /// Registra un equipo: el mismo camino que el CLI.
-fn team_upsert(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
-    let id = requerido(args, "id")?;
-    let nombre = requerido(args, "name")?;
-    let actor = actor_de(args)?;
-    let ctx = tickets::Contexto::nuevo(store, actor).map_err(dominio)?;
-    roster::equipo_upsert(&ctx, store, &id, &nombre, opcional(args, "lead").as_deref())
-        .map_err(dominio)?;
-    Ok(json!({
-        "id": id,
-        "name": nombre,
-    }))
+fn team_upsert<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+    Box::pin(async move {
+        let id = requerido(args, "id")?;
+        let nombre = requerido(args, "name")?;
+        let actor = actor_de(args)?;
+        let ctx = tickets::Contexto::nuevo(store, actor)
+            .await
+            .map_err(dominio)?;
+        roster::equipo_upsert(&ctx, store, &id, &nombre, opcional(args, "lead").as_deref())
+            .await
+            .map_err(dominio)?;
+        Ok(json!({
+            "id": id,
+            "name": nombre,
+        }))
+    })
 }
 
 /// Agrega o saca a una persona de un equipo.
-fn team_member(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
-    let equipo = requerido(args, "team")?;
-    let persona = requerido(args, "person")?;
-    let quitar = args.get("remove").and_then(Value::as_bool).unwrap_or(false);
-    let actor = actor_de(args)?;
-    let ctx = tickets::Contexto::nuevo(store, actor).map_err(dominio)?;
-    // El permiso lo aplica el dominio: el OAS o el líder del equipo.
-    roster::equipo_miembro(&ctx, store, &equipo, &persona, quitar).map_err(dominio)?;
-    Ok(json!({
-        "team": equipo,
-        "person": persona,
-        "member": !quitar,
-    }))
+fn team_member<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+    Box::pin(async move {
+        let equipo = requerido(args, "team")?;
+        let persona = requerido(args, "person")?;
+        let quitar = args.get("remove").and_then(Value::as_bool).unwrap_or(false);
+        let actor = actor_de(args)?;
+        let ctx = tickets::Contexto::nuevo(store, actor)
+            .await
+            .map_err(dominio)?;
+        // El permiso lo aplica el dominio: el OAS o el líder del equipo.
+        roster::equipo_miembro(&ctx, store, &equipo, &persona, quitar)
+            .await
+            .map_err(dominio)?;
+        Ok(json!({
+            "team": equipo,
+            "person": persona,
+            "member": !quitar,
+        }))
+    })
 }
 
 /// Ingiere un documento: el mismo camino que el CLI.
-fn knowledge_ingest(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
-    let ruta = requerido(args, "path")?;
-    let resumen = requerido(args, "summary")?;
-    let actor = actor_de(args)?;
-    let ctx = tickets::Contexto::nuevo(store, actor.clone()).map_err(dominio)?;
-    let proyecto =
-        opcional(args, "project").unwrap_or_else(|| conocimiento::SCOPE_COMPANY.to_string());
-    let scope = opcional(args, "scope").unwrap_or_else(|| {
-        if proyecto == conocimiento::SCOPE_COMPANY {
-            conocimiento::SCOPE_COMPANY.to_string()
-        } else {
-            "project".to_string()
-        }
-    });
-    // El permiso lo aplica el dominio: el OAS ingiere donde quiera; una
-    // persona, en el proyecto donde está.
-    match actor.role.as_str() {
-        "oas" => {}
-        "persona" => {
-            if scope == conocimiento::SCOPE_COMPANY {
-                return Err(dominio(
-                    "el ámbito transversal lo ingiere el OAS: no se puede desde una persona",
-                ));
+fn knowledge_ingest<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+    Box::pin(async move {
+        let ruta = requerido(args, "path")?;
+        let resumen = requerido(args, "summary")?;
+        let actor = actor_de(args)?;
+        let ctx = tickets::Contexto::nuevo(store, actor.clone())
+            .await
+            .map_err(dominio)?;
+        let proyecto =
+            opcional(args, "project").unwrap_or_else(|| conocimiento::SCOPE_COMPANY.to_string());
+        let scope = opcional(args, "scope").unwrap_or_else(|| {
+            if proyecto == conocimiento::SCOPE_COMPANY {
+                conocimiento::SCOPE_COMPANY.to_string()
+            } else {
+                "project".to_string()
             }
-            if !ctx.en_proyecto(&proyecto) {
-                return Err(dominio(format!("no estás en el proyecto {proyecto}")));
+        });
+        // El permiso lo aplica el dominio: el OAS ingiere donde quiera; una
+        // persona, en el proyecto donde está.
+        match actor.role.as_str() {
+            "oas" => {}
+            "persona" => {
+                if scope == conocimiento::SCOPE_COMPANY {
+                    return Err(dominio(
+                        "el ámbito transversal lo ingiere el OAS: no se puede desde una persona",
+                    ));
+                }
+                if !ctx.en_proyecto(&proyecto) {
+                    return Err(dominio(format!("no estás en el proyecto {proyecto}")));
+                }
+            }
+            otro => {
+                return Err(dominio(format!(
+                    "la ingesta la hace el OAS o una persona del proyecto (no {otro})"
+                )));
             }
         }
-        otro => {
-            return Err(dominio(format!(
-                "la ingesta la hace el OAS o una persona del proyecto (no {otro})"
-            )));
-        }
-    }
 
-    let path = std::path::PathBuf::from(&ruta);
-    if !path.is_file() {
-        return Err(dominio(format!("no existe: {ruta}")));
-    }
-    let contenido = conocimiento::extraer(&path).map_err(dominio)?;
-
-    let mut ingesta = conocimiento::Ingesta::nueva(&ruta, &resumen);
-    ingesta.scope = scope;
-    ingesta.proyecto = proyecto;
-    ingesta.ingesta_por = actor.identidad();
-    if let Some(titulo) = opcional(args, "title") {
-        ingesta.titulo = titulo;
-    }
-    if let Some(origen) = opcional(args, "source") {
-        ingesta.origen = origen;
-    }
-    if let Some(referencia) = opcional(args, "source_ref") {
-        ingesta.referencia = referencia;
-    }
-    if let Some(emisor) = opcional(args, "sender") {
-        ingesta.emisor = emisor;
-    }
-    if let Some(recibido) = opcional(args, "received_at") {
-        ingesta.recibido = recibido;
-    }
-    if let Some(idioma) = opcional(args, "language") {
-        ingesta.idioma = idioma;
-    }
-
-    // El embedding lo hace el motor de afuera: si no hay, el documento se
-    // guarda igual y se busca por palabras.
-    let fuente = conocimiento::fuente();
-    let modelo = fuente.as_ref().map(|f| f.model()).unwrap_or_default();
-    let embedding = match fuente
-        .as_ref()
-        .and_then(|f| conocimiento::vector(f, &contenido, false))
-    {
-        Some(vector) => conocimiento::vector_como_valor(&vector),
-        None => conocimiento::vector_vacio(),
-    };
-    let resultado =
-        conocimiento::guardar(store, &ingesta, &contenido, &embedding, &modelo).map_err(dominio)?;
-    Ok(match resultado {
-        conocimiento::Resultado::Guardado { id, version } => {
-            json!({"id": id, "version": version, "stored": true})
+        let path = std::path::PathBuf::from(&ruta);
+        if !path.is_file() {
+            return Err(dominio(format!("no existe: {ruta}")));
         }
-        conocimiento::Resultado::Duplicado { id, version } => {
-            json!({"id": id, "version": version, "stored": false})
+        let contenido = conocimiento::extraer(&path).map_err(dominio)?;
+
+        let mut ingesta = conocimiento::Ingesta::nueva(&ruta, &resumen);
+        ingesta.scope = scope;
+        ingesta.proyecto = proyecto;
+        ingesta.ingesta_por = actor.identidad();
+        if let Some(titulo) = opcional(args, "title") {
+            ingesta.titulo = titulo;
         }
+        if let Some(origen) = opcional(args, "source") {
+            ingesta.origen = origen;
+        }
+        if let Some(referencia) = opcional(args, "source_ref") {
+            ingesta.referencia = referencia;
+        }
+        if let Some(emisor) = opcional(args, "sender") {
+            ingesta.emisor = emisor;
+        }
+        if let Some(recibido) = opcional(args, "received_at") {
+            ingesta.recibido = recibido;
+        }
+        if let Some(idioma) = opcional(args, "language") {
+            ingesta.idioma = idioma;
+        }
+
+        // El embedding lo hace el motor de afuera: si no hay, el documento se
+        // guarda igual y se busca por palabras.
+        let fuente = conocimiento::fuente();
+        let modelo = fuente.as_ref().map(|f| f.model()).unwrap_or_default();
+        let embedding = match fuente.as_ref() {
+            Some(f) => match conocimiento::vector(f, &contenido, false).await {
+                Some(vector) => conocimiento::vector_como_valor(&vector),
+                None => conocimiento::vector_vacio(),
+            },
+            None => conocimiento::vector_vacio(),
+        };
+        let resultado = conocimiento::guardar(store, &ingesta, &contenido, &embedding, &modelo)
+            .await
+            .map_err(dominio)?;
+        Ok(match resultado {
+            conocimiento::Resultado::Guardado { id, version } => {
+                json!({"id": id, "version": version, "stored": true})
+            }
+            conocimiento::Resultado::Duplicado { id, version } => {
+                json!({"id": id, "version": version, "stored": false})
+            }
+        })
     })
 }
 
 /// Busca documentos: por texto y por similitud.
-fn knowledge_query(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
-    let consulta = requerido(args, "query")?;
-    let actor = actor_de(args)?;
-    let ctx = tickets::Contexto::nuevo(store, actor).map_err(dominio)?;
-    let filtros = conocimiento::Filtros {
-        scope: opcional(args, "scope"),
-        proyecto: opcional(args, "project"),
-        origen: opcional(args, "source"),
-        desde: opcional(args, "since"),
-        hasta: opcional(args, "until"),
-    };
-    let limite = limite_de(args);
-    let fuente = conocimiento::fuente();
-    let modelo = fuente.as_ref().map(|f| f.model()).unwrap_or_default();
-    let embedding = fuente
-        .as_ref()
-        .and_then(|f| conocimiento::vector(f, &consulta, true));
-    let hits = conocimiento::buscar(
-        store,
-        &consulta,
-        &filtros,
-        limite,
-        embedding.as_deref(),
-        &modelo,
-    )
-    .map_err(dominio)?;
-    // El ambito lo aplica el Core: quien llama solo ve lo que puede ver.
-    let documentos: Vec<Value> = hits
-        .iter()
-        .filter(|hit| conocimiento::puede_ver(&ctx, &hit.scope, &hit.proyecto))
-        .map(|hit| {
-            json!({
-                "id": hit.id,
-                "version": hit.version,
-                "title": hit.titulo,
-                "summary": hit.resumen,
-                "score": hit.score,
-                "scope": hit.scope,
-                "project": hit.proyecto,
+fn knowledge_query<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+    Box::pin(async move {
+        let consulta = requerido(args, "query")?;
+        let actor = actor_de(args)?;
+        let ctx = tickets::Contexto::nuevo(store, actor)
+            .await
+            .map_err(dominio)?;
+        let filtros = conocimiento::Filtros {
+            scope: opcional(args, "scope"),
+            proyecto: opcional(args, "project"),
+            origen: opcional(args, "source"),
+            desde: opcional(args, "since"),
+            hasta: opcional(args, "until"),
+        };
+        let limite = limite_de(args);
+        let fuente = conocimiento::fuente();
+        let modelo = fuente.as_ref().map(|f| f.model()).unwrap_or_default();
+        let embedding = match fuente.as_ref() {
+            Some(f) => conocimiento::vector(f, &consulta, true).await,
+            None => None,
+        };
+        let hits = conocimiento::buscar(
+            store,
+            &consulta,
+            &filtros,
+            limite,
+            embedding.as_deref(),
+            &modelo,
+        )
+        .await
+        .map_err(dominio)?;
+        // El ambito lo aplica el Core: quien llama solo ve lo que puede ver.
+        let documentos: Vec<Value> = hits
+            .iter()
+            .filter(|hit| conocimiento::puede_ver(&ctx, &hit.scope, &hit.proyecto))
+            .map(|hit| {
+                json!({
+                    "id": hit.id,
+                    "version": hit.version,
+                    "title": hit.titulo,
+                    "summary": hit.resumen,
+                    "score": hit.score,
+                    "scope": hit.scope,
+                    "project": hit.proyecto,
+                })
             })
-        })
-        .collect();
-    Ok(json!({"documents": documentos}))
+            .collect();
+        Ok(json!({"documents": documentos}))
+    })
 }
 
 /// Trae un documento: el vigente o una versión.
-fn knowledge_get(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
-    let id = requerido(args, "id")?;
-    let version = args.get("version").and_then(Value::as_i64);
-    let actor = actor_de(args)?;
-    let ctx = tickets::Contexto::nuevo(store, actor).map_err(dominio)?;
-    let Some(documento) = conocimiento::documento(store, &id, version).map_err(dominio)? else {
-        return Err(dominio(format!("no está el documento {id}")));
-    };
-    if !conocimiento::puede_ver(&ctx, &documento.scope, &documento.proyecto) {
-        return Err(dominio(format!("no tenés permiso sobre el documento {id}")));
-    }
-    let mut valor = json!({
-        "id": documento.id,
-        "version": documento.version,
-        "vigente": documento.vigente,
-        "scope": documento.scope,
-        "project": documento.proyecto,
-        "title": documento.titulo,
-        "summary": documento.resumen,
-        "content_hash": documento.content_hash,
-        "source": documento.origen,
-        "source_ref": documento.referencia,
-        "received_at": documento.recibido,
-        "ingested_at": documento.ingesta_at,
-        "ingested_by": documento.ingesta_por,
-    });
-    if let Some(campo) = opcional(args, "field") {
-        let contenido = match campo.as_str() {
-            "summary" => documento.resumen.clone(),
-            "content" => documento.contenido.clone(),
-            "title" => documento.titulo.clone(),
-            otro => {
-                return Err(param(format!(
-                    "campo desconocido: {otro} (valores: summary, content, title)"
-                )));
-            }
+fn knowledge_get<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+    Box::pin(async move {
+        let id = requerido(args, "id")?;
+        let version = args.get("version").and_then(Value::as_i64);
+        let actor = actor_de(args)?;
+        let ctx = tickets::Contexto::nuevo(store, actor)
+            .await
+            .map_err(dominio)?;
+        let Some(documento) = conocimiento::documento(store, &id, version)
+            .await
+            .map_err(dominio)?
+        else {
+            return Err(dominio(format!("no está el documento {id}")));
         };
-        if let Some(objeto) = valor.as_object_mut() {
-            objeto.insert("value".to_string(), Value::from(contenido));
+        if !conocimiento::puede_ver(&ctx, &documento.scope, &documento.proyecto) {
+            return Err(dominio(format!("no tenés permiso sobre el documento {id}")));
         }
-    }
-    Ok(valor)
+        let mut valor = json!({
+            "id": documento.id,
+            "version": documento.version,
+            "vigente": documento.vigente,
+            "scope": documento.scope,
+            "project": documento.proyecto,
+            "title": documento.titulo,
+            "summary": documento.resumen,
+            "content_hash": documento.content_hash,
+            "source": documento.origen,
+            "source_ref": documento.referencia,
+            "received_at": documento.recibido,
+            "ingested_at": documento.ingesta_at,
+            "ingested_by": documento.ingesta_por,
+        });
+        if let Some(campo) = opcional(args, "field") {
+            let contenido = match campo.as_str() {
+                "summary" => documento.resumen.clone(),
+                "content" => documento.contenido.clone(),
+                "title" => documento.titulo.clone(),
+                otro => {
+                    return Err(param(format!(
+                        "campo desconocido: {otro} (valores: summary, content, title)"
+                    )));
+                }
+            };
+            if let Some(objeto) = valor.as_object_mut() {
+                objeto.insert("value".to_string(), Value::from(contenido));
+            }
+        }
+        Ok(valor)
+    })
 }
 
 /// Trae un documento como HTML con el theme.
-fn knowledge_render(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
-    let id = requerido(args, "id")?;
-    let actor = actor_de(args)?;
-    let ctx = tickets::Contexto::nuevo(store, actor).map_err(dominio)?;
-    let Some(documento) = conocimiento::documento(store, &id, None).map_err(dominio)? else {
-        return Err(dominio(format!("no está el documento {id}")));
-    };
-    if !conocimiento::puede_ver(&ctx, &documento.scope, &documento.proyecto) {
-        return Err(dominio(format!("no tenés permiso sobre el documento {id}")));
-    }
-    let html = conocimiento::renderizar(store, &id).map_err(dominio)?;
-    Ok(json!({
-        "id": documento.id,
-        "version": documento.version,
-        "title": documento.titulo,
-        "html": html,
-    }))
+fn knowledge_render<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+    Box::pin(async move {
+        let id = requerido(args, "id")?;
+        let actor = actor_de(args)?;
+        let ctx = tickets::Contexto::nuevo(store, actor)
+            .await
+            .map_err(dominio)?;
+        let Some(documento) = conocimiento::documento(store, &id, None)
+            .await
+            .map_err(dominio)?
+        else {
+            return Err(dominio(format!("no está el documento {id}")));
+        };
+        if !conocimiento::puede_ver(&ctx, &documento.scope, &documento.proyecto) {
+            return Err(dominio(format!("no tenés permiso sobre el documento {id}")));
+        }
+        let html = conocimiento::renderizar(store, &id)
+            .await
+            .map_err(dominio)?;
+        Ok(json!({
+            "id": documento.id,
+            "version": documento.version,
+            "title": documento.titulo,
+            "html": html,
+        }))
+    })
 }
 
 /// La sesion de la llamada: el actor y los proyectos que puede ver.
 ///
 /// Los proyectos los deriva el Core de quien llama: el cliente pide, el Core
 /// decide.
-fn sesion_de(store: &Store, args: &Value) -> Result<memoria::Sesion, ErrorDeTool> {
+async fn sesion_de(store: &Store, args: &Value) -> Result<memoria::Sesion, ErrorDeTool> {
     let actor = actor_de(args)?;
-    memoria::Sesion::de_actor(store, &actor).map_err(dominio)
+    memoria::Sesion::de_actor(store, &actor)
+        .await
+        .map_err(dominio)
 }
 
 /// El limite de una lista: el que pide el cliente, con tope.
@@ -1478,43 +1575,45 @@ fn repo_de_memoria(config: &crate::config::Configuracion) -> Result<memoria::Rep
 ///
 /// El Core baja el archivo, filtra por los proyectos de quien llama y busca
 /// por texto. La respuesta dice de donde salio: el repo y la rama.
-fn memory_query(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
-    let sesion = sesion_de(store, args)?;
-    let kind = opcional(args, "kind");
-    if let Some(kind) = &kind {
-        if !memoria::KINDS.contains(&kind.as_str()) {
-            return Err(param(format!(
-                "tipo desconocido: {kind} (valores: {})",
-                memoria::KINDS.join(", ")
-            )));
+fn memory_query<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+    Box::pin(async move {
+        let sesion = sesion_de(store, args).await?;
+        let kind = opcional(args, "kind");
+        if let Some(kind) = &kind {
+            if !memoria::KINDS.contains(&kind.as_str()) {
+                return Err(param(format!(
+                    "tipo desconocido: {kind} (valores: {})",
+                    memoria::KINDS.join(", ")
+                )));
+            }
         }
-    }
-    let texto = opcional(args, "query").unwrap_or_default();
-    let proyecto = opcional(args, "project");
-    let limite = limite_de(args);
-    let config = crate::config::cargar().map_err(dominio)?;
-    let repo = repo_de_memoria(&config).map_err(dominio)?;
-    let cuaderno = memoria::bajar(&repo).map_err(dominio)?;
-    let consulta = memoria::consultar(
-        &repo,
-        &sesion,
-        &texto,
-        proyecto.as_deref(),
-        kind.as_deref(),
-        limite,
-        &cuaderno,
-    )
-    .map_err(dominio)?;
-    Ok(json!({
-        "memories": consulta.memorias.iter().map(|memoria| memoria.a_json()).collect::<Vec<_>>(),
-        "source": {
-            "platform": consulta.plataforma,
-            "repo": consulta.repo,
-            "branch": consulta.rama,
-            "path": consulta.ruta,
-        },
-        "skipped_lines": consulta.descartadas,
-    }))
+        let texto = opcional(args, "query").unwrap_or_default();
+        let proyecto = opcional(args, "project");
+        let limite = limite_de(args);
+        let config = crate::config::cargar().map_err(dominio)?;
+        let repo = repo_de_memoria(&config).map_err(dominio)?;
+        let cuaderno = memoria::bajar(&repo).await.map_err(dominio)?;
+        let consulta = memoria::consultar(
+            &repo,
+            &sesion,
+            &texto,
+            proyecto.as_deref(),
+            kind.as_deref(),
+            limite,
+            &cuaderno,
+        )
+        .map_err(dominio)?;
+        Ok(json!({
+            "memories": consulta.memorias.iter().map(|memoria| memoria.a_json()).collect::<Vec<_>>(),
+            "source": {
+                "platform": consulta.plataforma,
+                "repo": consulta.repo,
+                "branch": consulta.rama,
+                "path": consulta.ruta,
+            },
+            "skipped_lines": consulta.descartadas,
+        }))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1627,7 +1726,7 @@ fn negociar(estado: &mut Estado, peticion: &Peticion) {
 /// El Core no aprueba solo: pregunta a la persona que corresponde y espera su
 /// respuesta. Sin la capacidad del cliente, la pregunta no se hace y la
 /// operación falla: nunca un silencio que parezca una aprobación.
-fn pedir_aprobacion(
+async fn pedir_aprobacion(
     estado: &mut Estado,
     store: &Store,
     args: &Value,
@@ -1644,8 +1743,10 @@ fn pedir_aprobacion(
     if actor.role != "oas" {
         return Err(dominio("pedir la aprobación es del OAS"));
     }
-    let ctx = tickets::Contexto::nuevo(store, actor).map_err(dominio)?;
-    let Some(ticket) = ticket_store::get(store, &id).map_err(dominio)? else {
+    let ctx = tickets::Contexto::nuevo(store, actor)
+        .await
+        .map_err(dominio)?;
+    let Some(ticket) = ticket_store::get(store, &id).await.map_err(dominio)? else {
         return Err(dominio(format!("no está el ticket {id}")));
     };
     if !ctx.puede_ver(&ticket) {
@@ -1667,7 +1768,9 @@ fn pedir_aprobacion(
         )));
     }
     // A quién se le pregunta: lo decide el dominio, no el agente.
-    let aprobador = tickets::aprobador(store, &ctx, &ticket).map_err(dominio)?;
+    let aprobador = tickets::aprobador(store, &ctx, &ticket)
+        .await
+        .map_err(dominio)?;
     let motivo = opcional(args, "note").unwrap_or_default();
     let mut mensaje = format!(
         "Aprobar el ticket {}: {}. Tipo {}, riesgo {}. Se aprueba la versión {} del contrato, huella {}.",
@@ -1736,7 +1839,7 @@ fn esquema_de_aprobacion() -> Value {
 /// Devuelve la respuesta de la tool call que la pidió, si el id empareja con
 /// una aprobación pendiente. Si no empareja, `None`: la línea no era una
 /// respuesta a una pregunta del Core.
-pub fn responder_elicitacion(
+pub async fn responder_elicitacion(
     estado: &mut Estado,
     store: &Store,
     id: &Value,
@@ -1747,11 +1850,11 @@ pub fn responder_elicitacion(
         .iter()
         .position(|pendiente| &pendiente.elicitation_id == id)?;
     let pendiente = estado.pendientes.remove(pos);
-    Some(aplicar_respuesta(estado, store, &pendiente, resultado))
+    Some(aplicar_respuesta(estado, store, &pendiente, resultado).await)
 }
 
 /// Lo que dice la respuesta: aceptar, rechazar o cancelar.
-fn aplicar_respuesta(
+async fn aplicar_respuesta(
     estado: &mut Estado,
     store: &Store,
     pendiente: &Aprobacion,
@@ -1763,8 +1866,10 @@ fn aplicar_respuesta(
         .unwrap_or_default();
     let contenido = resultado.get("content").cloned().unwrap_or(Value::Null);
     match accion {
-        "accept" => aceptar_aprobacion(estado, store, pendiente, &contenido),
-        "decline" | "cancel" => rechazar_aprobacion(estado, store, pendiente, &contenido, accion),
+        "accept" => aceptar_aprobacion(estado, store, pendiente, &contenido).await,
+        "decline" | "cancel" => {
+            rechazar_aprobacion(estado, store, pendiente, &contenido, accion).await
+        }
         otro => Respuesta::resultado(
             pendiente.llamada_id.clone(),
             error_de_tool(format!("acción de elicitation desconocida: {otro}")),
@@ -1776,7 +1881,7 @@ fn aplicar_respuesta(
 ///
 /// El aprobador y el momento quedan en el evento, con la versión y la huella
 /// del contrato que se aprueba.
-fn aceptar_aprobacion(
+async fn aceptar_aprobacion(
     estado: &mut Estado,
     store: &Store,
     pendiente: &Aprobacion,
@@ -1823,6 +1928,7 @@ fn aceptar_aprobacion(
     }
     // El ticket tiene que estar como estaba cuando se pidió.
     let Some(ticket) = ticket_store::get(store, &pendiente.ticket_id)
+        .await
         .ok()
         .flatten()
     else {
@@ -1854,7 +1960,7 @@ fn aceptar_aprobacion(
         id: Some(aprobado_por.clone()),
         work_role: None,
     };
-    let ctx = match tickets::Contexto::nuevo(store, actor.clone()) {
+    let ctx = match tickets::Contexto::nuevo(store, actor.clone()).await {
         Ok(ctx) => ctx,
         Err(mensaje) => {
             return Respuesta::resultado(pendiente.llamada_id.clone(), error_de_tool(mensaje))
@@ -1884,7 +1990,9 @@ fn aceptar_aprobacion(
         &actor,
         &nota,
         &extra,
-    ) {
+    )
+    .await
+    {
         return Respuesta::resultado(pendiente.llamada_id.clone(), error_de_tool(mensaje));
     }
     Respuesta::resultado(
@@ -1903,7 +2011,7 @@ fn aceptar_aprobacion(
 /// La aprobación rechazada: el ticket no se mueve y el intento queda.
 ///
 /// El intento se registra como un evento del ticket, con quién y cuándo.
-fn rechazar_aprobacion(
+async fn rechazar_aprobacion(
     estado: &mut Estado,
     store: &Store,
     pendiente: &Aprobacion,
@@ -1925,6 +2033,7 @@ fn rechazar_aprobacion(
         );
     }
     let Some(ticket) = ticket_store::get(store, &pendiente.ticket_id)
+        .await
         .ok()
         .flatten()
     else {
@@ -1942,7 +2051,7 @@ fn rechazar_aprobacion(
         "la aprobación de {} fue {} por {}: el ticket sigue en {}",
         ticket.id, accion, quien, ticket.state
     );
-    if let Err(mensaje) = ticket_store::comentario(store, &ticket, &actor, &nota) {
+    if let Err(mensaje) = ticket_store::comentario(store, &ticket, &actor, &nota).await {
         return Respuesta::resultado(pendiente.llamada_id.clone(), error_de_tool(mensaje));
     }
     Respuesta::resultado(pendiente.llamada_id.clone(), error_de_tool(nota))
@@ -1963,7 +2072,7 @@ fn input_responses(peticion: &Peticion) -> Option<&serde_json::Map<String, Value
 /// La respuesta va con el id del request que la trajo: el cliente la espera
 /// ahí. Si ninguna empareja con una aprobación pendiente, la ida y vuelta no
 /// se sostiene y se dice.
-fn responder_input_responses(
+async fn responder_input_responses(
     estado: &mut Estado,
     store: &Store,
     respuestas: &serde_json::Map<String, Value>,
@@ -1972,7 +2081,7 @@ fn responder_input_responses(
     for (elicitation_id, resultado) in respuestas {
         let id_elicitacion = Value::from(elicitation_id.clone());
         if let Some(mut respuesta) =
-            responder_elicitacion(estado, store, &id_elicitacion, resultado)
+            responder_elicitacion(estado, store, &id_elicitacion, resultado).await
         {
             if let Some(id) = id.clone() {
                 respuesta.id = Some(id);
@@ -2041,7 +2150,7 @@ fn plantillas_de_recursos() -> Value {
 }
 
 /// El `resources/read`: el contenido de un recurso.
-fn resources_read(
+async fn resources_read(
     store: &Store,
     catalogo: &Catalogo,
     id: Value,
@@ -2069,7 +2178,7 @@ fn resources_read(
         },
         otra if otra.starts_with("ticket://") => {
             let id_ticket = otra.trim_start_matches("ticket://");
-            match ticket_completo(store, id_ticket) {
+            match ticket_completo(store, id_ticket).await {
                 Ok(valor) => Respuesta::resultado(id, contenido(valor)),
                 Err(mensaje) => Respuesta::error(id, ERROR_INTERNO, mensaje),
             }
@@ -2157,13 +2266,16 @@ fn policy_de_tickets() -> Value {
 }
 
 /// El ticket completo: el estado, el contrato, el historial y los bloqueos.
-fn ticket_completo(store: &Store, id: &str) -> Result<Value, String> {
-    let ticket = ticket_store::get(store, id)?;
+async fn ticket_completo(store: &Store, id: &str) -> Result<Value, String> {
+    let ticket = ticket_store::get(store, id).await?;
     let Some(ticket) = ticket else {
         return Err(format!("no está el ticket {id}"));
     };
-    let contrato = ticket_store::contrato_texto(store, id)?.unwrap_or_default();
-    let eventos: Vec<Value> = ticket_store::eventos_de(store, &format!("ticket:{id}"))?
+    let contrato = ticket_store::contrato_texto(store, id)
+        .await?
+        .unwrap_or_default();
+    let eventos: Vec<Value> = ticket_store::eventos_de(store, &format!("ticket:{id}"))
+        .await?
         .into_iter()
         .map(|evento| {
             json!({
@@ -2178,7 +2290,8 @@ fn ticket_completo(store: &Store, id: &str) -> Result<Value, String> {
             })
         })
         .collect();
-    let bloqueos: Vec<Value> = ticket_store::bloqueos(store, id)?
+    let bloqueos: Vec<Value> = ticket_store::bloqueos(store, id)
+        .await?
         .into_iter()
         .map(|bloqueo| {
             json!({
@@ -2190,7 +2303,8 @@ fn ticket_completo(store: &Store, id: &str) -> Result<Value, String> {
             })
         })
         .collect();
-    let bloquea: Vec<Value> = ticket_store::bloques_de(store, id)?
+    let bloquea: Vec<Value> = ticket_store::bloques_de(store, id)
+        .await?
         .into_iter()
         .map(Value::from)
         .collect();
@@ -2335,7 +2449,7 @@ mod tests {
 
     impl BaseTemporal {
         /// La base nueva, con el esquema listo.
-        fn nueva(nombre: &str) -> BaseTemporal {
+        async fn nueva(nombre: &str) -> BaseTemporal {
             let carpeta = std::env::temp_dir().join(format!(
                 "prim-mcp-{nombre}-{}",
                 crate::domain::store::unique()
@@ -2343,7 +2457,7 @@ mod tests {
             std::fs::create_dir_all(&carpeta).expect("no se pudo crear la carpeta");
             let ruta = carpeta.join("docs.db");
             let store = Store::open(&ruta.to_string_lossy()).expect("no se pudo abrir la base");
-            store.migrate().expect("no se pudo crear el esquema");
+            store.migrate().await.expect("no se pudo crear el esquema");
             BaseTemporal { store, carpeta }
         }
 
@@ -2360,14 +2474,14 @@ mod tests {
     }
 
     /// Llama a un método del MCP y devuelve la respuesta.
-    fn llamar(store: &Store, catalogo: &Catalogo, metodo: &str, params: Value) -> Respuesta {
+    async fn llamar(store: &Store, catalogo: &Catalogo, metodo: &str, params: Value) -> Respuesta {
         let peticion = Peticion {
             id: Some(Value::from(1)),
             method: metodo.to_string(),
             params: Some(params),
             meta: None,
         };
-        despachar(store, catalogo, &peticion)
+        despachar(store, catalogo, &peticion).await
     }
 
     /// El resultado de una llamada, o el panic del test.
@@ -2380,13 +2494,14 @@ mod tests {
     }
 
     /// El valor estructurado de una llamada a una tool.
-    fn tool(store: &Store, catalogo: &Catalogo, nombre: &str, argumentos: Value) -> Value {
+    async fn tool(store: &Store, catalogo: &Catalogo, nombre: &str, argumentos: Value) -> Value {
         let respuesta = llamar(
             store,
             catalogo,
             "tools/call",
             json!({"name": nombre, "arguments": argumentos}),
-        );
+        )
+        .await;
         let valor = resultado(&respuesta);
         assert_eq!(
             valor.get("isError").and_then(Value::as_bool),
@@ -2400,7 +2515,7 @@ mod tests {
     }
 
     /// El error de una llamada a una tool que el dominio rechaza.
-    fn tool_rechazada(
+    async fn tool_rechazada(
         store: &Store,
         catalogo: &Catalogo,
         nombre: &str,
@@ -2411,7 +2526,8 @@ mod tests {
             catalogo,
             "tools/call",
             json!({"name": nombre, "arguments": argumentos}),
-        );
+        )
+        .await;
         let valor = resultado(&respuesta);
         assert_eq!(
             valor.get("isError").and_then(Value::as_bool),
@@ -2426,459 +2542,525 @@ mod tests {
 
     #[test]
     fn el_initialize_devuelve_las_capacidades_del_servidor() {
-        let base = BaseTemporal::nueva("initialize");
-        let catalogo = Catalogo::embebido();
-        let respuesta = llamar(&base.store, &catalogo, "initialize", json!({}));
-        let valor = resultado(&respuesta);
-        assert_eq!(
-            valor.get("protocolVersion").and_then(Value::as_str),
-            Some(VERSION_PROTOCOLO)
-        );
-        let capacidades = valor.get("capabilities").expect("capacidades");
-        for clave in ["resources", "tools", "prompts"] {
-            assert!(capacidades.get(clave).is_some(), "falta {clave}");
-        }
-        assert_eq!(
-            valor
-                .get("serverInfo")
-                .and_then(|info| info.get("name"))
-                .and_then(Value::as_str),
-            Some("prim-core")
-        );
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("initialize").await;
+            let catalogo = Catalogo::embebido();
+            let respuesta = llamar(&base.store, &catalogo, "initialize", json!({})).await;
+            let valor = resultado(&respuesta);
+            assert_eq!(
+                valor.get("protocolVersion").and_then(Value::as_str),
+                Some(VERSION_PROTOCOLO)
+            );
+            let capacidades = valor.get("capabilities").expect("capacidades");
+            for clave in ["resources", "tools", "prompts"] {
+                assert!(capacidades.get(clave).is_some(), "falta {clave}");
+            }
+            assert_eq!(
+                valor
+                    .get("serverInfo")
+                    .and_then(|info| info.get("name"))
+                    .and_then(Value::as_str),
+                Some("prim-core")
+            );
+        })
     }
 
     #[test]
     fn el_servidor_descubre_las_capacidades_y_la_extension() {
-        let base = BaseTemporal::nueva("discover");
-        let catalogo = Catalogo::embebido();
-        let valor = resultado(&llamar(
-            &base.store,
-            &catalogo,
-            "server/discover",
-            json!({}),
-        ));
-        assert_eq!(
-            valor.get("supportedVersions").and_then(Value::as_array),
-            Some(&vec![Value::from(VERSION_PROTOCOLO)])
-        );
-        // La extension va DENTRO de las capacidades: es lo que dice la spec
-        // (`server/discover` -> `capabilities.extensions`). Sin esto, ningun
-        // cliente descubre las skills.
-        let extensiones = valor
-            .get("capabilities")
-            .and_then(|c| c.get("extensions"))
-            .expect("extensiones");
-        let skills = extensiones
-            .get(EXTENSION_SKILLS)
-            .expect("la extension de skills");
-        assert_eq!(
-            skills.get("directoryRead").and_then(Value::as_bool),
-            Some(true)
-        );
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("discover").await;
+            let catalogo = Catalogo::embebido();
+            let valor =
+                resultado(&llamar(&base.store, &catalogo, "server/discover", json!({})).await);
+            assert_eq!(
+                valor.get("supportedVersions").and_then(Value::as_array),
+                Some(&vec![Value::from(VERSION_PROTOCOLO)])
+            );
+            // La extension va DENTRO de las capacidades: es lo que dice la spec
+            // (`server/discover` -> `capabilities.extensions`). Sin esto, ningun
+            // cliente descubre las skills.
+            let extensiones = valor
+                .get("capabilities")
+                .and_then(|c| c.get("extensions"))
+                .expect("extensiones");
+            let skills = extensiones
+                .get(EXTENSION_SKILLS)
+                .expect("la extension de skills");
+            assert_eq!(
+                skills.get("directoryRead").and_then(Value::as_bool),
+                Some(true)
+            );
+        })
     }
 
     #[test]
     fn las_tools_declaran_su_esquema() {
-        let base = BaseTemporal::nueva("tools");
-        let catalogo = Catalogo::embebido();
-        let valor = resultado(&llamar(&base.store, &catalogo, "tools/list", json!({})));
-        let tools = valor
-            .get("tools")
-            .and_then(Value::as_array)
-            .expect("la lista de tools");
-        assert_eq!(tools.len(), 17);
-        let nombres: Vec<&str> = tools
-            .iter()
-            .filter_map(|tool| tool.get("name").and_then(Value::as_str))
-            .collect();
-        assert_eq!(
-            nombres,
-            vec![
-                "ticket.open",
-                "ticket.validate",
-                "ticket.transition",
-                "ticket.approve",
-                "ticket.comment",
-                "ticket.search",
-                "people.resolve",
-                "person.upsert",
-                "project.upsert",
-                "project.member",
-                "team.upsert",
-                "team.member",
-                "knowledge.ingest",
-                "knowledge.query",
-                "knowledge.get",
-                "knowledge.render",
-                "memory.query",
-            ]
-        );
-        for tool in tools {
-            assert!(
-                tool.get("description").and_then(Value::as_str).is_some(),
-                "una tool sin descripción"
-            );
-            let esquema = tool.get("inputSchema").expect("el esquema");
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("tools").await;
+            let catalogo = Catalogo::embebido();
+            let valor = resultado(&llamar(&base.store, &catalogo, "tools/list", json!({})).await);
+            let tools = valor
+                .get("tools")
+                .and_then(Value::as_array)
+                .expect("la lista de tools");
+            assert_eq!(tools.len(), 17);
+            let nombres: Vec<&str> = tools
+                .iter()
+                .filter_map(|tool| tool.get("name").and_then(Value::as_str))
+                .collect();
             assert_eq!(
-                esquema.get("type").and_then(Value::as_str),
-                Some("object"),
-                "{tool}"
+                nombres,
+                vec![
+                    "ticket.open",
+                    "ticket.validate",
+                    "ticket.transition",
+                    "ticket.approve",
+                    "ticket.comment",
+                    "ticket.search",
+                    "people.resolve",
+                    "person.upsert",
+                    "project.upsert",
+                    "project.member",
+                    "team.upsert",
+                    "team.member",
+                    "knowledge.ingest",
+                    "knowledge.query",
+                    "knowledge.get",
+                    "knowledge.render",
+                    "memory.query",
+                ]
             );
-        }
+            for tool in tools {
+                assert!(
+                    tool.get("description").and_then(Value::as_str).is_some(),
+                    "una tool sin descripción"
+                );
+                let esquema = tool.get("inputSchema").expect("el esquema");
+                assert_eq!(
+                    esquema.get("type").and_then(Value::as_str),
+                    Some("object"),
+                    "{tool}"
+                );
+            }
+        })
     }
 
     #[test]
     fn un_tools_call_invalido_da_el_error_de_protocolo() {
-        let base = BaseTemporal::nueva("tool-invalida");
-        let catalogo = Catalogo::embebido();
-        let respuesta = llamar(
-            &base.store,
-            &catalogo,
-            "tools/call",
-            json!({"name": "ticket.inventada", "arguments": {}}),
-        );
-        let error = respuesta.error.expect("hay error");
-        assert_eq!(error.codigo, ERROR_PARAMETROS_INVALIDOS);
-        assert!(
-            error.mensaje.contains("ticket.inventada"),
-            "{}",
-            error.mensaje
-        );
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("tool-invalida").await;
+            let catalogo = Catalogo::embebido();
+            let respuesta = llamar(
+                &base.store,
+                &catalogo,
+                "tools/call",
+                json!({"name": "ticket.inventada", "arguments": {}}),
+            )
+            .await;
+            let error = respuesta.error.expect("hay error");
+            assert_eq!(error.codigo, ERROR_PARAMETROS_INVALIDOS);
+            assert!(
+                error.mensaje.contains("ticket.inventada"),
+                "{}",
+                error.mensaje
+            );
+        })
     }
 
     #[test]
     fn un_metodo_desconocido_da_el_error_de_protocolo() {
-        let base = BaseTemporal::nueva("metodo-invalido");
-        let catalogo = Catalogo::embebido();
-        let respuesta = llamar(&base.store, &catalogo, "inventado", json!({}));
-        let error = respuesta.error.expect("hay error");
-        assert_eq!(error.codigo, ERROR_METODO_DESCONOCIDO);
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("metodo-invalido").await;
+            let catalogo = Catalogo::embebido();
+            let respuesta = llamar(&base.store, &catalogo, "inventado", json!({})).await;
+            let error = respuesta.error.expect("hay error");
+            assert_eq!(error.codigo, ERROR_METODO_DESCONOCIDO);
+        })
     }
 
     #[test]
     fn la_notificacion_no_se_responde() {
-        let base = BaseTemporal::nueva("notificacion");
-        let catalogo = Catalogo::embebido();
-        let peticion = Peticion {
-            id: None,
-            method: "notifications/initialized".to_string(),
-            params: None,
-            meta: None,
-        };
-        let respuesta = despachar(&base.store, &catalogo, &peticion);
-        assert!(!respuesta.hay_respuesta());
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("notificacion").await;
+            let catalogo = Catalogo::embebido();
+            let peticion = Peticion {
+                id: None,
+                method: "notifications/initialized".to_string(),
+                params: None,
+                meta: None,
+            };
+            let respuesta = despachar(&base.store, &catalogo, &peticion).await;
+            assert!(!respuesta.hay_respuesta());
+        })
     }
 
     #[test]
     fn abrir_un_ticket_por_mcp() {
-        let base = BaseTemporal::nueva("abrir");
-        let catalogo = Catalogo::embebido();
-        let valor = tool(
-            &base.store,
-            &catalogo,
-            "ticket.open",
-            json!({
-                "title": "Agregar el comando de tickets",
-                "contract": CONTRATO,
-                "kind": "codigo",
-                "executor": "cag",
-                "project": "alpha",
-                "role": "developer",
-            }),
-        );
-        assert_eq!(valor.get("id").and_then(Value::as_str), Some("T-001"));
-        assert_eq!(valor.get("state").and_then(Value::as_str), Some("DRAFT"));
-        // Y el ticket está en la base, con su evento de apertura.
-        let ticket = ticket_store::get(&base.store, "T-001")
-            .expect("lee")
-            .expect("está");
-        assert_eq!(ticket.state, "DRAFT");
-        assert_eq!(ticket.version, 1);
+        crate::bloquear(async {
+            crate::bloquear(async {
+                let base = BaseTemporal::nueva("abrir").await;
+                let catalogo = Catalogo::embebido();
+                let valor = tool(
+                    &base.store,
+                    &catalogo,
+                    "ticket.open",
+                    json!({
+                        "title": "Agregar el comando de tickets",
+                        "contract": CONTRATO,
+                        "kind": "codigo",
+                        "executor": "cag",
+                        "project": "alpha",
+                        "role": "developer",
+                    }),
+                )
+                .await;
+                assert_eq!(valor.get("id").and_then(Value::as_str), Some("T-001"));
+                assert_eq!(valor.get("state").and_then(Value::as_str), Some("DRAFT"));
+                // Y el ticket está en la base, con su evento de apertura.
+                let ticket = ticket_store::get(&base.store, "T-001")
+                    .await
+                    .expect("lee")
+                    .expect("está");
+                assert_eq!(ticket.state, "DRAFT");
+                assert_eq!(ticket.version, 1);
+            })
+        })
     }
 
     #[test]
     fn un_ticket_de_codigo_no_lo_aproba_el_oas() {
-        let base = BaseTemporal::nueva("aprobar");
-        let catalogo = Catalogo::embebido();
-        tool(
-            &base.store,
-            &catalogo,
-            "ticket.open",
-            json!({
-                "title": "Agregar el comando de tickets",
-                "contract": CONTRATO,
-                "kind": "codigo",
-                "executor": "cag",
-                "project": "alpha",
-                "role": "developer",
-            }),
-        );
-        let rechazado = tool_rechazada(
-            &base.store,
-            &catalogo,
-            "ticket.transition",
-            json!({"id": "T-001", "to": "APPROVED", "actor": "oas"}),
-        );
-        let texto = rechazado
-            .get("content")
-            .and_then(Value::as_array)
-            .and_then(|c| c.first())
-            .and_then(|c| c.get("text"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        assert!(texto.contains("aprueba"), "{texto}");
-        // Y el ticket no se movió.
-        let ticket = ticket_store::get(&base.store, "T-001")
-            .expect("lee")
-            .expect("está");
-        assert_eq!(ticket.state, "DRAFT");
+        crate::bloquear(async {
+            crate::bloquear(async {
+                let base = BaseTemporal::nueva("aprobar").await;
+                let catalogo = Catalogo::embebido();
+                tool(
+                    &base.store,
+                    &catalogo,
+                    "ticket.open",
+                    json!({
+                        "title": "Agregar el comando de tickets",
+                        "contract": CONTRATO,
+                        "kind": "codigo",
+                        "executor": "cag",
+                        "project": "alpha",
+                        "role": "developer",
+                    }),
+                )
+                .await;
+                let rechazado = tool_rechazada(
+                    &base.store,
+                    &catalogo,
+                    "ticket.transition",
+                    json!({"id": "T-001", "to": "APPROVED", "actor": "oas"}),
+                )
+                .await;
+                let texto = rechazado
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .and_then(|c| c.first())
+                    .and_then(|c| c.get("text"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                assert!(texto.contains("aprueba"), "{texto}");
+                // Y el ticket no se movió.
+                let ticket = ticket_store::get(&base.store, "T-001")
+                    .await
+                    .expect("lee")
+                    .expect("está");
+                assert_eq!(ticket.state, "DRAFT");
+            })
+        })
     }
 
     #[test]
     fn transicionar_un_ticket_por_mcp() {
-        let base = BaseTemporal::nueva("transicionar");
-        let catalogo = Catalogo::embebido();
-        tool(
-            &base.store,
-            &catalogo,
-            "ticket.open",
-            json!({
-                "title": "Agregar el comando de tickets",
-                "contract": CONTRATO,
-                "kind": "codigo",
-                "executor": "cag",
-                "project": "alpha",
-                "role": "developer",
-            }),
-        );
-        let valor = tool(
-            &base.store,
-            &catalogo,
-            "ticket.transition",
-            json!({"id": "T-001", "to": "NEEDS_INFO", "actor": "oas"}),
-        );
-        assert_eq!(
-            valor.get("state").and_then(Value::as_str),
-            Some("NEEDS_INFO")
-        );
-        let ticket = ticket_store::get(&base.store, "T-001")
-            .expect("lee")
-            .expect("está");
-        assert_eq!(ticket.state, "NEEDS_INFO");
+        crate::bloquear(async {
+            crate::bloquear(async {
+                let base = BaseTemporal::nueva("transicionar").await;
+                let catalogo = Catalogo::embebido();
+                tool(
+                    &base.store,
+                    &catalogo,
+                    "ticket.open",
+                    json!({
+                        "title": "Agregar el comando de tickets",
+                        "contract": CONTRATO,
+                        "kind": "codigo",
+                        "executor": "cag",
+                        "project": "alpha",
+                        "role": "developer",
+                    }),
+                )
+                .await;
+                let valor = tool(
+                    &base.store,
+                    &catalogo,
+                    "ticket.transition",
+                    json!({"id": "T-001", "to": "NEEDS_INFO", "actor": "oas"}),
+                )
+                .await;
+                assert_eq!(
+                    valor.get("state").and_then(Value::as_str),
+                    Some("NEEDS_INFO")
+                );
+                let ticket = ticket_store::get(&base.store, "T-001")
+                    .await
+                    .expect("lee")
+                    .expect("está");
+                assert_eq!(ticket.state, "NEEDS_INFO");
+            })
+        })
     }
 
     #[test]
     fn comentar_un_ticket_por_mcp() {
-        let base = BaseTemporal::nueva("comentar");
-        let catalogo = Catalogo::embebido();
-        tool(
-            &base.store,
-            &catalogo,
-            "ticket.open",
-            json!({
-                "title": "Agregar el comando de tickets",
-                "contract": CONTRATO,
-                "kind": "codigo",
-                "executor": "cag",
-                "project": "alpha",
-                "role": "developer",
-            }),
-        );
-        tool(
-            &base.store,
-            &catalogo,
-            "ticket.comment",
-            json!({"id": "T-001", "note": "falta la prueba", "actor": "oas"}),
-        );
-        let eventos = ticket_store::eventos_de(&base.store, "ticket:T-001").expect("lee");
-        assert!(eventos
-            .iter()
-            .any(|evento| evento.kind == "ticket_commented"));
-        // El comentario no mueve el estado.
-        let ticket = ticket_store::get(&base.store, "T-001")
-            .expect("lee")
-            .expect("está");
-        assert_eq!(ticket.state, "DRAFT");
+        crate::bloquear(async {
+            crate::bloquear(async {
+                let base = BaseTemporal::nueva("comentar").await;
+                let catalogo = Catalogo::embebido();
+                tool(
+                    &base.store,
+                    &catalogo,
+                    "ticket.open",
+                    json!({
+                        "title": "Agregar el comando de tickets",
+                        "contract": CONTRATO,
+                        "kind": "codigo",
+                        "executor": "cag",
+                        "project": "alpha",
+                        "role": "developer",
+                    }),
+                )
+                .await;
+                tool(
+                    &base.store,
+                    &catalogo,
+                    "ticket.comment",
+                    json!({"id": "T-001", "note": "falta la prueba", "actor": "oas"}),
+                )
+                .await;
+                let eventos = ticket_store::eventos_de(&base.store, "ticket:T-001")
+                    .await
+                    .expect("lee");
+                assert!(eventos
+                    .iter()
+                    .any(|evento| evento.kind == "ticket_commented"));
+                // El comentario no mueve el estado.
+                let ticket = ticket_store::get(&base.store, "T-001")
+                    .await
+                    .expect("lee")
+                    .expect("está");
+                assert_eq!(ticket.state, "DRAFT");
+            })
+        })
     }
 
     #[test]
     fn buscar_tickets_por_mcp() {
-        let base = BaseTemporal::nueva("buscar");
-        let catalogo = Catalogo::embebido();
-        tool(
-            &base.store,
-            &catalogo,
-            "ticket.open",
-            json!({
-                "title": "Agregar el comando de tickets",
-                "contract": CONTRATO,
-                "kind": "codigo",
-                "executor": "cag",
-                "project": "alpha",
-                "role": "developer",
-            }),
-        );
-        let valor = tool(
-            &base.store,
-            &catalogo,
-            "ticket.search",
-            json!({"state": "DRAFT", "project": "alpha"}),
-        );
-        let tickets = valor
-            .get("tickets")
-            .and_then(Value::as_array)
-            .expect("la lista");
-        assert_eq!(tickets.len(), 1);
-        assert_eq!(tickets[0].get("id").and_then(Value::as_str), Some("T-001"));
-        // Un filtro que no matchea: la lista vacía.
-        let valor = tool(
-            &base.store,
-            &catalogo,
-            "ticket.search",
-            json!({"project": "beta"}),
-        );
-        assert!(valor
-            .get("tickets")
-            .and_then(Value::as_array)
-            .expect("la lista")
-            .is_empty());
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("buscar").await;
+            let catalogo = Catalogo::embebido();
+            tool(
+                &base.store,
+                &catalogo,
+                "ticket.open",
+                json!({
+                    "title": "Agregar el comando de tickets",
+                    "contract": CONTRATO,
+                    "kind": "codigo",
+                    "executor": "cag",
+                    "project": "alpha",
+                    "role": "developer",
+                }),
+            )
+            .await;
+            let valor = tool(
+                &base.store,
+                &catalogo,
+                "ticket.search",
+                json!({"state": "DRAFT", "project": "alpha"}),
+            )
+            .await;
+            let tickets = valor
+                .get("tickets")
+                .and_then(Value::as_array)
+                .expect("la lista");
+            assert_eq!(tickets.len(), 1);
+            assert_eq!(tickets[0].get("id").and_then(Value::as_str), Some("T-001"));
+            // Un filtro que no matchea: la lista vacía.
+            let valor = tool(
+                &base.store,
+                &catalogo,
+                "ticket.search",
+                json!({"project": "beta"}),
+            )
+            .await;
+            assert!(valor
+                .get("tickets")
+                .and_then(Value::as_array)
+                .expect("la lista")
+                .is_empty());
+        })
     }
 
     #[test]
     fn validar_un_contrato_por_mcp() {
-        let base = BaseTemporal::nueva("validar");
-        let catalogo = Catalogo::embebido();
-        let valor = tool(
-            &base.store,
-            &catalogo,
-            "ticket.validate",
-            json!({"contract": CONTRATO}),
-        );
-        assert_eq!(valor.get("ok").and_then(Value::as_bool), Some(false));
-        let faltantes = valor
-            .get("faltantes")
-            .and_then(Value::as_array)
-            .expect("los faltantes");
-        assert!(!faltantes.is_empty());
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("validar").await;
+            let catalogo = Catalogo::embebido();
+            let valor = tool(
+                &base.store,
+                &catalogo,
+                "ticket.validate",
+                json!({"contract": CONTRATO}),
+            )
+            .await;
+            assert_eq!(valor.get("ok").and_then(Value::as_bool), Some(false));
+            let faltantes = valor
+                .get("faltantes")
+                .and_then(Value::as_array)
+                .expect("los faltantes");
+            assert!(!faltantes.is_empty());
+        })
     }
 
     #[test]
     fn resolver_una_persona_del_roster_por_mcp() {
-        let base = BaseTemporal::nueva("roster");
-        let catalogo = Catalogo::embebido();
-        tickets::buscar_personas(&base.store, "ana").expect("busca");
-        ticket_store::upsert_persona(&base.store, "111", "Ana", "developer", Some("core"))
-            .expect("no se pudo escribir");
-        let valor = tool(
-            &base.store,
-            &catalogo,
-            "people.resolve",
-            json!({"query": "ana"}),
-        );
-        let personas = valor
-            .get("personas")
-            .and_then(Value::as_array)
-            .expect("las personas");
-        assert_eq!(personas.len(), 1);
-        assert_eq!(personas[0].get("id").and_then(Value::as_str), Some("111"));
-        assert_eq!(
-            personas[0].get("role").and_then(Value::as_str),
-            Some("developer")
-        );
+        crate::bloquear(async {
+            crate::bloquear(async {
+                let base = BaseTemporal::nueva("roster").await;
+                let catalogo = Catalogo::embebido();
+                tickets::buscar_personas(&base.store, "ana")
+                    .await
+                    .expect("busca");
+                ticket_store::upsert_persona(&base.store, "111", "Ana", "developer", Some("core"))
+                    .await
+                    .expect("no se pudo escribir");
+                let valor = tool(
+                    &base.store,
+                    &catalogo,
+                    "people.resolve",
+                    json!({"query": "ana"}),
+                )
+                .await;
+                let personas = valor
+                    .get("personas")
+                    .and_then(Value::as_array)
+                    .expect("las personas");
+                assert_eq!(personas.len(), 1);
+                assert_eq!(personas[0].get("id").and_then(Value::as_str), Some("111"));
+                assert_eq!(
+                    personas[0].get("role").and_then(Value::as_str),
+                    Some("developer")
+                );
+            })
+        })
     }
 
     #[test]
     fn los_cuatro_recursos_se_leen() {
-        let base = BaseTemporal::nueva("recursos");
-        let catalogo = Catalogo::embebido();
-        tool(
-            &base.store,
-            &catalogo,
-            "ticket.open",
-            json!({
-                "title": "Agregar el comando de tickets",
-                "contract": CONTRATO,
-                "kind": "codigo",
-                "executor": "cag",
-                "project": "alpha",
-                "role": "developer",
-            }),
-        );
-
-        // La política: sale de las constantes del código.
-        let valor = resultado(&llamar(
-            &base.store,
-            &catalogo,
-            "resources/read",
-            json!({"uri": "policy://tickets"}),
-        ));
-        let texto = valor
-            .get("contents")
-            .and_then(Value::as_array)
-            .and_then(|c| c.first())
-            .and_then(|c| c.get("text"))
-            .and_then(Value::as_str)
-            .expect("el texto")
-            .to_string();
-        let politica: Value = serde_json::from_str(&texto).expect("json");
-        assert_eq!(
-            politica.get("estados").and_then(Value::as_array),
-            Some(
-                &tickets::ESTADOS
-                    .iter()
-                    .map(|e| Value::from(*e))
-                    .collect::<Vec<_>>()
-            )
-        );
-        assert_eq!(
-            politica
-                .get("transiciones")
-                .and_then(Value::as_array)
-                .map(|t| t.len()),
-            Some(tickets::TRANSICIONES.len())
-        );
-
-        // El estándar y la plantilla: el texto del Core.
-        for uri in ["standard://ticket", "template://ticket"] {
-            let valor = resultado(&llamar(
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("recursos").await;
+            let catalogo = Catalogo::embebido();
+            tool(
                 &base.store,
                 &catalogo,
-                "resources/read",
-                json!({"uri": uri}),
-            ));
+                "ticket.open",
+                json!({
+                    "title": "Agregar el comando de tickets",
+                    "contract": CONTRATO,
+                    "kind": "codigo",
+                    "executor": "cag",
+                    "project": "alpha",
+                    "role": "developer",
+                }),
+            )
+            .await;
+
+            // La política: sale de las constantes del código.
+            let valor = resultado(
+                &llamar(
+                    &base.store,
+                    &catalogo,
+                    "resources/read",
+                    json!({"uri": "policy://tickets"}),
+                )
+                .await,
+            );
             let texto = valor
                 .get("contents")
                 .and_then(Value::as_array)
                 .and_then(|c| c.first())
                 .and_then(|c| c.get("text"))
                 .and_then(Value::as_str)
-                .expect("el texto");
-            assert!(!texto.is_empty(), "{uri} vino vacío");
-        }
+                .expect("el texto")
+                .to_string();
+            let politica: Value = serde_json::from_str(&texto).expect("json");
+            assert_eq!(
+                politica.get("estados").and_then(Value::as_array),
+                Some(
+                    &tickets::ESTADOS
+                        .iter()
+                        .map(|e| Value::from(*e))
+                        .collect::<Vec<_>>()
+                )
+            );
+            assert_eq!(
+                politica
+                    .get("transiciones")
+                    .and_then(Value::as_array)
+                    .map(|t| t.len()),
+                Some(tickets::TRANSICIONES.len())
+            );
 
-        // El ticket: el estado, el contrato, el historial y los bloqueos.
-        let valor = resultado(&llamar(
-            &base.store,
-            &catalogo,
-            "resources/read",
-            json!({"uri": "ticket://T-001"}),
-        ));
-        let texto = valor
-            .get("contents")
-            .and_then(Value::as_array)
-            .and_then(|c| c.first())
-            .and_then(|c| c.get("text"))
-            .and_then(Value::as_str)
-            .expect("el texto")
-            .to_string();
-        let ticket: Value = serde_json::from_str(&texto).expect("json");
-        assert_eq!(ticket.get("state").and_then(Value::as_str), Some("DRAFT"));
-        assert_eq!(
-            ticket.get("contract").and_then(Value::as_str),
-            Some(CONTRATO)
-        );
-        assert!(ticket.get("history").and_then(Value::as_array).is_some());
-        assert!(ticket.get("blockers").and_then(Value::as_array).is_some());
+            // El estándar y la plantilla: el texto del Core.
+            for uri in ["standard://ticket", "template://ticket"] {
+                let valor = resultado(
+                    &llamar(
+                        &base.store,
+                        &catalogo,
+                        "resources/read",
+                        json!({"uri": uri}),
+                    )
+                    .await,
+                );
+                let texto = valor
+                    .get("contents")
+                    .and_then(Value::as_array)
+                    .and_then(|c| c.first())
+                    .and_then(|c| c.get("text"))
+                    .and_then(Value::as_str)
+                    .expect("el texto");
+                assert!(!texto.is_empty(), "{uri} vino vacío");
+            }
+
+            // El ticket: el estado, el contrato, el historial y los bloqueos.
+            let valor = resultado(
+                &llamar(
+                    &base.store,
+                    &catalogo,
+                    "resources/read",
+                    json!({"uri": "ticket://T-001"}),
+                )
+                .await,
+            );
+            let texto = valor
+                .get("contents")
+                .and_then(Value::as_array)
+                .and_then(|c| c.first())
+                .and_then(|c| c.get("text"))
+                .and_then(Value::as_str)
+                .expect("el texto")
+                .to_string();
+            let ticket: Value = serde_json::from_str(&texto).expect("json");
+            assert_eq!(ticket.get("state").and_then(Value::as_str), Some("DRAFT"));
+            assert_eq!(
+                ticket.get("contract").and_then(Value::as_str),
+                Some(CONTRATO)
+            );
+            assert!(ticket.get("history").and_then(Value::as_array).is_some());
+            assert!(ticket.get("blockers").and_then(Value::as_array).is_some());
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -2887,45 +3069,50 @@ mod tests {
 
     #[test]
     fn la_memoria_se_consulta_y_no_se_escribe() {
-        let base = BaseTemporal::nueva("memoria-query");
-        let catalogo = Catalogo::embebido();
-        let valor = resultado(&llamar(&base.store, &catalogo, "tools/list", json!({})));
-        let tools = valor
-            .get("tools")
-            .and_then(Value::as_array)
-            .expect("la lista de tools");
-        let nombres: Vec<&str> = tools
-            .iter()
-            .filter_map(|tool| tool.get("name").and_then(Value::as_str))
-            .collect();
-        assert!(nombres.contains(&"memory.query"), "{nombres:?}");
-        for idolo in [
-            "memory.remember",
-            "memory.recall",
-            "memory.list",
-            "memory.publish",
-            "memory.forget",
-        ] {
-            assert!(!nombres.contains(&idolo), "{nombres:?}");
-        }
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("memoria-query").await;
+            let catalogo = Catalogo::embebido();
+            let valor = resultado(&llamar(&base.store, &catalogo, "tools/list", json!({})).await);
+            let tools = valor
+                .get("tools")
+                .and_then(Value::as_array)
+                .expect("la lista de tools");
+            let nombres: Vec<&str> = tools
+                .iter()
+                .filter_map(|tool| tool.get("name").and_then(Value::as_str))
+                .collect();
+            assert!(nombres.contains(&"memory.query"), "{nombres:?}");
+            for idolo in [
+                "memory.remember",
+                "memory.recall",
+                "memory.list",
+                "memory.publish",
+                "memory.forget",
+            ] {
+                assert!(!nombres.contains(&idolo), "{nombres:?}");
+            }
+        })
     }
 
     #[test]
     fn un_tipo_desconocido_se_rechaza() {
-        let base = BaseTemporal::nueva("memoria-tipo");
-        let catalogo = Catalogo::embebido();
-        let respuesta = llamar(
-            &base.store,
-            &catalogo,
-            "tools/call",
-            json!({
-                "name": "memory.query",
-                "arguments": {"query": "Turso", "kind": "inventado", "actor": "oas"},
-            }),
-        );
-        let error = respuesta.error.expect("hay error");
-        assert_eq!(error.codigo, ERROR_PARAMETROS_INVALIDOS);
-        assert!(error.mensaje.contains("inventado"), "{}", error.mensaje);
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("memoria-tipo").await;
+            let catalogo = Catalogo::embebido();
+            let respuesta = llamar(
+                &base.store,
+                &catalogo,
+                "tools/call",
+                json!({
+                    "name": "memory.query",
+                    "arguments": {"query": "Turso", "kind": "inventado", "actor": "oas"},
+                }),
+            )
+            .await;
+            let error = respuesta.error.expect("hay error");
+            assert_eq!(error.codigo, ERROR_PARAMETROS_INVALIDOS);
+            assert!(error.mensaje.contains("inventado"), "{}", error.mensaje);
+        })
     }
 
     #[test]
@@ -2954,283 +3141,322 @@ mod tests {
 
     #[test]
     fn un_recurso_desconocido_da_el_error_de_protocolo() {
-        let base = BaseTemporal::nueva("recurso-invalido");
-        let catalogo = Catalogo::embebido();
-        let respuesta = llamar(
-            &base.store,
-            &catalogo,
-            "resources/read",
-            json!({"uri": "inventado://x"}),
-        );
-        let error = respuesta.error.expect("hay error");
-        assert_eq!(error.codigo, ERROR_PARAMETROS_INVALIDOS);
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("recurso-invalido").await;
+            let catalogo = Catalogo::embebido();
+            let respuesta = llamar(
+                &base.store,
+                &catalogo,
+                "resources/read",
+                json!({"uri": "inventado://x"}),
+            )
+            .await;
+            let error = respuesta.error.expect("hay error");
+            assert_eq!(error.codigo, ERROR_PARAMETROS_INVALIDOS);
+        })
     }
 
     #[test]
     fn el_prompt_de_la_entrevista() {
-        let base = BaseTemporal::nueva("prompt");
-        let catalogo = Catalogo::embebido();
-        let valor = resultado(&llamar(
-            &base.store,
-            &catalogo,
-            "prompts/get",
-            json!({"name": "interview"}),
-        ));
-        let mensajes = valor
-            .get("messages")
-            .and_then(Value::as_array)
-            .expect("los mensajes");
-        assert_eq!(mensajes.len(), 1);
-        let texto = mensajes[0]
-            .get("content")
-            .and_then(|c| c.get("text"))
-            .and_then(Value::as_str)
-            .expect("el texto");
-        assert!(texto.contains("frontera"), "{texto}");
-        assert!(texto.contains("Ronda"), "{texto}");
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("prompt").await;
+            let catalogo = Catalogo::embebido();
+            let valor = resultado(
+                &llamar(
+                    &base.store,
+                    &catalogo,
+                    "prompts/get",
+                    json!({"name": "interview"}),
+                )
+                .await,
+            );
+            let mensajes = valor
+                .get("messages")
+                .and_then(Value::as_array)
+                .expect("los mensajes");
+            assert_eq!(mensajes.len(), 1);
+            let texto = mensajes[0]
+                .get("content")
+                .and_then(|c| c.get("text"))
+                .and_then(Value::as_str)
+                .expect("el texto");
+            assert!(texto.contains("frontera"), "{texto}");
+            assert!(texto.contains("Ronda"), "{texto}");
+        })
     }
 
     #[test]
     fn las_cuatro_skills_se_listan_con_su_manifiesto() {
-        let base = BaseTemporal::nueva("skills-list");
-        let catalogo = Catalogo::embebido();
-        let valor = resultado(&llamar(&base.store, &catalogo, "skills/list", json!({})));
-        assert_eq!(
-            valor.get("resultType").and_then(Value::as_str),
-            Some("complete")
-        );
-        assert!(valor.get("ttlMs").and_then(Value::as_u64).is_some());
-        assert!(valor.get("cacheScope").and_then(Value::as_str).is_some());
-        let skills = valor
-            .get("skills")
-            .and_then(Value::as_array)
-            .expect("las skills");
-        assert_eq!(skills.len(), 6);
-        let nombres: Vec<&str> = skills
-            .iter()
-            .filter_map(|skill| {
-                skill
-                    .get("frontmatter")
-                    .and_then(|f| f.get("name"))
-                    .and_then(Value::as_str)
-            })
-            .collect();
-        assert_eq!(
-            nombres,
-            vec!["grilling", "ingest", "memory", "oas", "research", "ticket"]
-        );
-        for skill in skills {
-            let nombre = skill
-                .get("frontmatter")
-                .and_then(|frontmatter| frontmatter.get("name"))
-                .and_then(Value::as_str)
-                .expect("el nombre");
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("skills-list").await;
+            let catalogo = Catalogo::embebido();
+            let valor = resultado(&llamar(&base.store, &catalogo, "skills/list", json!({})).await);
             assert_eq!(
-                skill.get("uri").and_then(Value::as_str),
-                Some(format!("skill://{nombre}/SKILL.md").as_str())
+                valor.get("resultType").and_then(Value::as_str),
+                Some("complete")
             );
-            let recursos = skill
-                .get("resources")
+            assert!(valor.get("ttlMs").and_then(Value::as_u64).is_some());
+            assert!(valor.get("cacheScope").and_then(Value::as_str).is_some());
+            let skills = valor
+                .get("skills")
                 .and_then(Value::as_array)
-                .expect("el manifiesto");
-            assert!(!recursos.is_empty());
-            for recurso in recursos {
-                let digest = recurso
-                    .get("digest")
+                .expect("las skills");
+            assert_eq!(skills.len(), 6);
+            let nombres: Vec<&str> = skills
+                .iter()
+                .filter_map(|skill| {
+                    skill
+                        .get("frontmatter")
+                        .and_then(|f| f.get("name"))
+                        .and_then(Value::as_str)
+                })
+                .collect();
+            assert_eq!(
+                nombres,
+                vec!["grilling", "ingest", "memory", "oas", "research", "ticket"]
+            );
+            for skill in skills {
+                let nombre = skill
+                    .get("frontmatter")
+                    .and_then(|frontmatter| frontmatter.get("name"))
                     .and_then(Value::as_str)
-                    .expect("el digest");
-                assert!(digest.starts_with("sha256:"), "{digest}");
-                assert_eq!(digest.len(), 7 + 64);
-                assert!(recurso.get("size").and_then(Value::as_u64).is_some());
+                    .expect("el nombre");
+                assert_eq!(
+                    skill.get("uri").and_then(Value::as_str),
+                    Some(format!("skill://{nombre}/SKILL.md").as_str())
+                );
+                let recursos = skill
+                    .get("resources")
+                    .and_then(Value::as_array)
+                    .expect("el manifiesto");
+                assert!(!recursos.is_empty());
+                for recurso in recursos {
+                    let digest = recurso
+                        .get("digest")
+                        .and_then(Value::as_str)
+                        .expect("el digest");
+                    assert!(digest.starts_with("sha256:"), "{digest}");
+                    assert_eq!(digest.len(), 7 + 64);
+                    assert!(recurso.get("size").and_then(Value::as_u64).is_some());
+                }
             }
-        }
+        })
     }
 
     #[test]
     fn el_digest_publicado_es_el_del_archivo_servido() {
-        let base = BaseTemporal::nueva("skills-digest");
-        let catalogo = Catalogo::embebido();
-        let valor = resultado(&llamar(&base.store, &catalogo, "skills/list", json!({})));
-        let skills = valor
-            .get("skills")
-            .and_then(Value::as_array)
-            .expect("las skills")
-            .clone();
-        for skill in skills {
-            let uri = skill.get("uri").and_then(Value::as_str).expect("la uri");
-            let nombre = uri
-                .trim_start_matches("skill://")
-                .trim_end_matches("/SKILL.md");
-            // El archivo servido.
-            let valor = resultado(&llamar(
-                &base.store,
-                &catalogo,
-                "resources/read",
-                json!({"uri": uri}),
-            ));
-            let texto = valor
-                .get("contents")
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("skills-digest").await;
+            let catalogo = Catalogo::embebido();
+            let valor = resultado(&llamar(&base.store, &catalogo, "skills/list", json!({})).await);
+            let skills = valor
+                .get("skills")
                 .and_then(Value::as_array)
-                .and_then(|c| c.first())
-                .and_then(|c| c.get("text"))
-                .and_then(Value::as_str)
-                .expect("el texto");
-            // El digest del manifiesto, calculado aparte.
-            let esperado = format!(
-                "sha256:{}",
-                crate::domain::store::hex(&Sha256::digest(texto.as_bytes()))
-            );
-            let publicado = skill
-                .get("resources")
-                .and_then(Value::as_array)
-                .and_then(|recursos| {
-                    recursos
-                        .iter()
-                        .find(|recurso| recurso.get("uri").and_then(Value::as_str) == Some(uri))
-                })
-                .and_then(|recurso| recurso.get("digest"))
-                .and_then(Value::as_str)
-                .expect("el digest")
-                .to_string();
-            assert_eq!(publicado, esperado, "el digest de {nombre} no coincide");
-        }
+                .expect("las skills")
+                .clone();
+            for skill in skills {
+                let uri = skill.get("uri").and_then(Value::as_str).expect("la uri");
+                let nombre = uri
+                    .trim_start_matches("skill://")
+                    .trim_end_matches("/SKILL.md");
+                // El archivo servido.
+                let valor = resultado(
+                    &llamar(
+                        &base.store,
+                        &catalogo,
+                        "resources/read",
+                        json!({"uri": uri}),
+                    )
+                    .await,
+                );
+                let texto = valor
+                    .get("contents")
+                    .and_then(Value::as_array)
+                    .and_then(|c| c.first())
+                    .and_then(|c| c.get("text"))
+                    .and_then(Value::as_str)
+                    .expect("el texto");
+                // El digest del manifiesto, calculado aparte.
+                let esperado = format!(
+                    "sha256:{}",
+                    crate::domain::store::hex(&Sha256::digest(texto.as_bytes()))
+                );
+                let publicado = skill
+                    .get("resources")
+                    .and_then(Value::as_array)
+                    .and_then(|recursos| {
+                        recursos
+                            .iter()
+                            .find(|recurso| recurso.get("uri").and_then(Value::as_str) == Some(uri))
+                    })
+                    .and_then(|recurso| recurso.get("digest"))
+                    .and_then(Value::as_str)
+                    .expect("el digest")
+                    .to_string();
+                assert_eq!(publicado, esperado, "el digest de {nombre} no coincide");
+            }
+        })
     }
 
     #[test]
     fn el_skill_md_servido_trae_el_frontmatter() {
-        let base = BaseTemporal::nueva("skills-read");
-        let catalogo = Catalogo::embebido();
-        let valor = resultado(&llamar(
-            &base.store,
-            &catalogo,
-            "resources/read",
-            json!({"uri": "skill://ticket/SKILL.md"}),
-        ));
-        let contenido = valor
-            .get("contents")
-            .and_then(Value::as_array)
-            .and_then(|c| c.first())
-            .expect("el contenido");
-        assert_eq!(
-            contenido.get("mimeType").and_then(Value::as_str),
-            Some("text/markdown")
-        );
-        let texto = contenido
-            .get("text")
-            .and_then(Value::as_str)
-            .expect("el texto");
-        assert!(texto.starts_with("---\n"), "{texto}");
-        assert!(texto.contains("name: ticket"), "{texto}");
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("skills-read").await;
+            let catalogo = Catalogo::embebido();
+            let valor = resultado(
+                &llamar(
+                    &base.store,
+                    &catalogo,
+                    "resources/read",
+                    json!({"uri": "skill://ticket/SKILL.md"}),
+                )
+                .await,
+            );
+            let contenido = valor
+                .get("contents")
+                .and_then(Value::as_array)
+                .and_then(|c| c.first())
+                .expect("el contenido");
+            assert_eq!(
+                contenido.get("mimeType").and_then(Value::as_str),
+                Some("text/markdown")
+            );
+            let texto = contenido
+                .get("text")
+                .and_then(Value::as_str)
+                .expect("el texto");
+            assert!(texto.starts_with("---\n"), "{texto}");
+            assert!(texto.contains("name: ticket"), "{texto}");
+        })
     }
 
     #[test]
     fn una_skill_se_trae_por_su_uri() {
-        let base = BaseTemporal::nueva("skills-get");
-        let catalogo = Catalogo::embebido();
-        let valor = resultado(&llamar(
-            &base.store,
-            &catalogo,
-            "skills/get",
-            json!({"uri": "skill://grilling/SKILL.md"}),
-        ));
-        let skill = valor.get("skill").expect("la skill");
-        assert_eq!(
-            skill.get("uri").and_then(Value::as_str),
-            Some("skill://grilling/SKILL.md")
-        );
-        assert_eq!(
-            skill
-                .get("frontmatter")
-                .and_then(|f| f.get("name"))
-                .and_then(Value::as_str),
-            Some("grilling")
-        );
-        assert!(skill
-            .get("resources")
-            .and_then(Value::as_array)
-            .is_some_and(|recursos| !recursos.is_empty()));
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("skills-get").await;
+            let catalogo = Catalogo::embebido();
+            let valor = resultado(
+                &llamar(
+                    &base.store,
+                    &catalogo,
+                    "skills/get",
+                    json!({"uri": "skill://grilling/SKILL.md"}),
+                )
+                .await,
+            );
+            let skill = valor.get("skill").expect("la skill");
+            assert_eq!(
+                skill.get("uri").and_then(Value::as_str),
+                Some("skill://grilling/SKILL.md")
+            );
+            assert_eq!(
+                skill
+                    .get("frontmatter")
+                    .and_then(|f| f.get("name"))
+                    .and_then(Value::as_str),
+                Some("grilling")
+            );
+            assert!(skill
+                .get("resources")
+                .and_then(Value::as_array)
+                .is_some_and(|recursos| !recursos.is_empty()));
+        })
     }
 
     #[test]
     fn una_uri_de_skill_desconocida_da_el_error_de_protocolo() {
-        let base = BaseTemporal::nueva("skills-invalida");
-        let catalogo = Catalogo::embebido();
-        let respuesta = llamar(
-            &base.store,
-            &catalogo,
-            "skills/get",
-            json!({"uri": "skill://inventada/SKILL.md"}),
-        );
-        let error = respuesta.error.expect("hay error");
-        assert_eq!(error.codigo, ERROR_PARAMETROS_INVALIDOS);
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("skills-invalida").await;
+            let catalogo = Catalogo::embebido();
+            let respuesta = llamar(
+                &base.store,
+                &catalogo,
+                "skills/get",
+                json!({"uri": "skill://inventada/SKILL.md"}),
+            )
+            .await;
+            let error = respuesta.error.expect("hay error");
+            assert_eq!(error.codigo, ERROR_PARAMETROS_INVALIDOS);
+        })
     }
 
     /// El canon se anuncia como recurso normal: uno por skill, para el
     /// cliente que no habla la extension de skills.
     #[test]
     fn los_recursos_del_canon_se_anuncian() {
-        let base = BaseTemporal::nueva("canon-list");
-        let catalogo = Catalogo::embebido();
-        let valor = resultado(&llamar(&base.store, &catalogo, "resources/list", json!({})));
-        let recursos = valor
-            .get("resources")
-            .and_then(Value::as_array)
-            .expect("los recursos");
-        let canon: Vec<&str> = recursos
-            .iter()
-            .filter_map(|recurso| recurso.get("uri").and_then(Value::as_str))
-            .filter(|uri| uri.starts_with("prim://canon/"))
-            .collect();
-        assert_eq!(canon.len(), catalogo.skills().len(), "{canon:?}");
-        assert!(canon.contains(&"prim://canon/ticket"), "{canon:?}");
-        assert!(canon.contains(&"prim://canon/oas"), "{canon:?}");
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("canon-list").await;
+            let catalogo = Catalogo::embebido();
+            let valor =
+                resultado(&llamar(&base.store, &catalogo, "resources/list", json!({})).await);
+            let recursos = valor
+                .get("resources")
+                .and_then(Value::as_array)
+                .expect("los recursos");
+            let canon: Vec<&str> = recursos
+                .iter()
+                .filter_map(|recurso| recurso.get("uri").and_then(Value::as_str))
+                .filter(|uri| uri.starts_with("prim://canon/"))
+                .collect();
+            assert_eq!(canon.len(), catalogo.skills().len(), "{canon:?}");
+            assert!(canon.contains(&"prim://canon/ticket"), "{canon:?}");
+            assert!(canon.contains(&"prim://canon/oas"), "{canon:?}");
+        })
     }
 
     /// El canon se lee por su URI de recurso: el mismo texto que la
     /// extension de skills sirve.
     #[test]
     fn el_canon_se_trae_por_su_uri_de_recurso() {
-        let base = BaseTemporal::nueva("canon-read");
-        let catalogo = Catalogo::embebido();
-        let valor = resultado(&llamar(
-            &base.store,
-            &catalogo,
-            "resources/read",
-            json!({"uri": "prim://canon/ticket"}),
-        ));
-        let contenido = valor
-            .get("contents")
-            .and_then(Value::as_array)
-            .and_then(|c| c.first())
-            .expect("el contenido");
-        assert_eq!(
-            contenido.get("uri").and_then(Value::as_str),
-            Some("prim://canon/ticket")
-        );
-        assert_eq!(
-            contenido.get("mimeType").and_then(Value::as_str),
-            Some("text/markdown")
-        );
-        let texto = contenido
-            .get("text")
-            .and_then(Value::as_str)
-            .expect("el texto");
-        assert!(texto.contains("name: ticket"), "{texto}");
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("canon-read").await;
+            let catalogo = Catalogo::embebido();
+            let valor = resultado(
+                &llamar(
+                    &base.store,
+                    &catalogo,
+                    "resources/read",
+                    json!({"uri": "prim://canon/ticket"}),
+                )
+                .await,
+            );
+            let contenido = valor
+                .get("contents")
+                .and_then(Value::as_array)
+                .and_then(|c| c.first())
+                .expect("el contenido");
+            assert_eq!(
+                contenido.get("uri").and_then(Value::as_str),
+                Some("prim://canon/ticket")
+            );
+            assert_eq!(
+                contenido.get("mimeType").and_then(Value::as_str),
+                Some("text/markdown")
+            );
+            let texto = contenido
+                .get("text")
+                .and_then(Value::as_str)
+                .expect("el texto");
+            assert!(texto.contains("name: ticket"), "{texto}");
+        })
     }
 
     /// Un canon que no existe da el error de protocolo.
     #[test]
     fn un_canon_desconocido_da_el_error_de_protocolo() {
-        let base = BaseTemporal::nueva("canon-invalido");
-        let catalogo = Catalogo::embebido();
-        let respuesta = llamar(
-            &base.store,
-            &catalogo,
-            "resources/read",
-            json!({"uri": "prim://canon/inventada"}),
-        );
-        let error = respuesta.error.expect("hay error");
-        assert_eq!(error.codigo, ERROR_PARAMETROS_INVALIDOS);
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("canon-invalido").await;
+            let catalogo = Catalogo::embebido();
+            let respuesta = llamar(
+                &base.store,
+                &catalogo,
+                "resources/read",
+                json!({"uri": "prim://canon/inventada"}),
+            )
+            .await;
+            let error = respuesta.error.expect("hay error");
+            assert_eq!(error.codigo, ERROR_PARAMETROS_INVALIDOS);
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -3245,9 +3471,10 @@ mod tests {
     }
 
     /// El contenido de una consulta, como texto.
-    fn consultar(store: &Store, sql: &str) -> String {
+    async fn consultar(store: &Store, sql: &str) -> String {
         store
             .query(sql, &[])
+            .await
             .expect("consulta")
             .iter()
             .map(|fila| {
@@ -3262,260 +3489,291 @@ mod tests {
 
     #[test]
     fn ingerir_y_consultar_un_documento_por_mcp() {
-        let base = BaseTemporal::nueva("conocimiento");
-        let catalogo = Catalogo::embebido();
-        let ruta = documento_en(
-            &base.carpeta,
-            "nota.csv",
-            "titulo,texto\nNota,La venta de la casa\n",
-        );
-        let valor = tool(
-            &base.store,
-            &catalogo,
-            "knowledge.ingest",
-            json!({
-                "path": ruta.to_string_lossy(),
-                "summary": "La venta de la casa.",
-                "title": "La venta",
-                "source": "discord",
-                "source_ref": "mensaje-42",
-            }),
-        );
-        let id = valor
-            .get("id")
-            .and_then(Value::as_str)
-            .expect("el id")
-            .to_string();
-        assert_eq!(valor.get("version").and_then(Value::as_i64), Some(1));
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("conocimiento").await;
+            let catalogo = Catalogo::embebido();
+            let ruta = documento_en(
+                &base.carpeta,
+                "nota.csv",
+                "titulo,texto\nNota,La venta de la casa\n",
+            );
+            let valor = tool(
+                &base.store,
+                &catalogo,
+                "knowledge.ingest",
+                json!({
+                    "path": ruta.to_string_lossy(),
+                    "summary": "La venta de la casa.",
+                    "title": "La venta",
+                    "source": "discord",
+                    "source_ref": "mensaje-42",
+                }),
+            )
+            .await;
+            let id = valor
+                .get("id")
+                .and_then(Value::as_str)
+                .expect("el id")
+                .to_string();
+            assert_eq!(valor.get("version").and_then(Value::as_i64), Some(1));
 
-        // El documento se busca por sus palabras.
-        let valor = tool(
-            &base.store,
-            &catalogo,
-            "knowledge.query",
-            json!({"query": "venta"}),
-        );
-        let documentos = valor
-            .get("documents")
-            .and_then(Value::as_array)
-            .expect("los documentos");
-        assert_eq!(documentos.len(), 1);
-        assert_eq!(
-            documentos[0].get("id").and_then(Value::as_str),
-            Some(id.as_str())
-        );
+            // El documento se busca por sus palabras.
+            let valor = tool(
+                &base.store,
+                &catalogo,
+                "knowledge.query",
+                json!({"query": "venta"}),
+            )
+            .await;
+            let documentos = valor
+                .get("documents")
+                .and_then(Value::as_array)
+                .expect("los documentos");
+            assert_eq!(documentos.len(), 1);
+            assert_eq!(
+                documentos[0].get("id").and_then(Value::as_str),
+                Some(id.as_str())
+            );
 
-        // Y se trae con su contenido.
-        let valor = tool(
-            &base.store,
-            &catalogo,
-            "knowledge.get",
-            json!({"id": id, "field": "summary"}),
-        );
-        assert_eq!(
-            valor.get("value").and_then(Value::as_str),
-            Some("La venta de la casa.")
-        );
+            // Y se trae con su contenido.
+            let valor = tool(
+                &base.store,
+                &catalogo,
+                "knowledge.get",
+                json!({"id": id, "field": "summary"}),
+            )
+            .await;
+            assert_eq!(
+                valor.get("value").and_then(Value::as_str),
+                Some("La venta de la casa.")
+            );
 
-        // El mismo contenido no crea una versión nueva.
-        let valor = tool(
-            &base.store,
-            &catalogo,
-            "knowledge.ingest",
-            json!({
-                "path": ruta.to_string_lossy(),
-                "summary": "La venta de la casa.",
-                "source_ref": "mensaje-42",
-            }),
-        );
-        assert_eq!(valor.get("stored").and_then(Value::as_bool), Some(false));
-        assert_eq!(valor.get("version").and_then(Value::as_i64), Some(1));
+            // El mismo contenido no crea una versión nueva.
+            let valor = tool(
+                &base.store,
+                &catalogo,
+                "knowledge.ingest",
+                json!({
+                    "path": ruta.to_string_lossy(),
+                    "summary": "La venta de la casa.",
+                    "source_ref": "mensaje-42",
+                }),
+            )
+            .await;
+            assert_eq!(valor.get("stored").and_then(Value::as_bool), Some(false));
+            assert_eq!(valor.get("version").and_then(Value::as_i64), Some(1));
+        })
     }
 
     #[test]
     fn el_render_por_mcp_devuelve_el_html_del_documento() {
-        let base = BaseTemporal::nueva("render");
-        let catalogo = Catalogo::embebido();
-        let ruta = documento_en(
-            &base.carpeta,
-            "nota.csv",
-            "titulo,texto\nNota,La venta de la casa\n",
-        );
-        let valor = tool(
-            &base.store,
-            &catalogo,
-            "knowledge.ingest",
-            json!({"path": ruta.to_string_lossy(), "summary": "La venta de la casa."}),
-        );
-        let id = valor
-            .get("id")
-            .and_then(Value::as_str)
-            .expect("el id")
-            .to_string();
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("render").await;
+            let catalogo = Catalogo::embebido();
+            let ruta = documento_en(
+                &base.carpeta,
+                "nota.csv",
+                "titulo,texto\nNota,La venta de la casa\n",
+            );
+            let valor = tool(
+                &base.store,
+                &catalogo,
+                "knowledge.ingest",
+                json!({"path": ruta.to_string_lossy(), "summary": "La venta de la casa."}),
+            )
+            .await;
+            let id = valor
+                .get("id")
+                .and_then(Value::as_str)
+                .expect("el id")
+                .to_string();
 
-        let respuesta = llamar(
+            let respuesta = llamar(
+                &base.store,
+                &catalogo,
+                "tools/call",
+                json!({"name": "knowledge.render", "arguments": {"id": id}}),
+            )
+            .await;
+            let valor = resultado(&respuesta);
+            if valor.get("isError").and_then(Value::as_bool) == Some(true) {
+                // Sin el motor visual instalado, el error lo dice: no hay HTML.
+                let texto = valor
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .and_then(|c| c.first())
+                    .and_then(|c| c.get("text"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                assert!(texto.contains("visual"), "{texto}");
+                return;
+            }
+            let html = valor
+                .get("structuredContent")
+                .and_then(|v| v.get("html"))
+                .and_then(Value::as_str)
+                .expect("el html");
+            assert!(html.contains("<html"), "{html}");
+            assert!(html.contains("La venta de la casa"), "{html}");
+        })
+    }
+
+    #[test]
+    fn una_persona_solo_ve_los_documentos_de_su_proyecto() {
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("ambito").await;
+            let catalogo = Catalogo::embebido();
+            // El roster: dos personas y un proyecto con su PO.
+            ticket_store::upsert_persona(&base.store, "111", "Ana", "developer", Some("core"))
+                .await
+                .expect("persona");
+            ticket_store::upsert_persona(&base.store, "222", "Beto", "developer", Some("core"))
+                .await
+                .expect("persona");
+            ticket_store::upsert_proyecto(&base.store, "alpha", "Alpha", Some("111"), None)
+                .await
+                .expect("proyecto");
+            let ruta = documento_en(
+                &base.carpeta,
+                "nota.csv",
+                "titulo,texto\nNota,La venta de la casa\n",
+            );
+            tool(
+                &base.store,
+                &catalogo,
+                "knowledge.ingest",
+                json!({
+                    "path": ruta.to_string_lossy(),
+                    "summary": "La venta de la casa.",
+                    "project": "alpha",
+                }),
+            )
+            .await;
+
+            // La persona del proyecto lo ve.
+            let valor = tool(
+                &base.store,
+                &catalogo,
+                "knowledge.query",
+                json!({"query": "venta", "actor": "persona", "as": "111"}),
+            )
+            .await;
+            assert_eq!(
+                valor
+                    .get("documents")
+                    .and_then(Value::as_array)
+                    .expect("los documentos")
+                    .len(),
+                1
+            );
+
+            // La que no está, no.
+            let valor = tool(
+                &base.store,
+                &catalogo,
+                "knowledge.query",
+                json!({"query": "venta", "actor": "persona", "as": "222"}),
+            )
+            .await;
+            assert!(valor
+                .get("documents")
+                .and_then(Value::as_array)
+                .expect("los documentos")
+                .is_empty());
+        })
+    }
+
+    #[test]
+    fn el_roster_se_escribe_por_mcp() {
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("roster-mcp").await;
+            let catalogo = Catalogo::embebido();
+            tool(
+                &base.store,
+                &catalogo,
+                "person.upsert",
+                json!({"id": "111", "name": "Ana", "role": "developer", "team": "core"}),
+            )
+            .await;
+            tool(
+                &base.store,
+                &catalogo,
+                "project.upsert",
+                json!({"id": "alpha", "name": "Proyecto Alpha", "po": "111", "channel": "c1"}),
+            )
+            .await;
+            tool(
+                &base.store,
+                &catalogo,
+                "project.member",
+                json!({"project": "alpha", "person": "111"}),
+            )
+            .await;
+            tool(
+                &base.store,
+                &catalogo,
+                "team.upsert",
+                json!({"id": "core", "name": "Equipo Core", "lead": "111"}),
+            )
+            .await;
+            tool(
+                &base.store,
+                &catalogo,
+                "team.member",
+                json!({"team": "core", "person": "111"}),
+            )
+            .await;
+
+            // El roster vive en las dimensiones del core.
+            let persona = consultar(
+                &base.store,
+                "SELECT kind, name, feature_json FROM entities WHERE entity_id = 'worker:111'",
+            )
+            .await;
+            assert!(persona.contains("Ana"), "{persona}");
+            assert!(persona.contains("developer"), "{persona}");
+            let proyecto = consultar(
+                &base.store,
+                "SELECT kind, feature_json FROM entities WHERE entity_id = 'project:alpha'",
+            )
+            .await;
+            assert!(proyecto.contains("111"), "{proyecto}");
+            let equipo = consultar(
+                &base.store,
+                "SELECT kind, feature_json FROM entities WHERE entity_id = 'team:core'",
+            )
+            .await;
+            assert!(equipo.contains("111"), "{equipo}");
+        })
+    }
+
+    #[test]
+    fn el_roster_no_lo_escribe_una_persona() {
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("roster-permiso").await;
+            let catalogo = Catalogo::embebido();
+            let rechazado = tool_rechazada(
             &base.store,
             &catalogo,
-            "tools/call",
-            json!({"name": "knowledge.render", "arguments": {"id": id}}),
-        );
-        let valor = resultado(&respuesta);
-        if valor.get("isError").and_then(Value::as_bool) == Some(true) {
-            // Sin el motor visual instalado, el error lo dice: no hay HTML.
-            let texto = valor
+            "person.upsert",
+            json!({"id": "111", "name": "Ana", "role": "developer", "actor": "persona", "as": "111"}),
+        ).await;
+            let texto = rechazado
                 .get("content")
                 .and_then(Value::as_array)
                 .and_then(|c| c.first())
                 .and_then(|c| c.get("text"))
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            assert!(texto.contains("visual"), "{texto}");
-            return;
-        }
-        let html = valor
-            .get("structuredContent")
-            .and_then(|v| v.get("html"))
-            .and_then(Value::as_str)
-            .expect("el html");
-        assert!(html.contains("<html"), "{html}");
-        assert!(html.contains("La venta de la casa"), "{html}");
-    }
-
-    #[test]
-    fn una_persona_solo_ve_los_documentos_de_su_proyecto() {
-        let base = BaseTemporal::nueva("ambito");
-        let catalogo = Catalogo::embebido();
-        // El roster: dos personas y un proyecto con su PO.
-        ticket_store::upsert_persona(&base.store, "111", "Ana", "developer", Some("core"))
-            .expect("persona");
-        ticket_store::upsert_persona(&base.store, "222", "Beto", "developer", Some("core"))
-            .expect("persona");
-        ticket_store::upsert_proyecto(&base.store, "alpha", "Alpha", Some("111"), None)
-            .expect("proyecto");
-        let ruta = documento_en(
-            &base.carpeta,
-            "nota.csv",
-            "titulo,texto\nNota,La venta de la casa\n",
-        );
-        tool(
-            &base.store,
-            &catalogo,
-            "knowledge.ingest",
-            json!({
-                "path": ruta.to_string_lossy(),
-                "summary": "La venta de la casa.",
-                "project": "alpha",
-            }),
-        );
-
-        // La persona del proyecto lo ve.
-        let valor = tool(
-            &base.store,
-            &catalogo,
-            "knowledge.query",
-            json!({"query": "venta", "actor": "persona", "as": "111"}),
-        );
-        assert_eq!(
-            valor
-                .get("documents")
-                .and_then(Value::as_array)
-                .expect("los documentos")
-                .len(),
-            1
-        );
-
-        // La que no está, no.
-        let valor = tool(
-            &base.store,
-            &catalogo,
-            "knowledge.query",
-            json!({"query": "venta", "actor": "persona", "as": "222"}),
-        );
-        assert!(valor
-            .get("documents")
-            .and_then(Value::as_array)
-            .expect("los documentos")
-            .is_empty());
-    }
-
-    #[test]
-    fn el_roster_se_escribe_por_mcp() {
-        let base = BaseTemporal::nueva("roster-mcp");
-        let catalogo = Catalogo::embebido();
-        tool(
-            &base.store,
-            &catalogo,
-            "person.upsert",
-            json!({"id": "111", "name": "Ana", "role": "developer", "team": "core"}),
-        );
-        tool(
-            &base.store,
-            &catalogo,
-            "project.upsert",
-            json!({"id": "alpha", "name": "Proyecto Alpha", "po": "111", "channel": "c1"}),
-        );
-        tool(
-            &base.store,
-            &catalogo,
-            "project.member",
-            json!({"project": "alpha", "person": "111"}),
-        );
-        tool(
-            &base.store,
-            &catalogo,
-            "team.upsert",
-            json!({"id": "core", "name": "Equipo Core", "lead": "111"}),
-        );
-        tool(
-            &base.store,
-            &catalogo,
-            "team.member",
-            json!({"team": "core", "person": "111"}),
-        );
-
-        // El roster vive en las dimensiones del core.
-        let persona = consultar(
-            &base.store,
-            "SELECT kind, name, feature_json FROM entities WHERE entity_id = 'worker:111'",
-        );
-        assert!(persona.contains("Ana"), "{persona}");
-        assert!(persona.contains("developer"), "{persona}");
-        let proyecto = consultar(
-            &base.store,
-            "SELECT kind, feature_json FROM entities WHERE entity_id = 'project:alpha'",
-        );
-        assert!(proyecto.contains("111"), "{proyecto}");
-        let equipo = consultar(
-            &base.store,
-            "SELECT kind, feature_json FROM entities WHERE entity_id = 'team:core'",
-        );
-        assert!(equipo.contains("111"), "{equipo}");
-    }
-
-    #[test]
-    fn el_roster_no_lo_escribe_una_persona() {
-        let base = BaseTemporal::nueva("roster-permiso");
-        let catalogo = Catalogo::embebido();
-        let rechazado = tool_rechazada(
-            &base.store,
-            &catalogo,
-            "person.upsert",
-            json!({"id": "111", "name": "Ana", "role": "developer", "actor": "persona", "as": "111"}),
-        );
-        let texto = rechazado
-            .get("content")
-            .and_then(Value::as_array)
-            .and_then(|c| c.first())
-            .and_then(|c| c.get("text"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        assert!(texto.contains("OAS"), "{texto}");
-        // Y no se escribió nada.
-        let personas = consultar(
-            &base.store,
-            "SELECT entity_id FROM entities WHERE kind = 'worker'",
-        );
-        assert!(personas.trim().is_empty(), "{personas}");
+            assert!(texto.contains("OAS"), "{texto}");
+            // Y no se escribió nada.
+            let personas = consultar(
+                &base.store,
+                "SELECT entity_id FROM entities WHERE kind = 'worker'",
+            )
+            .await;
+            assert!(personas.trim().is_empty(), "{personas}");
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -3534,7 +3792,7 @@ mod tests {
     ///
     /// El binario `docs` es el cliente del Core: si está se corre; si no, se
     /// llama a la misma función que él llama.
-    fn cli(dsn: &str, home: &str, args: &[&str]) -> (i32, String) {
+    async fn cli(dsn: &str, home: &str, args: &[&str]) -> (i32, String) {
         match binario_docs() {
             Some(binario) => correr_docs(&binario, dsn, home, args),
             None => {
@@ -3543,7 +3801,7 @@ mod tests {
                 let anterior_home = std::env::var("HOME").ok();
                 std::env::set_var("PRIM_DOCS_DSN", dsn);
                 std::env::set_var("HOME", home);
-                let codigo = tickets::command_ticket(&argumentos);
+                let codigo = tickets::command_ticket(&argumentos).await;
                 match anterior {
                     Some(valor) => std::env::set_var("PRIM_DOCS_DSN", valor),
                     None => std::env::remove_var("PRIM_DOCS_DSN"),
@@ -3566,93 +3824,103 @@ mod tests {
 
     #[test]
     fn el_mcp_y_el_cli_dejan_el_mismo_estado() {
-        let catalogo = Catalogo::embebido();
-        let base_cli = BaseTemporal::nueva("paridad-cli");
-        let base_mcp = BaseTemporal::nueva("paridad-mcp");
-        let contrato = contrato_en_archivo(&base_cli.carpeta);
-        let ruta_contrato = contrato.to_str().expect("ruta inválida");
+        crate::bloquear(async {
+            crate::bloquear(async {
+                let catalogo = Catalogo::embebido();
+                let base_cli = BaseTemporal::nueva("paridad-cli").await;
+                let base_mcp = BaseTemporal::nueva("paridad-mcp").await;
+                let contrato = contrato_en_archivo(&base_cli.carpeta);
+                let ruta_contrato = contrato.to_str().expect("ruta inválida");
 
-        // El CLI abre el ticket.
-        let (codigo, salida) = cli(
-            &base_cli.ruta().to_string_lossy(),
-            &base_cli.carpeta.to_string_lossy(),
-            &[
-                "ticket",
-                "create",
-                "--file",
-                ruta_contrato,
-                "--title",
-                "Agregar el comando de tickets",
-                "--kind",
-                "codigo",
-                "--executor",
-                "cag",
-                "--project",
-                "alpha",
-                "--role",
-                "developer",
-            ],
-        );
-        assert_eq!(codigo, 0, "{salida}");
+                // El CLI abre el ticket.
+                let (codigo, salida) = cli(
+                    &base_cli.ruta().to_string_lossy(),
+                    &base_cli.carpeta.to_string_lossy(),
+                    &[
+                        "ticket",
+                        "create",
+                        "--file",
+                        ruta_contrato,
+                        "--title",
+                        "Agregar el comando de tickets",
+                        "--kind",
+                        "codigo",
+                        "--executor",
+                        "cag",
+                        "--project",
+                        "alpha",
+                        "--role",
+                        "developer",
+                    ],
+                )
+                .await;
+                assert_eq!(codigo, 0, "{salida}");
 
-        // El MCP abre el mismo ticket.
-        let valor = tool(
-            &base_mcp.store,
-            &catalogo,
-            "ticket.open",
-            json!({
-                "title": "Agregar el comando de tickets",
-                "contract": CONTRATO,
-                "kind": "codigo",
-                "executor": "cag",
-                "project": "alpha",
-                "role": "developer",
-            }),
-        );
-        let hash = valor
-            .get("contract_hash")
-            .and_then(Value::as_str)
-            .expect("el hash");
-        // La misma línea: el mismo estado.
-        assert_eq!(salida.trim(), format!("T-001: DRAFT v1 {hash}"));
+                // El MCP abre el mismo ticket.
+                let valor = tool(
+                    &base_mcp.store,
+                    &catalogo,
+                    "ticket.open",
+                    json!({
+                        "title": "Agregar el comando de tickets",
+                        "contract": CONTRATO,
+                        "kind": "codigo",
+                        "executor": "cag",
+                        "project": "alpha",
+                        "role": "developer",
+                    }),
+                )
+                .await;
+                let hash = valor
+                    .get("contract_hash")
+                    .and_then(Value::as_str)
+                    .expect("el hash");
+                // La misma línea: el mismo estado.
+                assert_eq!(salida.trim(), format!("T-001: DRAFT v1 {hash}"));
 
-        // Y los dos lo mueven igual.
-        let (codigo, _) = cli(
-            &base_cli.ruta().to_string_lossy(),
-            &base_cli.carpeta.to_string_lossy(),
-            &[
-                "ticket",
-                "T-001",
-                "--transition",
-                "NEEDS_INFO",
-                "--actor",
-                "oas",
-            ],
-        );
-        assert_eq!(codigo, 0);
-        let valor = tool(
-            &base_mcp.store,
-            &catalogo,
-            "ticket.transition",
-            json!({"id": "T-001", "to": "NEEDS_INFO", "actor": "oas"}),
-        );
-        assert_eq!(
-            valor.get("state").and_then(Value::as_str),
-            Some("NEEDS_INFO")
-        );
+                // Y los dos lo mueven igual.
+                let (codigo, _) = cli(
+                    &base_cli.ruta().to_string_lossy(),
+                    &base_cli.carpeta.to_string_lossy(),
+                    &[
+                        "ticket",
+                        "T-001",
+                        "--transition",
+                        "NEEDS_INFO",
+                        "--actor",
+                        "oas",
+                    ],
+                )
+                .await;
+                assert_eq!(codigo, 0);
+                let valor = tool(
+                    &base_mcp.store,
+                    &catalogo,
+                    "ticket.transition",
+                    json!({"id": "T-001", "to": "NEEDS_INFO", "actor": "oas"}),
+                )
+                .await;
+                assert_eq!(
+                    valor.get("state").and_then(Value::as_str),
+                    Some("NEEDS_INFO")
+                );
 
-        // El estado en la base es el mismo en las dos.
-        let por_cli = ticket_store::get(&base_cli.store, "T-001")
-            .expect("lee")
-            .expect("está");
-        let por_mcp = ticket_store::get(&base_mcp.store, "T-001")
-            .expect("lee")
-            .expect("está");
-        assert_eq!(por_cli.state, por_mcp.state);
-        assert_eq!(por_cli.version, por_mcp.version);
-        assert_eq!(por_cli.contract_hash, por_mcp.contract_hash);
-        // El instante de la creación no se compara: son dosbase distintas.
-        assert!(!por_cli.created_at.is_empty());
+                // El estado en la base es el mismo en las dos.
+                let por_cli = ticket_store::get(&base_cli.store, "T-001")
+                    .await
+                    .expect("lee")
+                    .expect("está");
+                let por_mcp = ticket_store::get(&base_mcp.store, "T-001")
+                    .await
+                    .expect("lee")
+                    .expect("está");
+                assert_eq!(por_cli.state, por_mcp.state);
+                assert_eq!(por_cli.version, por_mcp.version);
+                assert_eq!(por_cli.contract_hash, por_mcp.contract_hash);
+                // El instante de la creación no se compara: son dosbase distintas.
+                assert!(!por_cli.created_at.is_empty());
+            })
+        })
     }
 
     /// Corre el binario del CLI y devuelve su código y su salida.
@@ -3682,117 +3950,127 @@ mod tests {
 
     #[test]
     fn el_mcp_y_el_cli_dejan_el_mismo_documento() {
-        let catalogo = Catalogo::embebido();
-        let base_cli = BaseTemporal::nueva("paridad-doc-cli");
-        let base_mcp = BaseTemporal::nueva("paridad-doc-mcp");
-        // El mismo archivo para los dos: el id del documento sale de la
-        // referencia de origen.
-        let ruta = documento_en(
-            &base_cli.carpeta,
-            "nota.csv",
-            "titulo,texto\nNota,La venta de la casa\n",
-        );
-        let dsn = base_cli.ruta().to_string_lossy().to_string();
-        let home = base_cli.carpeta.to_string_lossy().to_string();
+        crate::bloquear(async {
+            let catalogo = Catalogo::embebido();
+            let base_cli = BaseTemporal::nueva("paridad-doc-cli").await;
+            let base_mcp = BaseTemporal::nueva("paridad-doc-mcp").await;
+            // El mismo archivo para los dos: el id del documento sale de la
+            // referencia de origen.
+            let ruta = documento_en(
+                &base_cli.carpeta,
+                "nota.csv",
+                "titulo,texto\nNota,La venta de la casa\n",
+            );
+            let dsn = base_cli.ruta().to_string_lossy().to_string();
+            let home = base_cli.carpeta.to_string_lossy().to_string();
 
-        // El CLI ingiere.
-        let (codigo, salida) = cli_docs(
-            &dsn,
-            &home,
-            &[
-                "ingest",
-                &ruta.to_string_lossy(),
-                "--summary",
-                "La venta de la casa.",
-                "--source-ref",
-                "mensaje-42",
-            ],
-        );
-        assert_eq!(codigo, 0, "{salida}");
+            // El CLI ingiere.
+            let (codigo, salida) = cli_docs(
+                &dsn,
+                &home,
+                &[
+                    "ingest",
+                    &ruta.to_string_lossy(),
+                    "--summary",
+                    "La venta de la casa.",
+                    "--source-ref",
+                    "mensaje-42",
+                ],
+            );
+            assert_eq!(codigo, 0, "{salida}");
 
-        // El MCP ingiere el mismo documento.
-        let valor = tool(
-            &base_mcp.store,
-            &catalogo,
-            "knowledge.ingest",
-            json!({
-                "path": ruta.to_string_lossy(),
-                "summary": "La venta de la casa.",
-                "source_ref": "mensaje-42",
-            }),
-        );
-        let id = valor
-            .get("id")
-            .and_then(Value::as_str)
-            .expect("el id")
-            .to_string();
+            // El MCP ingiere el mismo documento.
+            let valor = tool(
+                &base_mcp.store,
+                &catalogo,
+                "knowledge.ingest",
+                json!({
+                    "path": ruta.to_string_lossy(),
+                    "summary": "La venta de la casa.",
+                    "source_ref": "mensaje-42",
+                }),
+            )
+            .await;
+            let id = valor
+                .get("id")
+                .and_then(Value::as_str)
+                .expect("el id")
+                .to_string();
 
-        // La misma línea: el mismo documento y la misma versión.
-        assert_eq!(salida.trim(), format!("{id} v1"));
+            // La misma línea: el mismo documento y la misma versión.
+            assert_eq!(salida.trim(), format!("{id} v1"));
 
-        // Y el estado en las dos bases es el mismo.
-        let por_cli = consultar(
-            &base_cli.store,
-            "SELECT id, version, summary FROM documents",
-        );
-        let por_mcp = consultar(
-            &base_mcp.store,
-            "SELECT id, version, summary FROM documents",
-        );
-        assert_eq!(por_cli, por_mcp);
-        assert!(por_cli.contains("La venta de la casa."), "{por_cli}");
+            // Y el estado en las dos bases es el mismo.
+            let por_cli = consultar(
+                &base_cli.store,
+                "SELECT id, version, summary FROM documents",
+            )
+            .await;
+            let por_mcp = consultar(
+                &base_mcp.store,
+                "SELECT id, version, summary FROM documents",
+            )
+            .await;
+            assert_eq!(por_cli, por_mcp);
+            assert!(por_cli.contains("La venta de la casa."), "{por_cli}");
+        })
     }
 
     #[test]
     fn el_mcp_y_el_cli_dejan_el_mismo_roster() {
-        let catalogo = Catalogo::embebido();
-        let base_cli = BaseTemporal::nueva("paridad-roster-cli");
-        let base_mcp = BaseTemporal::nueva("paridad-roster-mcp");
-        let dsn = base_cli.ruta().to_string_lossy().to_string();
-        let home = base_cli.carpeta.to_string_lossy().to_string();
+        crate::bloquear(async {
+            let catalogo = Catalogo::embebido();
+            let base_cli = BaseTemporal::nueva("paridad-roster-cli").await;
+            let base_mcp = BaseTemporal::nueva("paridad-roster-mcp").await;
+            let dsn = base_cli.ruta().to_string_lossy().to_string();
+            let home = base_cli.carpeta.to_string_lossy().to_string();
 
-        // El CLI registra a la persona.
-        let (codigo, salida) = cli_docs(
-            &dsn,
-            &home,
-            &[
-                "person",
-                "add",
-                "--id",
-                "111",
-                "--name",
-                "Ana",
-                "--role",
-                "developer",
-                "--team",
-                "core",
-            ],
-        );
-        assert_eq!(codigo, 0, "{salida}");
+            // El CLI registra a la persona.
+            let (codigo, salida) = cli_docs(
+                &dsn,
+                &home,
+                &[
+                    "person",
+                    "add",
+                    "--id",
+                    "111",
+                    "--name",
+                    "Ana",
+                    "--role",
+                    "developer",
+                    "--team",
+                    "core",
+                ],
+            );
+            assert_eq!(codigo, 0, "{salida}");
 
-        // El MCP registra lo mismo.
-        let valor = tool(
-            &base_mcp.store,
-            &catalogo,
-            "person.upsert",
-            json!({"id": "111", "name": "Ana", "role": "developer", "team": "core"}),
-        );
-        assert_eq!(valor.get("id").and_then(Value::as_str), Some("111"));
+            // El MCP registra lo mismo.
+            let valor = tool(
+                &base_mcp.store,
+                &catalogo,
+                "person.upsert",
+                json!({"id": "111", "name": "Ana", "role": "developer", "team": "core"}),
+            )
+            .await;
+            assert_eq!(valor.get("id").and_then(Value::as_str), Some("111"));
 
-        // La misma línea del CLI.
-        assert_eq!(salida.trim(), "persona 111: Ana (developer)");
+            // La misma línea del CLI.
+            assert_eq!(salida.trim(), "persona 111: Ana (developer)");
 
-        // Y la misma fila en las dos bases.
-        let por_cli = consultar(
-            &base_cli.store,
-            "SELECT entity_id, name, feature_json FROM entities WHERE entity_id = 'worker:111'",
-        );
-        let por_mcp = consultar(
-            &base_mcp.store,
-            "SELECT entity_id, name, feature_json FROM entities WHERE entity_id = 'worker:111'",
-        );
-        assert_eq!(por_cli, por_mcp);
-        assert!(por_cli.contains("Ana"), "{por_cli}");
+            // Y la misma fila en las dos bases.
+            let por_cli = consultar(
+                &base_cli.store,
+                "SELECT entity_id, name, feature_json FROM entities WHERE entity_id = 'worker:111'",
+            )
+            .await;
+            let por_mcp = consultar(
+                &base_mcp.store,
+                "SELECT entity_id, name, feature_json FROM entities WHERE entity_id = 'worker:111'",
+            )
+            .await;
+            assert_eq!(por_cli, por_mcp);
+            assert!(por_cli.contains("Ana"), "{por_cli}");
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -3800,17 +4078,20 @@ mod tests {
     // -----------------------------------------------------------------------
 
     /// El roster mínimo: Ana es la PO del proyecto y la líder del equipo.
-    fn roster(store: &Store) {
+    async fn roster(store: &Store) {
         ticket_store::upsert_persona(store, "111", "Ana", "developer", Some("core"))
+            .await
             .expect("no se pudo escribir la persona");
         ticket_store::upsert_proyecto(store, "alpha", "Alfa", Some("111"), None)
+            .await
             .expect("no se pudo escribir el proyecto");
         ticket_store::upsert_equipo(store, "core", "Nucleo", Some("111"))
+            .await
             .expect("no se pudo escribir el equipo");
     }
 
     /// Llama a un método del MCP con estado: lo que hacen los transportes.
-    fn llamar_con_estado(
+    async fn llamar_con_estado(
         estado: &mut Estado,
         store: &Store,
         catalogo: &Catalogo,
@@ -3823,11 +4104,16 @@ mod tests {
             params: Some(params),
             meta: None,
         };
-        despachar_con_estado(estado, store, catalogo, &peticion)
+        despachar_con_estado(estado, store, catalogo, &peticion).await
     }
 
     /// El cliente declara que puede responder una elicitation.
-    fn declarar_cliente(estado: &mut Estado, store: &Store, catalogo: &Catalogo, sesion: &str) {
+    async fn declarar_cliente(
+        estado: &mut Estado,
+        store: &Store,
+        catalogo: &Catalogo,
+        sesion: &str,
+    ) {
         let _ = llamar_con_estado(
             estado,
             store,
@@ -3841,11 +4127,12 @@ mod tests {
                     }
                 }
             }),
-        );
+        )
+        .await;
     }
 
     /// Un ticket de código, que lo aprueba siempre una persona.
-    fn ticket_de_codigo(store: &Store, catalogo: &Catalogo) {
+    async fn ticket_de_codigo(store: &Store, catalogo: &Catalogo) {
         tool(
             store,
             catalogo,
@@ -3858,11 +4145,12 @@ mod tests {
                 "project": "alpha",
                 "role": "developer",
             }),
-        );
+        )
+        .await;
     }
 
     /// Pide la aprobación: la pregunta que sale al cliente.
-    fn pedir(estado: &mut Estado, store: &Store, catalogo: &Catalogo) -> Pregunta {
+    async fn pedir(estado: &mut Estado, store: &Store, catalogo: &Catalogo) -> Pregunta {
         let despliegue = llamar_con_estado(
             estado,
             store,
@@ -3872,7 +4160,8 @@ mod tests {
                 "name": "ticket.approve",
                 "arguments": {"id": "T-001", "note": "es necesario y no está duplicado"},
             }),
-        );
+        )
+        .await;
         match despliegue {
             Despliegue::Pregunta(pregunta) => pregunta,
             Despliegue::Respuesta(respuesta) => panic!("no hay pregunta: {respuesta:?}"),
@@ -3881,254 +4170,289 @@ mod tests {
 
     #[test]
     fn el_initialize_anuncia_la_capacidad_de_elicitation() {
-        let base = BaseTemporal::nueva("capacidad");
-        let catalogo = Catalogo::embebido();
-        let valor = resultado(&llamar(&base.store, &catalogo, "initialize", json!({})));
-        let capacidades = valor.get("capabilities").expect("capacidades");
-        assert_eq!(
-            capacidades
-                .get("elicitation")
-                .and_then(|elicitation| elicitation.get("mode"))
-                .and_then(Value::as_str),
-            Some(MODO_ELICITACION)
-        );
-        // Y el discover lo dice igual.
-        let valor = resultado(&llamar(
-            &base.store,
-            &catalogo,
-            "server/discover",
-            json!({}),
-        ));
-        assert!(
-            valor
-                .get("capabilities")
-                .and_then(|capacidades| capacidades.get("elicitation"))
-                .is_some(),
-            "{valor}"
-        );
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("capacidad").await;
+            let catalogo = Catalogo::embebido();
+            let valor = resultado(&llamar(&base.store, &catalogo, "initialize", json!({})).await);
+            let capacidades = valor.get("capabilities").expect("capacidades");
+            assert_eq!(
+                capacidades
+                    .get("elicitation")
+                    .and_then(|elicitation| elicitation.get("mode"))
+                    .and_then(Value::as_str),
+                Some(MODO_ELICITACION)
+            );
+            // Y el discover lo dice igual.
+            let valor =
+                resultado(&llamar(&base.store, &catalogo, "server/discover", json!({})).await);
+            assert!(
+                valor
+                    .get("capabilities")
+                    .and_then(|capacidades| capacidades.get("elicitation"))
+                    .is_some(),
+                "{valor}"
+            );
+        })
     }
 
     #[test]
     fn la_aprobacion_se_pide_a_la_persona_que_corresponde() {
-        let base = BaseTemporal::nueva("preguntar");
-        let catalogo = Catalogo::embebido();
-        roster(&base.store);
-        ticket_de_codigo(&base.store, &catalogo);
-        let mut estado = Estado::nuevo();
-        declarar_cliente(&mut estado, &base.store, &catalogo, "111");
+        crate::bloquear(async {
+            crate::bloquear(async {
+                let base = BaseTemporal::nueva("preguntar").await;
+                let catalogo = Catalogo::embebido();
+                roster(&base.store).await;
+                ticket_de_codigo(&base.store, &catalogo).await;
+                let mut estado = Estado::nuevo();
+                declarar_cliente(&mut estado, &base.store, &catalogo, "111").await;
 
-        let pregunta = pedir(&mut estado, &base.store, &catalogo);
+                let pregunta = pedir(&mut estado, &base.store, &catalogo).await;
 
-        // La pregunta es una elicitation en modo formulario.
-        assert_eq!(pregunta.peticion.method, "elicitation/create");
-        let params = pregunta.peticion.params.expect("los parámetros");
-        assert_eq!(params.get("mode").and_then(Value::as_str), Some("form"));
-        assert!(params.get("requestedSchema").is_some(), "{params}");
-        // El mensaje dice qué ticket, qué tipo y por qué se aprueba.
-        let mensaje = params
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        assert!(mensaje.contains("T-001"), "{mensaje}");
-        assert!(mensaje.contains("codigo"), "{mensaje}");
-        assert!(mensaje.contains("es necesario"), "{mensaje}");
-        // Y se le pregunta a la PO del proyecto: la que puede aprobarlo.
-        let objetivo = params
-            .get("_meta")
-            .and_then(|meta| meta.get("io.modelcontextprotocol/target"))
-            .and_then(|target| target.get("person"))
-            .and_then(Value::as_str);
-        assert_eq!(objetivo, Some("111"));
-        // El ticket no se movió: la respuesta es lo que lo mueve.
-        let ticket = ticket_store::get(&base.store, "T-001")
-            .expect("lee")
-            .expect("está");
-        assert_eq!(ticket.state, "DRAFT");
+                // La pregunta es una elicitation en modo formulario.
+                assert_eq!(pregunta.peticion.method, "elicitation/create");
+                let params = pregunta.peticion.params.expect("los parámetros");
+                assert_eq!(params.get("mode").and_then(Value::as_str), Some("form"));
+                assert!(params.get("requestedSchema").is_some(), "{params}");
+                // El mensaje dice qué ticket, qué tipo y por qué se aprueba.
+                let mensaje = params
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                assert!(mensaje.contains("T-001"), "{mensaje}");
+                assert!(mensaje.contains("codigo"), "{mensaje}");
+                assert!(mensaje.contains("es necesario"), "{mensaje}");
+                // Y se le pregunta a la PO del proyecto: la que puede aprobarlo.
+                let objetivo = params
+                    .get("_meta")
+                    .and_then(|meta| meta.get("io.modelcontextprotocol/target"))
+                    .and_then(|target| target.get("person"))
+                    .and_then(Value::as_str);
+                assert_eq!(objetivo, Some("111"));
+                // El ticket no se movió: la respuesta es lo que lo mueve.
+                let ticket = ticket_store::get(&base.store, "T-001")
+                    .await
+                    .expect("lee")
+                    .expect("está");
+                assert_eq!(ticket.state, "DRAFT");
+            })
+        })
     }
 
     #[test]
     fn sin_la_capacidad_del_cliente_la_aprobacion_falla() {
-        let base = BaseTemporal::nueva("sin-capacidad");
-        let catalogo = Catalogo::embebido();
-        roster(&base.store);
-        ticket_de_codigo(&base.store, &catalogo);
-        // El cliente no declara la capacidad de elicitation.
-        let mut estado = Estado::nuevo();
+        crate::bloquear(async {
+            crate::bloquear(async {
+                let base = BaseTemporal::nueva("sin-capacidad").await;
+                let catalogo = Catalogo::embebido();
+                roster(&base.store).await;
+                ticket_de_codigo(&base.store, &catalogo).await;
+                // El cliente no declara la capacidad de elicitation.
+                let mut estado = Estado::nuevo();
 
-        let respuesta = match llamar_con_estado(
-            &mut estado,
-            &base.store,
-            &catalogo,
-            "tools/call",
-            json!({"name": "ticket.approve", "arguments": {"id": "T-001"}}),
-        ) {
-            Despliegue::Respuesta(respuesta) => respuesta,
-            Despliegue::Pregunta(pregunta) => panic!("preguntó sin la capacidad: {pregunta:?}"),
-        };
-        let valor = respuesta.resultado.expect("el resultado");
-        assert_eq!(
-            valor.get("isError").and_then(Value::as_bool),
-            Some(true),
-            "{valor}"
-        );
-        let texto = valor
-            .get("content")
-            .and_then(Value::as_array)
-            .and_then(|contenido| contenido.first())
-            .and_then(|contenido| contenido.get("text"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        assert!(texto.contains("elicitation"), "{texto}");
-        // Y el ticket no se movió: nunca un silencio que parezca una aprobación.
-        let ticket = ticket_store::get(&base.store, "T-001")
-            .expect("lee")
-            .expect("está");
-        assert_eq!(ticket.state, "DRAFT");
+                let respuesta = match llamar_con_estado(
+                    &mut estado,
+                    &base.store,
+                    &catalogo,
+                    "tools/call",
+                    json!({"name": "ticket.approve", "arguments": {"id": "T-001"}}),
+                )
+                .await
+                {
+                    Despliegue::Respuesta(respuesta) => respuesta,
+                    Despliegue::Pregunta(pregunta) => {
+                        panic!("preguntó sin la capacidad: {pregunta:?}")
+                    }
+                };
+                let valor = respuesta.resultado.expect("el resultado");
+                assert_eq!(
+                    valor.get("isError").and_then(Value::as_bool),
+                    Some(true),
+                    "{valor}"
+                );
+                let texto = valor
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .and_then(|contenido| contenido.first())
+                    .and_then(|contenido| contenido.get("text"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                assert!(texto.contains("elicitation"), "{texto}");
+                // Y el ticket no se movió: nunca un silencio que parezca una aprobación.
+                let ticket = ticket_store::get(&base.store, "T-001")
+                    .await
+                    .expect("lee")
+                    .expect("está");
+                assert_eq!(ticket.state, "DRAFT");
+            })
+        })
     }
 
     #[test]
     fn la_aprobacion_aceptada_deja_el_aprobador_en_el_evento() {
-        let base = BaseTemporal::nueva("aceptar");
-        let catalogo = Catalogo::embebido();
-        roster(&base.store);
-        ticket_de_codigo(&base.store, &catalogo);
-        let mut estado = Estado::nuevo();
-        declarar_cliente(&mut estado, &base.store, &catalogo, "111");
-        let pregunta = pedir(&mut estado, &base.store, &catalogo);
-        let hash = ticket_store::get(&base.store, "T-001")
-            .expect("lee")
-            .expect("está")
-            .contract_hash;
+        crate::bloquear(async {
+            crate::bloquear(async {
+                let base = BaseTemporal::nueva("aceptar").await;
+                let catalogo = Catalogo::embebido();
+                roster(&base.store).await;
+                ticket_de_codigo(&base.store, &catalogo).await;
+                let mut estado = Estado::nuevo();
+                declarar_cliente(&mut estado, &base.store, &catalogo, "111").await;
+                let pregunta = pedir(&mut estado, &base.store, &catalogo).await;
+                let hash = ticket_store::get(&base.store, "T-001")
+                    .await
+                    .expect("lee")
+                    .expect("está")
+                    .contract_hash;
 
-        // La persona acepta: responde con su identidad.
-        let respuesta = responder_elicitacion(
-            &mut estado,
-            &base.store,
-            &pregunta.peticion.id.expect("el id"),
-            &json!({
-                "action": "accept",
-                "content": {
-                    "ticket_id": "T-001",
-                    "contract_version": 1,
-                    "contract_hash": hash,
-                    "approved_by": "111",
-                    "confirmed": true,
-                }
-            }),
-        )
-        .expect("la respuesta del cliente");
-        assert!(respuesta.error.is_none(), "{:?}", respuesta.error);
+                // La persona acepta: responde con su identidad.
+                let respuesta = responder_elicitacion(
+                    &mut estado,
+                    &base.store,
+                    &pregunta.peticion.id.expect("el id"),
+                    &json!({
+                        "action": "accept",
+                        "content": {
+                            "ticket_id": "T-001",
+                            "contract_version": 1,
+                            "contract_hash": hash,
+                            "approved_by": "111",
+                            "confirmed": true,
+                        }
+                    }),
+                )
+                .await
+                .expect("la respuesta del cliente");
+                assert!(respuesta.error.is_none(), "{:?}", respuesta.error);
 
-        // El ticket se movió.
-        let ticket = ticket_store::get(&base.store, "T-001")
-            .expect("lee")
-            .expect("está");
-        assert_eq!(ticket.state, "APPROVED");
-        // Y el evento dice quién aprobó, cuándo, y qué contrato se aprobó.
-        let eventos = ticket_store::eventos_de(&base.store, "ticket:T-001").expect("lee");
-        let evento = eventos
-            .iter()
-            .find(|evento| evento.kind == "ticket_approved")
-            .expect("el evento de la aprobación");
-        assert_eq!(evento.actor, "persona");
-        assert_eq!(evento.actor_id, "111");
-        assert!(!evento.ts.is_empty());
-        assert_eq!(
-            evento.features.get("approved_by").and_then(Value::as_str),
-            Some("111")
-        );
-        assert!(evento
-            .features
-            .get("approved_at")
-            .and_then(Value::as_str)
-            .is_some());
-        assert_eq!(
-            evento
-                .features
-                .get("contract_version")
-                .and_then(Value::as_i64),
-            Some(1)
-        );
-        assert_eq!(
-            evento.features.get("contract_hash").and_then(Value::as_str),
-            Some(hash.as_str())
-        );
+                // El ticket se movió.
+                let ticket = ticket_store::get(&base.store, "T-001")
+                    .await
+                    .expect("lee")
+                    .expect("está");
+                assert_eq!(ticket.state, "APPROVED");
+                // Y el evento dice quién aprobó, cuándo, y qué contrato se aprobó.
+                let eventos = ticket_store::eventos_de(&base.store, "ticket:T-001")
+                    .await
+                    .expect("lee");
+                let evento = eventos
+                    .iter()
+                    .find(|evento| evento.kind == "ticket_approved")
+                    .expect("el evento de la aprobación");
+                assert_eq!(evento.actor, "persona");
+                assert_eq!(evento.actor_id, "111");
+                assert!(!evento.ts.is_empty());
+                assert_eq!(
+                    evento.features.get("approved_by").and_then(Value::as_str),
+                    Some("111")
+                );
+                assert!(evento
+                    .features
+                    .get("approved_at")
+                    .and_then(Value::as_str)
+                    .is_some());
+                assert_eq!(
+                    evento
+                        .features
+                        .get("contract_version")
+                        .and_then(Value::as_i64),
+                    Some(1)
+                );
+                assert_eq!(
+                    evento.features.get("contract_hash").and_then(Value::as_str),
+                    Some(hash.as_str())
+                );
+            })
+        })
     }
 
     #[test]
     fn un_decline_deja_el_ticket_como_esta() {
-        let base = BaseTemporal::nueva("decline");
-        let catalogo = Catalogo::embebido();
-        roster(&base.store);
-        ticket_de_codigo(&base.store, &catalogo);
-        let mut estado = Estado::nuevo();
-        declarar_cliente(&mut estado, &base.store, &catalogo, "111");
-        let pregunta = pedir(&mut estado, &base.store, &catalogo);
+        crate::bloquear(async {
+            crate::bloquear(async {
+                let base = BaseTemporal::nueva("decline").await;
+                let catalogo = Catalogo::embebido();
+                roster(&base.store).await;
+                ticket_de_codigo(&base.store, &catalogo).await;
+                let mut estado = Estado::nuevo();
+                declarar_cliente(&mut estado, &base.store, &catalogo, "111").await;
+                let pregunta = pedir(&mut estado, &base.store, &catalogo).await;
 
-        // La persona rechaza: no aprueba.
-        let respuesta = responder_elicitacion(
-            &mut estado,
-            &base.store,
-            &pregunta.peticion.id.expect("el id"),
-            &json!({
-                "action": "decline",
-                "content": {"approved_by": "111"},
-            }),
-        )
-        .expect("la respuesta del cliente");
-        let valor = respuesta.resultado.expect("el resultado");
-        assert_eq!(
-            valor.get("isError").and_then(Value::as_bool),
-            Some(true),
-            "{valor}"
-        );
+                // La persona rechaza: no aprueba.
+                let respuesta = responder_elicitacion(
+                    &mut estado,
+                    &base.store,
+                    &pregunta.peticion.id.expect("el id"),
+                    &json!({
+                        "action": "decline",
+                        "content": {"approved_by": "111"},
+                    }),
+                )
+                .await
+                .expect("la respuesta del cliente");
+                let valor = respuesta.resultado.expect("el resultado");
+                assert_eq!(
+                    valor.get("isError").and_then(Value::as_bool),
+                    Some(true),
+                    "{valor}"
+                );
 
-        // El ticket sigue como estaba.
-        let ticket = ticket_store::get(&base.store, "T-001")
-            .expect("lee")
-            .expect("está");
-        assert_eq!(ticket.state, "DRAFT");
-        // Y el intento queda registrado: quién y cuándo.
-        let eventos = ticket_store::eventos_de(&base.store, "ticket:T-001").expect("lee");
-        let intento = eventos
-            .iter()
-            .find(|evento| evento.actor_id == "111" && evento.kind == "ticket_commented")
-            .expect("el intento");
-        assert!(!intento.ts.is_empty());
-        assert!(intento.note.contains("decline"), "{}", intento.note);
+                // El ticket sigue como estaba.
+                let ticket = ticket_store::get(&base.store, "T-001")
+                    .await
+                    .expect("lee")
+                    .expect("está");
+                assert_eq!(ticket.state, "DRAFT");
+                // Y el intento queda registrado: quién y cuándo.
+                let eventos = ticket_store::eventos_de(&base.store, "ticket:T-001")
+                    .await
+                    .expect("lee");
+                let intento = eventos
+                    .iter()
+                    .find(|evento| evento.actor_id == "111" && evento.kind == "ticket_commented")
+                    .expect("el intento");
+                assert!(!intento.ts.is_empty());
+                assert!(intento.note.contains("decline"), "{}", intento.note);
+            })
+        })
     }
 
     #[test]
     fn responder_por_otro_no_aproba() {
-        let base = BaseTemporal::nueva("otro");
-        let catalogo = Catalogo::embebido();
-        roster(&base.store);
-        ticket_de_codigo(&base.store, &catalogo);
-        let mut estado = Estado::nuevo();
-        declarar_cliente(&mut estado, &base.store, &catalogo, "111");
-        let pregunta = pedir(&mut estado, &base.store, &catalogo);
+        crate::bloquear(async {
+            crate::bloquear(async {
+                let base = BaseTemporal::nueva("otro").await;
+                let catalogo = Catalogo::embebido();
+                roster(&base.store).await;
+                ticket_de_codigo(&base.store, &catalogo).await;
+                let mut estado = Estado::nuevo();
+                declarar_cliente(&mut estado, &base.store, &catalogo, "111").await;
+                let pregunta = pedir(&mut estado, &base.store, &catalogo).await;
 
-        // Responde alguien que no es a quien se le preguntó.
-        let respuesta = responder_elicitacion(
-            &mut estado,
-            &base.store,
-            &pregunta.peticion.id.expect("el id"),
-            &json!({
-                "action": "accept",
-                "content": {"approved_by": "222", "confirmed": true},
-            }),
-        )
-        .expect("la respuesta del cliente");
-        let valor = respuesta.resultado.expect("el resultado");
-        assert_eq!(
-            valor.get("isError").and_then(Value::as_bool),
-            Some(true),
-            "{valor}"
-        );
-        // El ticket no se movió.
-        let ticket = ticket_store::get(&base.store, "T-001")
-            .expect("lee")
-            .expect("está");
-        assert_eq!(ticket.state, "DRAFT");
+                // Responde alguien que no es a quien se le preguntó.
+                let respuesta = responder_elicitacion(
+                    &mut estado,
+                    &base.store,
+                    &pregunta.peticion.id.expect("el id"),
+                    &json!({
+                        "action": "accept",
+                        "content": {"approved_by": "222", "confirmed": true},
+                    }),
+                )
+                .await
+                .expect("la respuesta del cliente");
+                let valor = respuesta.resultado.expect("el resultado");
+                assert_eq!(
+                    valor.get("isError").and_then(Value::as_bool),
+                    Some(true),
+                    "{valor}"
+                );
+                // El ticket no se movió.
+                let ticket = ticket_store::get(&base.store, "T-001")
+                    .await
+                    .expect("lee")
+                    .expect("está");
+                assert_eq!(ticket.state, "DRAFT");
+            })
+        })
     }
 }

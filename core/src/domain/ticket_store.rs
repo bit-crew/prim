@@ -74,7 +74,7 @@ pub const TABLAS_VIEJAS: &[&str] = &[
 ///
 /// El catálogo se siembra con `INSERT OR IGNORE`: es idempotente, y las
 /// bases que ya tienen los códigos no cambian.
-pub fn migrar(store: &Store) -> Result<Vec<String>, String> {
+pub async fn migrar(store: &Store) -> Result<Vec<String>, String> {
     // El catálogo se siembra una sola vez: si ya están los códigos, no se
     // escribe nada. La siembra es idempotente (`INSERT OR IGNORE`).
     let codigos = CATALOGO
@@ -82,20 +82,22 @@ pub fn migrar(store: &Store) -> Result<Vec<String>, String> {
         .map(|(code, _)| format!("'{code}'"))
         .collect::<Vec<_>>()
         .join(", ");
-    let rows = store.query(
-        &format!("SELECT COUNT(*) FROM catalog WHERE code IN ({codigos})"),
-        &[],
-    )?;
+    let rows = store
+        .query(
+            &format!("SELECT COUNT(*) FROM catalog WHERE code IN ({codigos})"),
+            &[],
+        )
+        .await?;
     let sembrados = rows.first().and_then(|row| row[0].as_i64()).unwrap_or(0);
     if sembrados < CATALOGO.len() as i64 {
         for (code, label) in CATALOGO {
             store.execute(
                 "INSERT OR IGNORE INTO catalog (code, class, is_financial, label) VALUES (?, 'productivity', 0, ?)",
                 &[Value::from(*code), Value::from(*label)],
-            )?;
+            ).await?;
         }
     }
-    let viejas = tablas_viejas(store);
+    let viejas = tablas_viejas(store).await;
     if viejas.is_empty() {
         return Ok(Vec::new());
     }
@@ -106,7 +108,7 @@ pub fn migrar(store: &Store) -> Result<Vec<String>, String> {
 }
 
 /// Las tablas viejas que encuentra en la base, si encuentra alguna.
-fn tablas_viejas(store: &Store) -> Vec<String> {
+async fn tablas_viejas(store: &Store) -> Vec<String> {
     let sql = format!(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ({})",
         TABLAS_VIEJAS
@@ -116,7 +118,7 @@ fn tablas_viejas(store: &Store) -> Vec<String> {
             .join(", ")
     );
     // Si el motor no expone el catálogo de tablas, no hay aviso: no es un error.
-    let Ok(rows) = store.query(&sql, &[]) else {
+    let Ok(rows) = store.query(&sql, &[]).await else {
         return Vec::new();
     };
     rows.iter()
@@ -198,11 +200,11 @@ pub struct Grupo {
 }
 
 /// Una dimensión por su id.
-pub fn entidad(store: &Store, entity_id: &str) -> Result<Option<Entidad>, String> {
+pub async fn entidad(store: &Store, entity_id: &str) -> Result<Option<Entidad>, String> {
     let rows = store.query(
         "SELECT entity_id, kind, name, feature_json, created_ts FROM entities WHERE entity_id = ?",
         &[Value::from(entity_id)],
-    )?;
+    ).await?;
     Ok(rows.first().map(|row| Entidad {
         id: row[0].as_str().unwrap_or_default().to_string(),
         kind: row[1].as_str().unwrap_or_default().to_string(),
@@ -217,11 +219,16 @@ pub fn entidad(store: &Store, entity_id: &str) -> Result<Option<Entidad>, String
 /// La identidad estable es el id de Discord: el nombre de usuario cambia,
 /// el id no. Se busca por `feature_json.discord_id` y, si no está, por el
 /// id de la entidad.
-pub fn persona_por_discord(store: &Store, discord_id: &str) -> Result<Option<Persona>, String> {
-    let rows = store.query(
-        "SELECT entity_id, feature_json FROM entities WHERE kind IN ('worker', 'person')",
-        &[],
-    )?;
+pub async fn persona_por_discord(
+    store: &Store,
+    discord_id: &str,
+) -> Result<Option<Persona>, String> {
+    let rows = store
+        .query(
+            "SELECT entity_id, feature_json FROM entities WHERE kind IN ('worker', 'person')",
+            &[],
+        )
+        .await?;
     for row in &rows {
         let entity_id = row[0].as_str().unwrap_or_default();
         let features = json_de(&row[1]);
@@ -240,11 +247,13 @@ pub fn persona_por_discord(store: &Store, discord_id: &str) -> Result<Option<Per
 }
 
 /// Los proyectos del roster: su PO y sus miembros.
-pub fn proyectos(store: &Store) -> Result<Vec<Proyecto>, String> {
-    let rows = store.query(
-        "SELECT entity_id, name, feature_json FROM entities WHERE kind = 'project'",
-        &[],
-    )?;
+pub async fn proyectos(store: &Store) -> Result<Vec<Proyecto>, String> {
+    let rows = store
+        .query(
+            "SELECT entity_id, name, feature_json FROM entities WHERE kind = 'project'",
+            &[],
+        )
+        .await?;
     Ok(rows
         .iter()
         .map(|row| {
@@ -266,11 +275,13 @@ pub fn proyectos(store: &Store) -> Result<Vec<Proyecto>, String> {
 ///
 /// De cada miembro se lee su rol: el equipo es el del rol, y con los roles
 /// del equipo se sabe de quién es un ticket sin responsable.
-pub fn grupos(store: &Store) -> Result<Vec<Grupo>, String> {
-    let rows = store.query(
-        "SELECT entity_id, name, feature_json FROM entities WHERE kind = 'team'",
-        &[],
-    )?;
+pub async fn grupos(store: &Store) -> Result<Vec<Grupo>, String> {
+    let rows = store
+        .query(
+            "SELECT entity_id, name, feature_json FROM entities WHERE kind = 'team'",
+            &[],
+        )
+        .await?;
     let mut equipos = Vec::new();
     for row in &rows {
         let entity_id = row[0].as_str().unwrap_or_default();
@@ -284,7 +295,7 @@ pub fn grupos(store: &Store) -> Result<Vec<Grupo>, String> {
             if id.is_empty() {
                 continue;
             }
-            let Some(persona) = persona_por_discord(store, id)? else {
+            let Some(persona) = persona_por_discord(store, id).await? else {
                 continue;
             };
             if !persona.rol.is_empty() && !roles.contains(&persona.rol) {
@@ -344,7 +355,7 @@ fn visible_de(entity_id: &str, name: &str, prefijo: &str) -> String {
 ///
 /// Si la entidad ya existe, se reescribe entera: el `feature_json` es un
 /// JSON, no un parche. Si no existe, se crea.
-fn escribir_dimension(
+async fn escribir_dimension(
     store: &Store,
     entity_id: &str,
     kind: &str,
@@ -352,16 +363,18 @@ fn escribir_dimension(
     features: &Value,
 ) -> Result<(), String> {
     let texto = features.to_string();
-    if entidad(store, entity_id)?.is_some() {
-        store.execute(
-            "UPDATE entities SET kind = ?, name = ?, feature_json = ? WHERE entity_id = ?",
-            &[
-                Value::from(kind),
-                Value::from(name),
-                Value::from(texto),
-                Value::from(entity_id),
-            ],
-        )?;
+    if entidad(store, entity_id).await?.is_some() {
+        store
+            .execute(
+                "UPDATE entities SET kind = ?, name = ?, feature_json = ? WHERE entity_id = ?",
+                &[
+                    Value::from(kind),
+                    Value::from(name),
+                    Value::from(texto),
+                    Value::from(entity_id),
+                ],
+            )
+            .await?;
         return Ok(());
     }
     store.execute(
@@ -373,12 +386,12 @@ fn escribir_dimension(
             Value::from(texto),
             Value::from(super::store::timestamp()),
         ],
-    )?;
+    ).await?;
     Ok(())
 }
 
 /// Escribe una lista de una dimensión: el `feature_json` entero, reescrito.
-fn escribir_lista(
+async fn escribir_lista(
     store: &Store,
     entity_id: &str,
     features: &Value,
@@ -392,10 +405,12 @@ fn escribir_lista(
     if let Some(atributos) = nuevo.as_object_mut() {
         atributos.insert(key.to_string(), json!(valores));
     }
-    store.execute(
-        "UPDATE entities SET feature_json = ? WHERE entity_id = ?",
-        &[Value::from(nuevo.to_string()), Value::from(entity_id)],
-    )?;
+    store
+        .execute(
+            "UPDATE entities SET feature_json = ? WHERE entity_id = ?",
+            &[Value::from(nuevo.to_string()), Value::from(entity_id)],
+        )
+        .await?;
     Ok(())
 }
 
@@ -403,16 +418,18 @@ fn escribir_lista(
 ///
 /// El nombre puede ser el id estable (`alpha`), la entidad completa
 /// (`project:alpha`) o el nombre visible.
-fn dimension_del_roster(
+async fn dimension_del_roster(
     store: &Store,
     kind: &str,
     prefijo: &str,
     nombre: &str,
 ) -> Result<Option<(String, Value)>, String> {
-    let rows = store.query(
-        "SELECT entity_id, name, feature_json FROM entities WHERE kind = ?",
-        &[Value::from(kind)],
-    )?;
+    let rows = store
+        .query(
+            "SELECT entity_id, name, feature_json FROM entities WHERE kind = ?",
+            &[Value::from(kind)],
+        )
+        .await?;
     Ok(rows.iter().find_map(|row| {
         let entity_id = row[0].as_str().unwrap_or_default();
         let name = row[1].as_str().unwrap_or_default();
@@ -430,7 +447,7 @@ fn dimension_del_roster(
 ///
 /// La identidad es el id de Discord: el nombre de usuario cambia, el id no.
 /// Si la persona ya está, se actualiza; lo que no se pasa, se conserva.
-pub fn upsert_persona(
+pub async fn upsert_persona(
     store: &Store,
     id: &str,
     nombre: &str,
@@ -438,7 +455,7 @@ pub fn upsert_persona(
     equipo: Option<&str>,
 ) -> Result<(), String> {
     let entity_id = format!("worker:{id}");
-    let anterior = entidad(store, &entity_id)?;
+    let anterior = entidad(store, &entity_id).await?;
     let equipo = match equipo {
         Some(equipo) => equipo.to_string(),
         None => anterior
@@ -447,13 +464,13 @@ pub fn upsert_persona(
             .unwrap_or_default(),
     };
     let features = json!({"discord_id": id, "role": rol, "team": equipo});
-    escribir_dimension(store, &entity_id, "worker", nombre, &features)
+    escribir_dimension(store, &entity_id, "worker", nombre, &features).await
 }
 
 /// Registra un proyecto: su espacio, su PO y sus miembros.
 ///
 /// Los miembros no se pisan: los mantiene `miembro_de_proyecto`.
-pub fn upsert_proyecto(
+pub async fn upsert_proyecto(
     store: &Store,
     id: &str,
     nombre: &str,
@@ -461,7 +478,7 @@ pub fn upsert_proyecto(
     canal: Option<&str>,
 ) -> Result<(), String> {
     let entity_id = format!("project:{id}");
-    let anterior = entidad(store, &entity_id)?;
+    let anterior = entidad(store, &entity_id).await?;
     let po = match po {
         Some(po) => po.to_string(),
         None => anterior
@@ -481,20 +498,20 @@ pub fn upsert_proyecto(
         .map(|entidad| lista_de(&entidad.features, "members"))
         .unwrap_or_default();
     let features = json!({"discord_channel_id": canal, "po": po, "members": miembros});
-    escribir_dimension(store, &entity_id, "project", nombre, &features)
+    escribir_dimension(store, &entity_id, "project", nombre, &features).await
 }
 
 /// Registra un equipo: sus miembros y su líder.
 ///
 /// Los miembros no se pisan: los mantiene `miembro_de_equipo`.
-pub fn upsert_equipo(
+pub async fn upsert_equipo(
     store: &Store,
     id: &str,
     nombre: &str,
     lead: Option<&str>,
 ) -> Result<(), String> {
     let entity_id = format!("team:{id}");
-    let anterior = entidad(store, &entity_id)?;
+    let anterior = entidad(store, &entity_id).await?;
     let lead = match lead {
         Some(lead) => lead.to_string(),
         None => anterior
@@ -507,19 +524,20 @@ pub fn upsert_equipo(
         .map(|entidad| lista_de(&entidad.features, "members"))
         .unwrap_or_default();
     let features = json!({"lead": lead, "members": miembros});
-    escribir_dimension(store, &entity_id, "team", nombre, &features)
+    escribir_dimension(store, &entity_id, "team", nombre, &features).await
 }
 
 /// Agrega o saca a una persona de un proyecto.
 ///
 /// La fila se reescribe completa: el `feature_json` es un JSON, no un parche.
-pub fn miembro_de_proyecto(
+pub async fn miembro_de_proyecto(
     store: &Store,
     proyecto: &str,
     persona: &str,
     quitar: bool,
 ) -> Result<(), String> {
-    let (entity_id, features) = dimension_del_roster(store, "project", "project:", proyecto)?
+    let (entity_id, features) = dimension_del_roster(store, "project", "project:", proyecto)
+        .await?
         .ok_or_else(|| format!("no está el proyecto {proyecto}"))?;
     let mut miembros = lista_de(&features, "members");
     if quitar {
@@ -527,19 +545,20 @@ pub fn miembro_de_proyecto(
     } else if !miembros.iter().any(|miembro| miembro == persona) {
         miembros.push(persona.to_string());
     }
-    escribir_lista(store, &entity_id, &features, "members", miembros)
+    escribir_lista(store, &entity_id, &features, "members", miembros).await
 }
 
 /// Agrega o saca a una persona de un equipo.
 ///
 /// La fila se reescribe completa: el `feature_json` es un JSON, no un parche.
-pub fn miembro_de_equipo(
+pub async fn miembro_de_equipo(
     store: &Store,
     equipo: &str,
     persona: &str,
     quitar: bool,
 ) -> Result<(), String> {
-    let (entity_id, features) = dimension_del_roster(store, "team", "team:", equipo)?
+    let (entity_id, features) = dimension_del_roster(store, "team", "team:", equipo)
+        .await?
         .ok_or_else(|| format!("no está el equipo {equipo}"))?;
     let mut miembros = lista_de(&features, "members");
     if quitar {
@@ -547,7 +566,7 @@ pub fn miembro_de_equipo(
     } else if !miembros.iter().any(|miembro| miembro == persona) {
         miembros.push(persona.to_string());
     }
-    escribir_lista(store, &entity_id, &features, "members", miembros)
+    escribir_lista(store, &entity_id, &features, "members", miembros).await
 }
 
 // ---------------------------------------------------------------------------
@@ -626,11 +645,11 @@ pub fn plegar(eventos: &[Evento]) -> Plegado {
 }
 
 /// La cadena de eventos de un ticket, del más viejo al más nuevo.
-pub fn eventos_de(store: &Store, entity_id: &str) -> Result<Vec<Evento>, String> {
+pub async fn eventos_de(store: &Store, entity_id: &str) -> Result<Vec<Evento>, String> {
     let rows = store.query(
         "SELECT event_id, ts, kind, feature_json, ref_doc FROM events WHERE entity = ? ORDER BY ts ASC, event_id ASC",
         &[Value::from(entity_id)],
-    )?;
+    ).await?;
     Ok(rows.iter().map(|row| evento_de_row(row)).collect())
 }
 
@@ -655,7 +674,7 @@ fn evento_de_row(row: &[Value]) -> Evento {
 /// El estado resultante va en `feature_json.state`: el estado del ticket es
 /// el del último evento, y no hay columna. El `ref_doc` apunta a la versión
 /// del contrato que estaba en vigor.
-pub fn escribir_evento(
+pub async fn escribir_evento(
     store: &Store,
     ticket: &Ticket,
     kind: &str,
@@ -689,7 +708,7 @@ pub fn escribir_evento(
             Value::from(format!("{entity_id}@v{}", ticket.version)),
             Value::from(ticket.project.clone()),
         ],
-    )?;
+    ).await?;
     Ok(event_id)
 }
 
@@ -758,10 +777,10 @@ pub struct Bloqueo {
 /// Un bloqueo es un evento `ticket_blocked`; se levanta con un evento
 /// `ticket_unblocked` que lo referencia. Los que no tienen su levantamiento
 /// siguen abiertos.
-pub fn bloqueos(store: &Store, id: &str) -> Result<Vec<Bloqueo>, String> {
+pub async fn bloqueos(store: &Store, id: &str) -> Result<Vec<Bloqueo>, String> {
     let entity_id = format!("ticket:{id}");
     let mut abiertos: Vec<Bloqueo> = Vec::new();
-    for evento in eventos_de(store, &entity_id)? {
+    for evento in eventos_de(store, &entity_id).await? {
         match evento.kind.as_str() {
             "ticket_blocked" => abiertos.push(Bloqueo {
                 id: evento.id.clone(),
@@ -784,11 +803,11 @@ pub fn bloqueos(store: &Store, id: &str) -> Result<Vec<Bloqueo>, String> {
 ///
 /// La relación vive en los eventos: `blocks` declara y `unblocks` levanta.
 /// El resultado es la diferencia de las dos listas.
-pub fn bloques_de(store: &Store, id: &str) -> Result<Vec<String>, String> {
+pub async fn bloques_de(store: &Store, id: &str) -> Result<Vec<String>, String> {
     let entity_id = format!("ticket:{id}");
     let mut bloques: Vec<String> = Vec::new();
     let mut levantados: Vec<String> = Vec::new();
-    for evento in eventos_de(store, &entity_id)? {
+    for evento in eventos_de(store, &entity_id).await? {
         for ticket in lista_de(&evento.features, "blocks") {
             if !bloques.contains(&ticket) {
                 bloques.push(ticket);
@@ -816,12 +835,14 @@ fn documento_id(id: &str) -> String {
 }
 
 /// La versión vigente del contrato y su huella.
-pub fn contrato_vigente(store: &Store, id: &str) -> Result<(i64, String), String> {
+pub async fn contrato_vigente(store: &Store, id: &str) -> Result<(i64, String), String> {
     let doc_id = documento_id(id);
-    let rows = store.query(
-        "SELECT version, content_hash FROM documents WHERE id = ? AND vigente = 1 LIMIT 1",
-        &[Value::from(doc_id.clone())],
-    )?;
+    let rows = store
+        .query(
+            "SELECT version, content_hash FROM documents WHERE id = ? AND vigente = 1 LIMIT 1",
+            &[Value::from(doc_id.clone())],
+        )
+        .await?;
     if let Some(row) = rows.first() {
         return Ok((
             row[0].as_i64().unwrap_or_default(),
@@ -831,7 +852,7 @@ pub fn contrato_vigente(store: &Store, id: &str) -> Result<(i64, String), String
     let rows = store.query(
         "SELECT version, content_hash FROM documents WHERE id = ? ORDER BY version DESC LIMIT 1",
         &[Value::from(doc_id)],
-    )?;
+    ).await?;
     Ok(rows
         .first()
         .map(|row| {
@@ -844,12 +865,14 @@ pub fn contrato_vigente(store: &Store, id: &str) -> Result<(i64, String), String
 }
 
 /// El texto de la versión vigente del contrato.
-pub fn contrato_texto(store: &Store, id: &str) -> Result<Option<String>, String> {
+pub async fn contrato_texto(store: &Store, id: &str) -> Result<Option<String>, String> {
     let doc_id = documento_id(id);
-    let rows = store.query(
-        "SELECT content FROM documents WHERE id = ? AND vigente = 1 LIMIT 1",
-        &[Value::from(doc_id)],
-    )?;
+    let rows = store
+        .query(
+            "SELECT content FROM documents WHERE id = ? AND vigente = 1 LIMIT 1",
+            &[Value::from(doc_id)],
+        )
+        .await?;
     Ok(rows
         .first()
         .map(|row| row[0].as_str().unwrap_or_default().to_string()))
@@ -859,7 +882,7 @@ pub fn contrato_texto(store: &Store, id: &str) -> Result<Option<String>, String>
 ///
 /// El mismo contrato no crea versión: si el hash no cambia, no hay versión
 /// nueva y el ejecutor no se detiene.
-pub fn guardar_contrato(
+pub async fn guardar_contrato(
     store: &Store,
     ticket: &Ticket,
     contract: &str,
@@ -871,7 +894,7 @@ pub fn guardar_contrato(
     let rows = store.query(
         "SELECT version, content_hash FROM documents WHERE id = ? ORDER BY version DESC LIMIT 1",
         &[Value::from(doc_id.clone())],
-    )?;
+    ).await?;
     if let Some(row) = rows.first() {
         if row[1].as_str().unwrap_or_default() == hash {
             return Err("el contrato no cambió: no hay versión nueva".to_string());
@@ -881,13 +904,15 @@ pub fn guardar_contrato(
     let ahora = super::store::timestamp();
     // La versión que estaba vigente pasa a histórica: va antes del insert,
     // o apagaría la versión nueva.
-    store.execute(
-        "UPDATE documents SET vigente = 0, superseded_by = ? WHERE id = ? AND vigente = 1",
-        &[
-            Value::from(version.to_string()),
-            Value::from(doc_id.clone()),
-        ],
-    )?;
+    store
+        .execute(
+            "UPDATE documents SET vigente = 0, superseded_by = ? WHERE id = ? AND vigente = 1",
+            &[
+                Value::from(version.to_string()),
+                Value::from(doc_id.clone()),
+            ],
+        )
+        .await?;
     store.execute(
         "INSERT INTO documents (id, version, vigente, scope, project, title, sender, received_at, source, source_ref, url_original, mime, pages, language, content, summary, content_hash, embedding, embedding_model, superseded_by, ingested_at, ingested_by) VALUES (?, ?, 1, 'ticket', ?, ?, ?, ?, 'ticket', ?, '', 'text/markdown', 0, 'es', ?, ?, ?, '[]', '', '', ?, ?)",
         &[
@@ -904,7 +929,7 @@ pub fn guardar_contrato(
             Value::from(ahora),
             Value::from(actor.identidad()),
         ],
-    )?;
+    ).await?;
     Ok((version, hash))
 }
 
@@ -928,8 +953,10 @@ pub struct Filtros {
 }
 
 /// El siguiente id de ticket: `T-001`, `T-002`, ...
-pub fn siguiente_id(store: &Store) -> Result<String, String> {
-    let rows = store.query("SELECT entity_id FROM entities WHERE kind = 'ticket'", &[])?;
+pub async fn siguiente_id(store: &Store) -> Result<String, String> {
+    let rows = store
+        .query("SELECT entity_id FROM entities WHERE kind = 'ticket'", &[])
+        .await?;
     let mayor = rows
         .iter()
         .filter_map(|row| row[0].as_str())
@@ -944,7 +971,7 @@ pub fn siguiente_id(store: &Store) -> Result<String, String> {
 /// Crea el ticket: su entidad, su primera versión del contrato y su evento.
 ///
 /// Los atributos de más del evento de apertura (`blocks`) viajan en `extra`.
-pub fn crear(
+pub async fn crear(
     store: &Store,
     ticket: &Ticket,
     contract: &str,
@@ -970,8 +997,9 @@ pub fn crear(
             Value::from(features.to_string()),
             Value::from(super::store::timestamp()),
         ],
-    )?;
-    let (version, hash) = guardar_contrato(store, ticket, contract, actor, "version inicial")?;
+    ).await?;
+    let (version, hash) =
+        guardar_contrato(store, ticket, contract, actor, "version inicial").await?;
     let mut con_version = ticket.clone();
     con_version.version = version;
     con_version.contract_hash = hash;
@@ -983,21 +1011,22 @@ pub fn crear(
         actor,
         "ticket creado",
         extra,
-    )?;
+    )
+    .await?;
     Ok(())
 }
 
 /// Un ticket por su id: la entidad más el log plegado.
-pub fn get(store: &Store, id: &str) -> Result<Option<Ticket>, String> {
+pub async fn get(store: &Store, id: &str) -> Result<Option<Ticket>, String> {
     let entity_id = format!("ticket:{id}");
-    let Some(entidad) = entidad(store, &entity_id)? else {
+    let Some(entidad) = entidad(store, &entity_id).await? else {
         return Ok(None);
     };
     if entidad.kind != "ticket" {
         return Ok(None);
     }
-    let plegado = plegar(&eventos_de(store, &entity_id)?);
-    let (version, contract_hash) = contrato_vigente(store, id)?;
+    let plegado = plegar(&eventos_de(store, &entity_id).await?);
+    let (version, contract_hash) = contrato_vigente(store, id).await?;
     Ok(Some(ticket_de(&entidad, &plegado, version, contract_hash)))
 }
 
@@ -1040,15 +1069,15 @@ fn ticket_de(entidad: &Entidad, plegado: &Plegado, version: i64, contract_hash: 
 }
 
 /// Los tickets, del más viejo al más nuevo.
-pub fn list(store: &Store, filtros: &Filtros) -> Result<Vec<Ticket>, String> {
+pub async fn list(store: &Store, filtros: &Filtros) -> Result<Vec<Ticket>, String> {
     let entidades = store.query(
         "SELECT entity_id, kind, name, feature_json, created_ts FROM entities WHERE kind = 'ticket' ORDER BY created_ts ASC, entity_id ASC",
         &[],
-    )?;
+    ).await?;
     let filas = store.query(
         "SELECT event_id, ts, kind, feature_json, ref_doc, entity FROM events WHERE entity LIKE 'ticket:%' ORDER BY ts ASC, event_id ASC",
         &[],
-    )?;
+    ).await?;
     let mut tickets: Vec<Ticket> = Vec::new();
     for row in &entidades {
         let entity_id = row[0].as_str().unwrap_or_default().to_string();
@@ -1059,7 +1088,7 @@ pub fn list(store: &Store, filtros: &Filtros) -> Result<Vec<Ticket>, String> {
             .collect();
         let plegado = plegar(&eventos);
         let id = entity_id.strip_prefix("ticket:").unwrap_or_default();
-        let (version, contract_hash) = contrato_vigente(store, id)?;
+        let (version, contract_hash) = contrato_vigente(store, id).await?;
         let entidad = Entidad {
             id: entity_id,
             kind: row[1].as_str().unwrap_or_default().to_string(),
@@ -1095,7 +1124,7 @@ fn coincide(ticket: &Ticket, filtros: &Filtros) -> bool {
 // ---------------------------------------------------------------------------
 
 /// Mueve el ticket a otro estado y deja el evento.
-pub fn mover(
+pub async fn mover(
     store: &Store,
     ticket: &Ticket,
     destino: &str,
@@ -1103,18 +1132,20 @@ pub fn mover(
     note: &str,
 ) -> Result<(), String> {
     let kind = codigo_de_transicion(&ticket.state, destino)?;
-    escribir_evento(store, ticket, kind, destino, actor, note, &[]).map(|_| ())
+    escribir_evento(store, ticket, kind, destino, actor, note, &[])
+        .await
+        .map(|_| ())
 }
 
 /// Publica una versión nueva del contrato: solo el OAS.
-pub fn nueva_version(
+pub async fn nueva_version(
     store: &Store,
     ticket: &Ticket,
     contract: &str,
     actor: &Actor,
     note: &str,
 ) -> Result<(i64, String), String> {
-    let (version, hash) = guardar_contrato(store, ticket, contract, actor, note)?;
+    let (version, hash) = guardar_contrato(store, ticket, contract, actor, note).await?;
     let mut con_version = ticket.clone();
     con_version.version = version;
     con_version.contract_hash = hash.clone();
@@ -1126,12 +1157,13 @@ pub fn nueva_version(
         actor,
         note,
         &[],
-    )?;
+    )
+    .await?;
     Ok((version, hash))
 }
 
 /// Un comentario: no toca el contrato.
-pub fn comentario(
+pub async fn comentario(
     store: &Store,
     ticket: &Ticket,
     actor: &Actor,
@@ -1146,13 +1178,14 @@ pub fn comentario(
         note,
         &[],
     )
+    .await
 }
 
 /// Anota un bloqueo y devuelve el id del evento: es lo que lo identifica.
 ///
 /// El bloqueo parcial deja el ticket en `IN_PROGRESS`: la parte afectada se
 /// anota y el ejecutor sigue con el resto. El total lo manda a `BLOCKED`.
-pub fn bloquear(
+pub async fn bloquear(
     store: &Store,
     ticket: &Ticket,
     actor: &Actor,
@@ -1164,7 +1197,7 @@ pub fn bloquear(
     } else {
         ticket.state.clone()
     };
-    escribir_evento(store, ticket, "ticket_blocked", &estado, actor, note, &[])
+    escribir_evento(store, ticket, "ticket_blocked", &estado, actor, note, &[]).await
 }
 
 /// El bloqueo queda resuelto.
@@ -1172,14 +1205,14 @@ pub fn bloquear(
 /// El evento de levantamiento referencia el del bloqueo. Si el ticket estaba
 /// `BLOCKED`, sigue en `IN_PROGRESS`: el bloqueo total se levanta con el
 /// ticket.
-pub fn resolver_bloqueo(
+pub async fn resolver_bloqueo(
     store: &Store,
     ticket: &Ticket,
     bloqueado: &str,
     actor: &Actor,
 ) -> Result<(), String> {
     let entity_id = format!("ticket:{}", ticket.id);
-    let eventos = eventos_de(store, &entity_id)?;
+    let eventos = eventos_de(store, &entity_id).await?;
     let existe = eventos.iter().any(|evento| {
         evento.kind == "ticket_blocked"
             && evento.id == bloqueado
@@ -1206,7 +1239,8 @@ pub fn resolver_bloqueo(
         actor,
         &format!("el bloqueo {bloqueado} está resuelto"),
         &[("block_id", Value::from(bloqueado))],
-    )?;
+    )
+    .await?;
     Ok(())
 }
 
@@ -1214,7 +1248,7 @@ pub fn resolver_bloqueo(
 ///
 /// Los tres valores son los de la skill `cierre`: `aprobado`,
 /// `aprobado con reparos` y `rechazado`.
-pub fn veredicto(
+pub async fn veredicto(
     store: &Store,
     ticket: &Ticket,
     actor: &Actor,
@@ -1230,12 +1264,13 @@ pub fn veredicto(
         note,
         &[("verdict", Value::from(verdict))],
     )
+    .await
 }
 
 /// La unificación: el duplicado queda en `CANCELLED` y dice en cuál quedó.
 ///
 /// El ticket que sobrevive no se toca: solo cambia el que se unifica.
-pub fn unificar(
+pub async fn unificar(
     store: &Store,
     ticket: &Ticket,
     actor: &Actor,
@@ -1251,12 +1286,13 @@ pub fn unificar(
         note,
         &[("merged_into", Value::from(hasta))],
     )
+    .await
 }
 
 /// El ticket bloqueado queda esperando al que lo destraba.
 ///
 /// El bloqueo es un evento del ticket bloqueado, con el id del que bloquea.
-pub fn esperar_a(
+pub async fn esperar_a(
     store: &Store,
     bloqueado: &Ticket,
     bloqueador: &Ticket,
@@ -1272,20 +1308,21 @@ pub fn esperar_a(
         note,
         &[("block_id", Value::from(bloqueador.id.clone()))],
     )
+    .await
 }
 
 /// La pareja del bloqueo: el bloqueado espera y el bloqueador lo declara.
 ///
 /// Cada lado queda en su propio log: el bloqueado con el evento del
 /// bloqueo, el bloqueador con la lista de lo que bloquea.
-pub fn bloquear_por(
+pub async fn bloquear_por(
     store: &Store,
     bloqueado: &Ticket,
     bloqueador: &Ticket,
     actor: &Actor,
     note: &str,
 ) -> Result<(), String> {
-    esperar_a(store, bloqueado, bloqueador, actor, note)?;
+    esperar_a(store, bloqueado, bloqueador, actor, note).await?;
     escribir_evento(
         store,
         bloqueador,
@@ -1294,14 +1331,15 @@ pub fn bloquear_por(
         actor,
         note,
         &[("blocks", json!([bloqueado.id.clone()]))],
-    )?;
+    )
+    .await?;
     Ok(())
 }
 
 /// El bloqueo por relación se levanta.
 ///
 /// El bloqueado deja de esperar y el bloqueador deja de bloquearlo.
-pub fn desbloquear_por(
+pub async fn desbloquear_por(
     store: &Store,
     bloqueado: &Ticket,
     bloqueador: &Ticket,
@@ -1316,7 +1354,8 @@ pub fn desbloquear_por(
         actor,
         note,
         &[("block_id", Value::from(bloqueador.id.clone()))],
-    )?;
+    )
+    .await?;
     escribir_evento(
         store,
         bloqueador,
@@ -1325,7 +1364,8 @@ pub fn desbloquear_por(
         actor,
         note,
         &[("unblocks", json!([bloqueado.id.clone()]))],
-    )?;
+    )
+    .await?;
     Ok(())
 }
 
@@ -1340,15 +1380,15 @@ pub fn desbloquear_por(
 /// segundo `INSERT` falle en una sola sentencia, en SQLite y en Turso. El
 /// que pierde el `INSERT` no escribe el evento, y el que entra después
 /// encuentra el estado ya movido en el log.
-pub fn tomar(store: &Store, ticket: &Ticket, actor: &Actor) -> Result<(), String> {
+pub async fn tomar(store: &Store, ticket: &Ticket, actor: &Actor) -> Result<(), String> {
     // El estado manda: quien entra después del take lo encuentra movido.
-    if let Some(actual) = get(store, &ticket.id)? {
+    if let Some(actual) = get(store, &ticket.id).await? {
         if actual.state != "READY" {
             return Err("el ticket ya lo tomó otro".to_string());
         }
     }
     let identidad = actor.identidad();
-    insertar_guarda(store, &ticket.id, &identidad, &actor.role)?;
+    insertar_guarda(store, &ticket.id, &identidad, &actor.role).await?;
     let asignado = Value::from(identidad.clone());
     match escribir_evento(
         store,
@@ -1358,21 +1398,27 @@ pub fn tomar(store: &Store, ticket: &Ticket, actor: &Actor) -> Result<(), String
         actor,
         "tomado",
         &[("assignee", asignado)],
-    ) {
+    )
+    .await
+    {
         Ok(_) => {
             // La guarda sale: el log ya tiene al responsable y no queda copia.
-            store.execute(
-                "DELETE FROM ticket_claims WHERE ticket_id = ?",
-                &[Value::from(ticket.id.clone())],
-            )?;
-            actualizar_asignado(store, ticket, &identidad)?;
+            store
+                .execute(
+                    "DELETE FROM ticket_claims WHERE ticket_id = ?",
+                    &[Value::from(ticket.id.clone())],
+                )
+                .await?;
+            actualizar_asignado(store, ticket, &identidad).await?;
             Ok(())
         }
         Err(message) => {
-            let _ = store.execute(
-                "DELETE FROM ticket_claims WHERE ticket_id = ?",
-                &[Value::from(ticket.id.clone())],
-            );
+            let _ = store
+                .execute(
+                    "DELETE FROM ticket_claims WHERE ticket_id = ?",
+                    &[Value::from(ticket.id.clone())],
+                )
+                .await;
             Err(message)
         }
     }
@@ -1393,14 +1439,15 @@ pub const PLAZO_DE_LA_GUARDA_MS: u64 = 5 * 60 * 1000;
 /// borrarla. La huérfana es vieja —más de `PLAZO_DE_LA_GUARDA_MS`— y entonces
 /// se borra y se reintenta el `INSERT` una vez. La viva bloquea: el error es
 /// el de verdad, "el ticket ya lo tomó otro".
-fn insertar_guarda(
+async fn insertar_guarda(
     store: &Store,
     ticket_id: &str,
     identidad: &str,
     rol: &str,
 ) -> Result<(), String> {
-    let insertar = || -> Result<(), String> {
-        store.execute(
+    let insertar =
+        async || -> Result<(), String> {
+            store.execute(
             "INSERT INTO ticket_claims (ticket_id, assignee, actor, at) VALUES (?, ?, ?, ?)",
             &[
                 Value::from(ticket_id.to_string()),
@@ -1408,9 +1455,9 @@ fn insertar_guarda(
                 Value::from(rol.to_string()),
                 Value::from(super::store::timestamp()),
             ],
-        )
-    };
-    match insertar() {
+        ).await
+        };
+    match insertar().await {
         Ok(()) => Ok(()),
         Err(message) => {
             let baja = message.to_lowercase();
@@ -1418,7 +1465,7 @@ fn insertar_guarda(
                 return Err(message);
             }
             // La fila existe: ¿es una guarda viva o una huérfana?
-            let at = at_de_la_guarda(store, ticket_id)?;
+            let at = at_de_la_guarda(store, ticket_id).await?;
             let huérfana = match &at {
                 Some(at) => guarda_es_vieja(at),
                 // La fila se fue entre el INSERT y la lectura: se reintenta.
@@ -1428,11 +1475,13 @@ fn insertar_guarda(
                 return Err("el ticket ya lo tomó otro".to_string());
             }
             // Guarda huérfana: se borra y se reintenta una vez.
-            store.execute(
-                "DELETE FROM ticket_claims WHERE ticket_id = ?",
-                &[Value::from(ticket_id.to_string())],
-            )?;
-            match insertar() {
+            store
+                .execute(
+                    "DELETE FROM ticket_claims WHERE ticket_id = ?",
+                    &[Value::from(ticket_id.to_string())],
+                )
+                .await?;
+            match insertar().await {
                 Ok(()) => Ok(()),
                 Err(message) => {
                     let baja = message.to_lowercase();
@@ -1447,11 +1496,13 @@ fn insertar_guarda(
 }
 
 /// El `at` de la fila de la guarda, si está.
-fn at_de_la_guarda(store: &Store, ticket_id: &str) -> Result<Option<String>, String> {
-    let filas = store.query(
-        "SELECT at FROM ticket_claims WHERE ticket_id = ?",
-        &[Value::from(ticket_id.to_string())],
-    )?;
+async fn at_de_la_guarda(store: &Store, ticket_id: &str) -> Result<Option<String>, String> {
+    let filas = store
+        .query(
+            "SELECT at FROM ticket_claims WHERE ticket_id = ?",
+            &[Value::from(ticket_id.to_string())],
+        )
+        .await?;
     Ok(filas
         .first()
         .and_then(|fila| fila[0].as_str().map(|at| at.to_string())))
@@ -1475,9 +1526,9 @@ fn guarda_es_vieja(at: &str) -> bool {
 }
 
 /// El asignado del ticket queda en la entidad: es su atributo.
-fn actualizar_asignado(store: &Store, ticket: &Ticket, assignee: &str) -> Result<(), String> {
+async fn actualizar_asignado(store: &Store, ticket: &Ticket, assignee: &str) -> Result<(), String> {
     let entity_id = format!("ticket:{}", ticket.id);
-    let Some(entidad) = entidad(store, &entity_id)? else {
+    let Some(entidad) = entidad(store, &entity_id).await? else {
         return Ok(());
     };
     let mut features = entidad.features.clone();
@@ -1487,10 +1538,12 @@ fn actualizar_asignado(store: &Store, ticket: &Ticket, assignee: &str) -> Result
     if let Some(atributos) = features.as_object_mut() {
         atributos.insert("assignee".to_string(), Value::from(assignee));
     }
-    store.execute(
-        "UPDATE entities SET feature_json = ? WHERE entity_id = ?",
-        &[Value::from(features.to_string()), Value::from(entity_id)],
-    )?;
+    store
+        .execute(
+            "UPDATE entities SET feature_json = ? WHERE entity_id = ?",
+            &[Value::from(features.to_string()), Value::from(entity_id)],
+        )
+        .await?;
     Ok(())
 }
 
@@ -1535,13 +1588,13 @@ mod tests {
     use super::*;
 
     /// Una base de prueba, en un archivo temporal.
-    fn base(nombre: &str) -> Store {
+    async fn base(nombre: &str) -> Store {
         let path = std::env::temp_dir().join(format!(
             "docs-tickets-{nombre}-{}.db",
             crate::domain::store::unique()
         ));
         let store = Store::open(&path.to_string_lossy()).expect("no se pudo abrir la base");
-        store.migrate().expect("no se pudo crear el esquema");
+        store.migrate().await.expect("no se pudo crear el esquema");
         store
     }
 
@@ -1579,160 +1632,225 @@ mod tests {
 
     #[test]
     fn el_ticket_se_crea_como_entidad_y_con_su_primer_evento() {
-        let store = base("crear");
-        let ticket = ticket("T-001");
-        crear(&store, &ticket, "el contrato", &cag(), &[]).expect("no se pudo crear");
+        crate::bloquear(async {
+            let store = base("crear").await;
+            let ticket = ticket("T-001");
+            crear(&store, &ticket, "el contrato", &cag(), &[])
+                .await
+                .expect("no se pudo crear");
 
-        let entidad = entidad(&store, "ticket:T-001")
-            .expect("no se pudo leer")
-            .expect("no está");
-        assert_eq!(entidad.kind, "ticket");
-        assert_eq!(entidad.name, "algo");
-        assert_eq!(texto_de(&entidad.features, "role"), "developer");
+            let entidad = entidad(&store, "ticket:T-001")
+                .await
+                .expect("no se pudo leer")
+                .expect("no está");
+            assert_eq!(entidad.kind, "ticket");
+            assert_eq!(entidad.name, "algo");
+            assert_eq!(texto_de(&entidad.features, "role"), "developer");
 
-        let guardado = get(&store, "T-001")
-            .expect("no se pudo leer")
-            .expect("no está");
-        assert_eq!(guardado.state, "DRAFT");
-        assert_eq!(guardado.version, 1);
-        assert_eq!(guardado.contract_hash, ticket.contract_hash);
+            let guardado = get(&store, "T-001")
+                .await
+                .expect("no se pudo leer")
+                .expect("no está");
+            assert_eq!(guardado.state, "DRAFT");
+            assert_eq!(guardado.version, 1);
+            assert_eq!(guardado.contract_hash, ticket.contract_hash);
 
-        let eventos = eventos_de(&store, "ticket:T-001").expect("no se pudo leer");
-        assert_eq!(eventos.len(), 1);
-        assert_eq!(eventos[0].kind, "ticket_opened");
-        assert_eq!(eventos[0].state, "DRAFT");
-        assert_eq!(eventos[0].ref_doc, "ticket:T-001@v1");
+            let eventos = eventos_de(&store, "ticket:T-001")
+                .await
+                .expect("no se pudo leer");
+            assert_eq!(eventos.len(), 1);
+            assert_eq!(eventos[0].kind, "ticket_opened");
+            assert_eq!(eventos[0].state, "DRAFT");
+            assert_eq!(eventos[0].ref_doc, "ticket:T-001@v1");
+        })
     }
 
     #[test]
     fn el_estado_se_plega_del_log_y_no_de_la_entidad() {
-        let store = base("plegar");
-        let ticket = ticket("T-001");
-        crear(&store, &ticket, "el contrato", &cag(), &[]).expect("no se pudo crear");
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
+        crate::bloquear(async {
+            let store = base("plegar").await;
+            let ticket = ticket("T-001");
+            crear(&store, &ticket, "el contrato", &cag(), &[])
+                .await
+                .expect("no se pudo crear");
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
 
-        mover(&store, &guardado, "APPROVED", &cag(), "aprobado").expect("no se pudo mover");
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
-        assert_eq!(guardado.state, "APPROVED");
+            mover(&store, &guardado, "APPROVED", &cag(), "aprobado")
+                .await
+                .expect("no se pudo mover");
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
+            assert_eq!(guardado.state, "APPROVED");
 
-        // La entidad no tiene estado: el estado sale del último evento.
-        let entidad = entidad(&store, "ticket:T-001")
-            .expect("lee")
-            .expect("existe");
-        assert!(entidad.features.get("state").is_none());
+            // La entidad no tiene estado: el estado sale del último evento.
+            let entidad = entidad(&store, "ticket:T-001")
+                .await
+                .expect("lee")
+                .expect("existe");
+            assert!(entidad.features.get("state").is_none());
+        })
     }
 
     #[test]
     fn el_estado_anterior_se_guarda_cuando_pide_informacion() {
-        let store = base("needs-info");
-        let ticket = ticket("T-001");
-        crear(&store, &ticket, "el contrato", &cag(), &[]).expect("no se pudo crear");
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
-        mover(&store, &guardado, "NEEDS_INFO", &cag(), "falta un dato").expect("no se pudo mover");
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
-        assert_eq!(guardado.state, "NEEDS_INFO");
-        assert_eq!(guardado.state_before, "DRAFT");
+        crate::bloquear(async {
+            let store = base("needs-info").await;
+            let ticket = ticket("T-001");
+            crear(&store, &ticket, "el contrato", &cag(), &[])
+                .await
+                .expect("no se pudo crear");
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
+            mover(&store, &guardado, "NEEDS_INFO", &cag(), "falta un dato")
+                .await
+                .expect("no se pudo mover");
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
+            assert_eq!(guardado.state, "NEEDS_INFO");
+            assert_eq!(guardado.state_before, "DRAFT");
+        })
     }
 
     #[test]
     fn la_version_nueva_cambia_el_hash_y_la_otra_no() {
-        let store = base("version");
-        let ticket = ticket("T-001");
-        crear(&store, &ticket, "el contrato", &cag(), &[]).expect("no se pudo crear");
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
-        let (version, hash) = nueva_version(&store, &guardado, "otro contrato", &cag(), "cambio")
-            .expect("no se pudo versionar");
-        assert_eq!(version, 2);
-        assert_ne!(hash, guardado.contract_hash);
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
-        assert_eq!(guardado.version, 2);
-        assert_eq!(guardado.contract_hash, hash);
-        // El mismo contrato no crea versión.
-        assert!(nueva_version(&store, &guardado, "otro contrato", &cag(), "nada").is_err());
+        crate::bloquear(async {
+            let store = base("version").await;
+            let ticket = ticket("T-001");
+            crear(&store, &ticket, "el contrato", &cag(), &[])
+                .await
+                .expect("no se pudo crear");
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
+            let (version, hash) =
+                nueva_version(&store, &guardado, "otro contrato", &cag(), "cambio")
+                    .await
+                    .expect("no se pudo versionar");
+            assert_eq!(version, 2);
+            assert_ne!(hash, guardado.contract_hash);
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
+            assert_eq!(guardado.version, 2);
+            assert_eq!(guardado.contract_hash, hash);
+            // El mismo contrato no crea versión.
+            assert!(
+                nueva_version(&store, &guardado, "otro contrato", &cag(), "nada")
+                    .await
+                    .is_err()
+            );
+        })
     }
 
     #[test]
     fn el_bloqueo_parcial_no_mueve_el_ticket_y_el_total_si() {
-        let store = base("bloqueo");
-        let ticket = ticket("T-001");
-        crear(&store, &ticket, "el contrato", &cag(), &[]).expect("no se pudo crear");
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
+        crate::bloquear(async {
+            let store = base("bloqueo").await;
+            let ticket = ticket("T-001");
+            crear(&store, &ticket, "el contrato", &cag(), &[])
+                .await
+                .expect("no se pudo crear");
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
 
-        let parcial = bloquear(&store, &guardado, &cag(), "falta la clave", false)
-            .expect("no se pudo bloquear");
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
-        assert_eq!(guardado.state, "DRAFT");
+            let parcial = bloquear(&store, &guardado, &cag(), "falta la clave", false)
+                .await
+                .expect("no se pudo bloquear");
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
+            assert_eq!(guardado.state, "DRAFT");
 
-        let total = bloquear(&store, &guardado, &cag(), "no hay red", true).expect("no se pudo");
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
-        assert_eq!(guardado.state, "BLOCKED");
+            let total = bloquear(&store, &guardado, &cag(), "no hay red", true)
+                .await
+                .expect("no se pudo");
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
+            assert_eq!(guardado.state, "BLOCKED");
 
-        // Los bloqueos activos son los que no tienen su levantamiento.
-        let activos = bloqueos(&store, "T-001").expect("lee");
-        assert_eq!(activos.len(), 2);
-        resolver_bloqueo(&store, &guardado, &parcial, &cag()).expect("no se pudo resolver");
-        let activos = bloqueos(&store, "T-001").expect("lee");
-        assert_eq!(activos.len(), 1);
-        assert_eq!(activos[0].id, total);
+            // Los bloqueos activos son los que no tienen su levantamiento.
+            let activos = bloqueos(&store, "T-001").await.expect("lee");
+            assert_eq!(activos.len(), 2);
+            resolver_bloqueo(&store, &guardado, &parcial, &cag())
+                .await
+                .expect("no se pudo resolver");
+            let activos = bloqueos(&store, "T-001").await.expect("lee");
+            assert_eq!(activos.len(), 1);
+            assert_eq!(activos[0].id, total);
+        })
     }
 
     #[test]
     fn dos_personas_no_toman_el_mismo_ticket() {
-        let store = base("tomar");
-        let ticket = ticket("T-001");
-        crear(&store, &ticket, "el contrato", &cag(), &[]).expect("no se pudo crear");
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
-        mover(&store, &guardado, "APPROVED", &cag(), "aprobado").expect("no se pudo mover");
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
-        mover(&store, &guardado, "READY", &cag(), "listo").expect("no se pudo mover");
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
+        crate::bloquear(async {
+            let store = base("tomar").await;
+            let ticket = ticket("T-001");
+            crear(&store, &ticket, "el contrato", &cag(), &[])
+                .await
+                .expect("no se pudo crear");
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
+            mover(&store, &guardado, "APPROVED", &cag(), "aprobado")
+                .await
+                .expect("no se pudo mover");
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
+            mover(&store, &guardado, "READY", &cag(), "listo")
+                .await
+                .expect("no se pudo mover");
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
 
-        let uno = Actor {
-            role: "cag".to_string(),
-            id: Some("111".to_string()),
-            work_role: None,
-        };
-        let dos = Actor {
-            role: "cag".to_string(),
-            id: Some("222".to_string()),
-            work_role: None,
-        };
-        tomar(&store, &guardado, &uno).expect("no se pudo tomar");
-        let error = tomar(&store, &guardado, &dos).expect_err("no se puede tomar dos veces");
-        assert!(error.contains("ya lo tomó"), "{error}");
+            let uno = Actor {
+                role: "cag".to_string(),
+                id: Some("111".to_string()),
+                work_role: None,
+            };
+            let dos = Actor {
+                role: "cag".to_string(),
+                id: Some("222".to_string()),
+                work_role: None,
+            };
+            tomar(&store, &guardado, &uno)
+                .await
+                .expect("no se pudo tomar");
+            let error = tomar(&store, &guardado, &dos)
+                .await
+                .expect_err("no se puede tomar dos veces");
+            assert!(error.contains("ya lo tomó"), "{error}");
 
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
-        assert_eq!(guardado.state, "IN_PROGRESS");
-        assert_eq!(guardado.assignee, "111");
-        let eventos = eventos_de(&store, "ticket:T-001").expect("lee");
-        assert_eq!(
-            eventos.iter().filter(|e| e.kind == "ticket_taken").count(),
-            1
-        );
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
+            assert_eq!(guardado.state, "IN_PROGRESS");
+            assert_eq!(guardado.assignee, "111");
+            let eventos = eventos_de(&store, "ticket:T-001").await.expect("lee");
+            assert_eq!(
+                eventos.iter().filter(|e| e.kind == "ticket_taken").count(),
+                1
+            );
+        })
     }
 
     #[test]
     fn el_catalogo_tiene_los_codigos_del_ciclo_de_vida() {
-        let store = base("catalogo");
-        for (code, _) in CATALOGO {
-            let rows = store
-                .query(
-                    "SELECT class FROM catalog WHERE code = ?",
-                    &[Value::from(*code)],
-                )
-                .expect("no se pudo leer");
-            assert!(!rows.is_empty(), "falta el código {code}");
-            assert_eq!(rows[0][0].as_str().unwrap_or_default(), "productivity");
-        }
+        crate::bloquear(async {
+            let store = base("catalogo").await;
+            for (code, _) in CATALOGO {
+                let rows = store
+                    .query(
+                        "SELECT class FROM catalog WHERE code = ?",
+                        &[Value::from(*code)],
+                    )
+                    .await
+                    .expect("no se pudo leer");
+                assert!(!rows.is_empty(), "falta el código {code}");
+                assert_eq!(rows[0][0].as_str().unwrap_or_default(), "productivity");
+            }
+        })
     }
 
     #[test]
     fn los_ids_siguen_la_serie() {
-        let store = base("ids");
-        assert_eq!(siguiente_id(&store).expect("no se pudo calcular"), "T-001");
-        let ticket = ticket("T-001");
-        crear(&store, &ticket, "el contrato", &cag(), &[]).expect("no se pudo crear");
-        assert_eq!(siguiente_id(&store).expect("no se pudo calcular"), "T-002");
+        crate::bloquear(async {
+            let store = base("ids").await;
+            assert_eq!(
+                siguiente_id(&store).await.expect("no se pudo calcular"),
+                "T-001"
+            );
+            let ticket = ticket("T-001");
+            crear(&store, &ticket, "el contrato", &cag(), &[])
+                .await
+                .expect("no se pudo crear");
+            assert_eq!(
+                siguiente_id(&store).await.expect("no se pudo calcular"),
+                "T-002"
+            );
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -1741,82 +1859,120 @@ mod tests {
 
     #[test]
     fn el_roster_se_escribe_como_entidades_del_core() {
-        let store = base("roster");
-        upsert_persona(&store, "111", "Ana", "developer", Some("core")).expect("no se pudo");
-        upsert_proyecto(&store, "alpha", "Proyecto Alpha", Some("111"), Some("c1"))
-            .expect("no se pudo");
-        upsert_equipo(&store, "core", "Equipo Core", Some("111")).expect("no se pudo");
+        crate::bloquear(async {
+            let store = base("roster").await;
+            upsert_persona(&store, "111", "Ana", "developer", Some("core"))
+                .await
+                .expect("no se pudo");
+            upsert_proyecto(&store, "alpha", "Proyecto Alpha", Some("111"), Some("c1"))
+                .await
+                .expect("no se pudo");
+            upsert_equipo(&store, "core", "Equipo Core", Some("111"))
+                .await
+                .expect("no se pudo");
 
-        let persona = entidad(&store, "worker:111")
-            .expect("lee")
-            .expect("no está");
-        assert_eq!(persona.kind, "worker");
-        assert_eq!(persona.name, "Ana");
-        assert_eq!(texto_de(&persona.features, "discord_id"), "111");
-        assert_eq!(texto_de(&persona.features, "role"), "developer");
-        assert_eq!(texto_de(&persona.features, "team"), "core");
+            let persona = entidad(&store, "worker:111")
+                .await
+                .expect("lee")
+                .expect("no está");
+            assert_eq!(persona.kind, "worker");
+            assert_eq!(persona.name, "Ana");
+            assert_eq!(texto_de(&persona.features, "discord_id"), "111");
+            assert_eq!(texto_de(&persona.features, "role"), "developer");
+            assert_eq!(texto_de(&persona.features, "team"), "core");
 
-        let proyecto = entidad(&store, "project:alpha")
-            .expect("lee")
-            .expect("no está");
-        assert_eq!(proyecto.kind, "project");
-        assert_eq!(texto_de(&proyecto.features, "discord_channel_id"), "c1");
-        assert_eq!(texto_de(&proyecto.features, "po"), "111");
-        assert!(lista_de(&proyecto.features, "members").is_empty());
+            let proyecto = entidad(&store, "project:alpha")
+                .await
+                .expect("lee")
+                .expect("no está");
+            assert_eq!(proyecto.kind, "project");
+            assert_eq!(texto_de(&proyecto.features, "discord_channel_id"), "c1");
+            assert_eq!(texto_de(&proyecto.features, "po"), "111");
+            assert!(lista_de(&proyecto.features, "members").is_empty());
 
-        let equipo = entidad(&store, "team:core").expect("lee").expect("no está");
-        assert_eq!(equipo.kind, "team");
-        assert_eq!(texto_de(&equipo.features, "lead"), "111");
+            let equipo = entidad(&store, "team:core")
+                .await
+                .expect("lee")
+                .expect("no está");
+            assert_eq!(equipo.kind, "team");
+            assert_eq!(texto_de(&equipo.features, "lead"), "111");
 
-        // El roster se lee como el runtime lo lee.
-        let persona = persona_por_discord(&store, "111")
-            .expect("lee")
-            .expect("no está");
-        assert_eq!(persona.rol, "developer");
-        assert_eq!(persona.equipo, "core");
-        let proyectos = proyectos(&store).expect("lee");
-        assert_eq!(proyectos.len(), 1);
-        assert_eq!(proyectos[0].id, "alpha");
-        assert_eq!(proyectos[0].po, "111");
+            // El roster se lee como el runtime lo lee.
+            let persona = persona_por_discord(&store, "111")
+                .await
+                .expect("lee")
+                .expect("no está");
+            assert_eq!(persona.rol, "developer");
+            assert_eq!(persona.equipo, "core");
+            let proyectos = proyectos(&store).await.expect("lee");
+            assert_eq!(proyectos.len(), 1);
+            assert_eq!(proyectos[0].id, "alpha");
+            assert_eq!(proyectos[0].po, "111");
+        })
     }
 
     #[test]
     fn el_miembro_se_agrega_y_se_saca_con_el_json_entero() {
-        let store = base("miembros");
-        upsert_persona(&store, "111", "Ana", "developer", None).expect("no se pudo");
-        upsert_persona(&store, "222", "Beto", "qa", None).expect("no se pudo");
-        upsert_proyecto(&store, "alpha", "Alpha", None, None).expect("no se pudo");
-        upsert_equipo(&store, "core", "Core", None).expect("no se pudo");
+        crate::bloquear(async {
+            let store = base("miembros").await;
+            upsert_persona(&store, "111", "Ana", "developer", None)
+                .await
+                .expect("no se pudo");
+            upsert_persona(&store, "222", "Beto", "qa", None)
+                .await
+                .expect("no se pudo");
+            upsert_proyecto(&store, "alpha", "Alpha", None, None)
+                .await
+                .expect("no se pudo");
+            upsert_equipo(&store, "core", "Core", None)
+                .await
+                .expect("no se pudo");
 
-        miembro_de_proyecto(&store, "alpha", "111", false).expect("no se pudo agregar");
-        miembro_de_proyecto(&store, "alpha", "222", false).expect("no se pudo agregar");
-        let proyecto = entidad(&store, "project:alpha")
-            .expect("lee")
-            .expect("no está");
-        assert_eq!(
-            lista_de(&proyecto.features, "members"),
-            vec!["111".to_string(), "222".to_string()]
-        );
+            miembro_de_proyecto(&store, "alpha", "111", false)
+                .await
+                .expect("no se pudo agregar");
+            miembro_de_proyecto(&store, "alpha", "222", false)
+                .await
+                .expect("no se pudo agregar");
+            let proyecto = entidad(&store, "project:alpha")
+                .await
+                .expect("lee")
+                .expect("no está");
+            assert_eq!(
+                lista_de(&proyecto.features, "members"),
+                vec!["111".to_string(), "222".to_string()]
+            );
 
-        // Sacar a uno reescribe la lista entera: no queda el que estaba.
-        miembro_de_proyecto(&store, "alpha", "111", true).expect("no se pudo sacar");
-        let proyecto = entidad(&store, "project:alpha")
-            .expect("lee")
-            .expect("no está");
-        assert_eq!(
-            lista_de(&proyecto.features, "members"),
-            vec!["222".to_string()]
-        );
+            // Sacar a uno reescribe la lista entera: no queda el que estaba.
+            miembro_de_proyecto(&store, "alpha", "111", true)
+                .await
+                .expect("no se pudo sacar");
+            let proyecto = entidad(&store, "project:alpha")
+                .await
+                .expect("lee")
+                .expect("no está");
+            assert_eq!(
+                lista_de(&proyecto.features, "members"),
+                vec!["222".to_string()]
+            );
 
-        miembro_de_equipo(&store, "core", "111", false).expect("no se pudo agregar");
-        let equipo = entidad(&store, "team:core").expect("lee").expect("no está");
-        assert_eq!(
-            lista_de(&equipo.features, "members"),
-            vec!["111".to_string()]
-        );
+            miembro_de_equipo(&store, "core", "111", false)
+                .await
+                .expect("no se pudo agregar");
+            let equipo = entidad(&store, "team:core")
+                .await
+                .expect("lee")
+                .expect("no está");
+            assert_eq!(
+                lista_de(&equipo.features, "members"),
+                vec!["111".to_string()]
+            );
 
-        // Un proyecto que no está no se inventa.
-        assert!(miembro_de_proyecto(&store, "beta", "111", false).is_err());
+            // Un proyecto que no está no se inventa.
+            assert!(miembro_de_proyecto(&store, "beta", "111", false)
+                .await
+                .is_err());
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -1825,163 +1981,214 @@ mod tests {
 
     #[test]
     fn el_veredicto_se_escribe_y_no_mueve_el_estado() {
-        let store = base("veredicto");
-        let ticket = ticket("T-001");
-        crear(&store, &ticket, "el contrato", &cag(), &[]).expect("no se pudo crear");
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
-        veredicto(
-            &store,
-            &guardado,
-            &cag(),
-            "aprobado con reparos",
-            "falta la prueba",
-        )
-        .expect("no se pudo veredicto");
+        crate::bloquear(async {
+            let store = base("veredicto").await;
+            let ticket = ticket("T-001");
+            crear(&store, &ticket, "el contrato", &cag(), &[])
+                .await
+                .expect("no se pudo crear");
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
+            veredicto(
+                &store,
+                &guardado,
+                &cag(),
+                "aprobado con reparos",
+                "falta la prueba",
+            )
+            .await
+            .expect("no se pudo veredicto");
 
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
-        assert_eq!(guardado.state, "DRAFT");
-        assert_eq!(guardado.verdict, "aprobado con reparos");
-        let eventos = eventos_de(&store, "ticket:T-001").expect("lee");
-        let ultimo = eventos.last().expect("no hay evento");
-        assert_eq!(ultimo.kind, "ticket_verdict");
-        assert_eq!(
-            texto_de(&ultimo.features, "verdict"),
-            "aprobado con reparos"
-        );
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
+            assert_eq!(guardado.state, "DRAFT");
+            assert_eq!(guardado.verdict, "aprobado con reparos");
+            let eventos = eventos_de(&store, "ticket:T-001").await.expect("lee");
+            let ultimo = eventos.last().expect("no hay evento");
+            assert_eq!(ultimo.kind, "ticket_verdict");
+            assert_eq!(
+                texto_de(&ultimo.features, "verdict"),
+                "aprobado con reparos"
+            );
+        })
     }
 
     #[test]
     fn la_unificacion_cancela_el_duplicado_y_deja_intacto_el_que_sobrevive() {
-        let store = base("unificar");
-        let duplicado = ticket("T-001");
-        crear(&store, &duplicado, "el contrato", &cag(), &[]).expect("no se pudo crear");
-        let otro = ticket("T-002");
-        crear(&store, &otro, "el contrato", &cag(), &[]).expect("no se pudo crear");
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
-        unificar(&store, &guardado, &cag(), "T-002", "duplicado").expect("no se pudo unificar");
+        crate::bloquear(async {
+            let store = base("unificar").await;
+            let duplicado = ticket("T-001");
+            crear(&store, &duplicado, "el contrato", &cag(), &[])
+                .await
+                .expect("no se pudo crear");
+            let otro = ticket("T-002");
+            crear(&store, &otro, "el contrato", &cag(), &[])
+                .await
+                .expect("no se pudo crear");
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
+            unificar(&store, &guardado, &cag(), "T-002", "duplicado")
+                .await
+                .expect("no se pudo unificar");
 
-        let duplicado = get(&store, "T-001").expect("lee").expect("existe");
-        assert_eq!(duplicado.state, "CANCELLED");
-        let sobreviviente = get(&store, "T-002").expect("lee").expect("existe");
-        assert_eq!(sobreviviente.state, "DRAFT");
+            let duplicado = get(&store, "T-001").await.expect("lee").expect("existe");
+            assert_eq!(duplicado.state, "CANCELLED");
+            let sobreviviente = get(&store, "T-002").await.expect("lee").expect("existe");
+            assert_eq!(sobreviviente.state, "DRAFT");
 
-        let eventos = eventos_de(&store, "ticket:T-001").expect("lee");
-        let ultimo = eventos.last().expect("no hay evento");
-        assert_eq!(ultimo.kind, "ticket_merged");
-        assert_eq!(texto_de(&ultimo.features, "merged_into"), "T-002");
+            let eventos = eventos_de(&store, "ticket:T-001").await.expect("lee");
+            let ultimo = eventos.last().expect("no hay evento");
+            assert_eq!(ultimo.kind, "ticket_merged");
+            assert_eq!(texto_de(&ultimo.features, "merged_into"), "T-002");
+        })
     }
 
     #[test]
     fn la_relacion_de_bloqueo_deja_la_pareja_en_el_log() {
-        let store = base("relacion");
-        let bloqueado = ticket("T-001");
-        crear(&store, &bloqueado, "el contrato", &cag(), &[]).expect("no se pudo crear");
-        let bloqueador = ticket("T-002");
-        crear(&store, &bloqueador, "el contrato", &cag(), &[]).expect("no se pudo crear");
-        let uno = get(&store, "T-001").expect("lee").expect("existe");
-        let dos = get(&store, "T-002").expect("lee").expect("existe");
+        crate::bloquear(async {
+            let store = base("relacion").await;
+            let bloqueado = ticket("T-001");
+            crear(&store, &bloqueado, "el contrato", &cag(), &[])
+                .await
+                .expect("no se pudo crear");
+            let bloqueador = ticket("T-002");
+            crear(&store, &bloqueador, "el contrato", &cag(), &[])
+                .await
+                .expect("no se pudo crear");
+            let uno = get(&store, "T-001").await.expect("lee").expect("existe");
+            let dos = get(&store, "T-002").await.expect("lee").expect("existe");
 
-        bloquear_por(&store, &uno, &dos, &cag(), "falta la clave").expect("no se pudo bloquear");
+            bloquear_por(&store, &uno, &dos, &cag(), "falta la clave")
+                .await
+                .expect("no se pudo bloquear");
 
-        // El bloqueado espera, y su bloqueo dice quién lo bloquea.
-        let activos = bloqueos(&store, "T-001").expect("lee");
-        assert_eq!(activos.len(), 1);
-        assert_eq!(activos[0].block_id, "T-002");
-        assert_eq!(activos[0].note, "falta la clave");
+            // El bloqueado espera, y su bloqueo dice quién lo bloquea.
+            let activos = bloqueos(&store, "T-001").await.expect("lee");
+            assert_eq!(activos.len(), 1);
+            assert_eq!(activos[0].block_id, "T-002");
+            assert_eq!(activos[0].note, "falta la clave");
 
-        // El bloqueador declara lo que bloquea.
-        assert_eq!(
-            bloques_de(&store, "T-002").expect("lee"),
-            vec!["T-001".to_string()]
-        );
+            // El bloqueador declara lo que bloquea.
+            assert_eq!(
+                bloques_de(&store, "T-002").await.expect("lee"),
+                vec!["T-001".to_string()]
+            );
 
-        // El levantamiento limpia los dos lados.
-        desbloquear_por(&store, &uno, &dos, &cag(), "resuelto").expect("no se pudo");
-        assert!(bloqueos(&store, "T-001").expect("lee").is_empty());
-        assert!(bloques_de(&store, "T-002").expect("lee").is_empty());
+            // El levantamiento limpia los dos lados.
+            desbloquear_por(&store, &uno, &dos, &cag(), "resuelto")
+                .await
+                .expect("no se pudo");
+            assert!(bloqueos(&store, "T-001").await.expect("lee").is_empty());
+            assert!(bloques_de(&store, "T-002").await.expect("lee").is_empty());
+        })
     }
 
     #[test]
     fn la_guarda_del_tomar_es_transitoria() {
-        let store = base("guarda");
-        let ticket = ticket("T-001");
-        crear(&store, &ticket, "el contrato", &cag(), &[]).expect("no se pudo crear");
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
-        mover(&store, &guardado, "APPROVED", &cag(), "aprobado").expect("no se pudo mover");
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
-        mover(&store, &guardado, "READY", &cag(), "listo").expect("no se pudo mover");
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
+        crate::bloquear(async {
+            let store = base("guarda").await;
+            let ticket = ticket("T-001");
+            crear(&store, &ticket, "el contrato", &cag(), &[])
+                .await
+                .expect("no se pudo crear");
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
+            mover(&store, &guardado, "APPROVED", &cag(), "aprobado")
+                .await
+                .expect("no se pudo mover");
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
+            mover(&store, &guardado, "READY", &cag(), "listo")
+                .await
+                .expect("no se pudo mover");
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
 
-        let filas = |store: &Store| -> i64 {
-            store
-                .query("SELECT COUNT(*) FROM ticket_claims", &[])
-                .expect("no se pudo leer")[0][0]
-                .as_i64()
-                .unwrap_or_default()
-        };
-        assert_eq!(filas(&store), 0);
+            assert_eq!(filas(&store).await, 0);
 
-        tomar(&store, &guardado, &cag()).expect("no se pudo tomar");
+            tomar(&store, &guardado, &cag())
+                .await
+                .expect("no se pudo tomar");
 
-        // La fila sale con el evento: no queda copia del responsable.
-        assert_eq!(filas(&store), 0);
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
-        assert_eq!(guardado.state, "IN_PROGRESS");
-        assert_eq!(guardado.assignee, "cag");
+            // La fila sale con el evento: no queda copia del responsable.
+            assert_eq!(filas(&store).await, 0);
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
+            assert_eq!(guardado.state, "IN_PROGRESS");
+            assert_eq!(guardado.assignee, "cag");
+        })
+    }
+
+    /// Las filas de la guarda: cuántas quedan.
+    async fn filas(store: &Store) -> i64 {
+        store
+            .query("SELECT COUNT(*) FROM ticket_claims", &[])
+            .await
+            .expect("no se pudo leer")[0][0]
+            .as_i64()
+            .unwrap_or_default()
     }
 
     /// Un ticket `READY`, listo para ser tomado.
-    fn listo(store: &Store) -> Ticket {
+    async fn listo(store: &Store) -> Ticket {
         let ticket = ticket("T-001");
-        crear(store, &ticket, "el contrato", &cag(), &[]).expect("no se pudo crear");
-        let guardado = get(store, "T-001").expect("lee").expect("existe");
-        mover(store, &guardado, "APPROVED", &cag(), "aprobado").expect("no se pudo mover");
-        let guardado = get(store, "T-001").expect("lee").expect("existe");
-        mover(store, &guardado, "READY", &cag(), "listo").expect("no se pudo mover");
-        get(store, "T-001").expect("lee").expect("existe")
+        crear(store, &ticket, "el contrato", &cag(), &[])
+            .await
+            .expect("no se pudo crear");
+        let guardado = get(store, "T-001").await.expect("lee").expect("existe");
+        mover(store, &guardado, "APPROVED", &cag(), "aprobado")
+            .await
+            .expect("no se pudo mover");
+        let guardado = get(store, "T-001").await.expect("lee").expect("existe");
+        mover(store, &guardado, "READY", &cag(), "listo")
+            .await
+            .expect("no se pudo mover");
+        get(store, "T-001").await.expect("lee").expect("existe")
     }
 
     /// La guarda huérfana: la fila de un proceso que murió antes de borrarla.
-    fn sembrar_guarda(store: &Store, at: &str) {
+    async fn sembrar_guarda(store: &Store, at: &str) {
         store
             .execute(
                 "INSERT INTO ticket_claims (ticket_id, assignee, actor, at) VALUES ('T-001', 'cag', 'cag', ?)",
                 &[Value::from(at.to_string())],
-            )
+            ).await
             .expect("no se pudo sembrar la guarda");
     }
 
     #[test]
     fn una_guarda_vieja_se_limpia_y_el_take_continua() {
-        let store = base("guarda-vieja");
-        let guardado = listo(&store);
-        // La guarda tiene más de `PLAZO_DE_LA_GUARDA_MS`: está huérfana.
-        sembrar_guarda(&store, "2020-01-01T00:00:00.000Z");
+        crate::bloquear(async {
+            let store = base("guarda-vieja").await;
+            let guardado = listo(&store).await;
+            // La guarda tiene más de `PLAZO_DE_LA_GUARDA_MS`: está huérfana.
+            sembrar_guarda(&store, "2020-01-01T00:00:00.000Z").await;
 
-        tomar(&store, &guardado, &cag()).expect("la guarda vieja no bloqueó el take");
+            tomar(&store, &guardado, &cag())
+                .await
+                .expect("la guarda vieja no bloqueó el take");
 
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
-        assert_eq!(guardado.state, "IN_PROGRESS");
-        let filas = store
-            .query("SELECT COUNT(*) FROM ticket_claims", &[])
-            .expect("no se pudo leer")[0][0]
-            .as_i64()
-            .unwrap_or_default();
-        assert_eq!(filas, 0, "la guarda huérfana no queda en la base");
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
+            assert_eq!(guardado.state, "IN_PROGRESS");
+            let filas = store
+                .query("SELECT COUNT(*) FROM ticket_claims", &[])
+                .await
+                .expect("no se pudo leer")[0][0]
+                .as_i64()
+                .unwrap_or_default();
+            assert_eq!(filas, 0, "la guarda huérfana no queda en la base");
+        })
     }
 
     #[test]
     fn una_guarda_fresca_bloquea_el_take() {
-        let store = base("guarda-fresca");
-        let guardado = listo(&store);
-        // La guarda es de ahora: otro está tomando el ticket.
-        sembrar_guarda(&store, &crate::domain::store::timestamp());
+        crate::bloquear(async {
+            let store = base("guarda-fresca").await;
+            let guardado = listo(&store).await;
+            // La guarda es de ahora: otro está tomando el ticket.
+            sembrar_guarda(&store, &crate::domain::store::timestamp()).await;
 
-        let error = tomar(&store, &guardado, &cag()).expect_err("la guarda fresca bloquea");
-        assert!(error.contains("ya lo tomó otro"), "{error}");
+            let error = tomar(&store, &guardado, &cag())
+                .await
+                .expect_err("la guarda fresca bloquea");
+            assert!(error.contains("ya lo tomó otro"), "{error}");
 
-        // El ticket no se movió.
-        let guardado = get(&store, "T-001").expect("lee").expect("existe");
-        assert_eq!(guardado.state, "READY");
+            // El ticket no se movió.
+            let guardado = get(&store, "T-001").await.expect("lee").expect("existe");
+            assert_eq!(guardado.state, "READY");
+        })
     }
 }

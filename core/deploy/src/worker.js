@@ -25,7 +25,7 @@ export default {
     const cuerpo = await request.text();
     // Las variables del Worker: el DSN es una variable y el token es un
     // secreto (nunca va en el repositorio ni en el receipt).
-    const respuesta = mcp_responder(
+    const respuesta = await mcp_responder(
       cuerpo,
       env.PRIM_DOCS_DSN || "",
       env.PRIM_DOCS_TOKEN || "",

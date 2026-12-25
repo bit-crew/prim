@@ -271,14 +271,14 @@ pub struct Sesion {
 
 impl Sesion {
     /// La sesion de quien llama, segun el actor de la sesion.
-    pub fn de_actor(store: &Store, actor: &tickets::Actor) -> Result<Sesion, String> {
+    pub async fn de_actor(store: &Store, actor: &tickets::Actor) -> Result<Sesion, String> {
         if actor.role == "auto" {
             return Err("el rol «auto» no es una sesión de memoria".to_string());
         }
         if actor.role == "persona" && actor.id.as_deref().unwrap_or_default().is_empty() {
             return Err("la sesión de una persona necesita su identidad".to_string());
         }
-        let ctx = tickets::Contexto::nuevo(store, actor.clone())?;
+        let ctx = tickets::Contexto::nuevo(store, actor.clone()).await?;
         Ok(Sesion::de_contexto(&ctx))
     }
 
@@ -417,25 +417,26 @@ pub fn consultar(
 ///
 /// Si la plataforma no lo da crudo y lo manda en base64, se decodifica a
 /// mano: no hacen falta dependencias nuevas.
-pub fn bajar(repo: &Repositorio) -> Result<String, String> {
+pub async fn bajar(repo: &Repositorio) -> Result<String, String> {
     let url = repo.url()?;
-    let mut peticion = ureq::get(&url);
-    for (nombre, valor) in repo.cabeceras() {
-        peticion = peticion.header(nombre, valor);
+    // La peticion sale por el cliente del runtime: en el binario es `ureq`,
+    // en el Worker es la Fetch API.
+    let respuesta = super::store::cliente()
+        .pedir(super::store::PeticionHttp {
+            metodo: "GET",
+            url: &url,
+            cabeceras: repo.cabeceras(),
+            cuerpo: None,
+        })
+        .await
+        .map_err(|e| format!("no se pudo leer {ARCHIVO} de {}: {e}", repo.repo))?;
+    if !(200..300).contains(&respuesta.estado) {
+        return Err(format!(
+            "la plataforma respondió {} al pedir {url}",
+            respuesta.estado
+        ));
     }
-    match peticion.call() {
-        Ok(respuesta) => {
-            let cuerpo = respuesta
-                .into_body()
-                .read_to_string()
-                .map_err(|e| format!("no se pudo leer la respuesta de {}: {e}", repo.repo))?;
-            Ok(contenido_crudo(&cuerpo))
-        }
-        Err(ureq::Error::StatusCode(codigo)) => {
-            Err(format!("la plataforma respondió {codigo} al pedir {url}"))
-        }
-        Err(e) => Err(format!("no se pudo leer {ARCHIVO} de {}: {e}", repo.repo)),
-    }
+    Ok(contenido_crudo(&respuesta.cuerpo))
 }
 
 /// El contenido crudo: si la plataforma lo mando en base64, se decodifica.
@@ -789,7 +790,7 @@ mod tests {
         let (base, manejador) = servidor(texto);
         let mut repo = repo();
         repo.base = base;
-        let cuerpo = bajar(&repo).expect("baja");
+        let cuerpo = crate::bloquear(bajar(&repo)).expect("baja");
         assert_eq!(cuerpo, texto);
         let peticion = manejador.join().expect("el servidor");
         assert!(
@@ -804,7 +805,7 @@ mod tests {
         let (base, manejador) = servidor("{\"content\":\"eyJwcm9qZWN0IjoiYWxwaGEiLCJraW5kIjoiZGVjaXNpb24iLCJ0aXRsZSI6IlQiLCJjb250ZW50IjoiQyIsInRhZ3MiOiIiLCJhdXRob3IiOiJjYWciLCJhdCI6IjIwMjYtMTItMTdUMDA6MDA6MDBaIn0=\",\"encoding\":\"base64\"}");
         let mut repo = repo();
         repo.base = base;
-        let cuerpo = bajar(&repo).expect("baja");
+        let cuerpo = crate::bloquear(bajar(&repo)).expect("baja");
         let leido = leer(&cuerpo);
         assert_eq!(leido.memorias.len(), 1);
         assert_eq!(leido.memorias[0].project, "alpha");

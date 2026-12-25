@@ -135,7 +135,7 @@ CREATE TABLE IF NOT EXISTS ticket_claims (
 ///
 /// Además siembra el catálogo del ciclo de vida del ticket y agrega la
 /// columna del modelo si la base es vieja.
-pub fn apply_schema(store: &Store) -> Result<(), String> {
+pub async fn apply_schema(store: &Store) -> Result<(), String> {
     for statement in SCHEMA
         .iter()
         .chain(SCHEMA_CORE.iter())
@@ -143,16 +143,18 @@ pub fn apply_schema(store: &Store) -> Result<(), String> {
     {
         store
             .execute(statement, &[])
+            .await
             .map_err(|e| format!("no se pudo crear el esquema: {e}"))?;
     }
     // El modelo del core: el catálogo de los tickets y el aviso de las
     // tablas viejas, que no se usan pero tampoco se borran.
-    for aviso in super::ticket_store::migrar(store)? {
+    for aviso in super::ticket_store::migrar(store).await? {
         eprintln!("aviso: {aviso}");
     }
     // Una base vieja puede no tener la columna del modelo: se agrega.
     if store
         .query("SELECT embedding_model FROM documents LIMIT 1", &[])
+        .await
         .is_err()
     {
         store
@@ -160,6 +162,7 @@ pub fn apply_schema(store: &Store) -> Result<(), String> {
                 "ALTER TABLE documents ADD COLUMN embedding_model TEXT NOT NULL DEFAULT ''",
                 &[],
             )
+            .await
             .map_err(|e| format!("no se pudo agregar la columna embedding_model: {e}"))?;
     }
     Ok(())

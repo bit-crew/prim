@@ -237,7 +237,7 @@ pub fn mime_de(archivo: &str) -> String {
 /// crea una versión nueva. Si no, la versión que estaba vigente pasa a
 /// histórica (`vigente = 0`, `superseded_by` con la nueva) y la nueva se
 /// guarda.
-pub fn guardar(
+pub async fn guardar(
     store: &Store,
     ingesta: &Ingesta,
     contenido: &str,
@@ -248,21 +248,23 @@ pub fn guardar(
     let content_hash = hash(contenido);
     let original_hash = file_hash(Path::new(&ingesta.archivo))?;
 
-    if let Some((version, hash_vigente)) = version_vigente(store, &id)? {
+    if let Some((version, hash_vigente)) = version_vigente(store, &id).await? {
         if hash_vigente == content_hash {
             return Ok(Resultado::Duplicado { id, version });
         }
     }
 
-    let version = ultima_version(store, &id)? + 1;
+    let version = ultima_version(store, &id).await? + 1;
     let now = current_timestamp();
 
     // La versión que estaba vigente pasa a histórica: va antes del insert, o
     // apagaría la versión nueva.
-    store.execute(
-        "UPDATE documents SET vigente = 0, superseded_by = ? WHERE id = ? AND vigente = 1",
-        &[Value::from(version.to_string()), Value::from(id.clone())],
-    )?;
+    store
+        .execute(
+            "UPDATE documents SET vigente = 0, superseded_by = ? WHERE id = ? AND vigente = 1",
+            &[Value::from(version.to_string()), Value::from(id.clone())],
+        )
+        .await?;
 
     store.execute(
         "INSERT INTO documents (id, version, vigente, scope, project, title, sender, received_at, source, source_ref, url_original, mime, pages, language, content, summary, content_hash, embedding, embedding_model, superseded_by, ingested_at, ingested_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -290,17 +292,19 @@ pub fn guardar(
             Value::from(now),
             Value::from(ingesta.ingesta_por.clone()),
         ],
-    )?;
+    ).await?;
 
     Ok(Resultado::Guardado { id, version })
 }
 
 /// La versión vigente de un documento, si la hay.
-fn version_vigente(store: &Store, id: &str) -> Result<Option<(i64, String)>, String> {
-    let rows = store.query(
-        "SELECT version, content_hash FROM documents WHERE id = ? AND vigente = 1",
-        &[Value::from(id)],
-    )?;
+async fn version_vigente(store: &Store, id: &str) -> Result<Option<(i64, String)>, String> {
+    let rows = store
+        .query(
+            "SELECT version, content_hash FROM documents WHERE id = ? AND vigente = 1",
+            &[Value::from(id)],
+        )
+        .await?;
     Ok(rows.first().map(|row| {
         (
             row[0].as_i64().unwrap_or_default(),
@@ -310,11 +314,13 @@ fn version_vigente(store: &Store, id: &str) -> Result<Option<(i64, String)>, Str
 }
 
 /// La última versión de un documento.
-fn ultima_version(store: &Store, id: &str) -> Result<i64, String> {
-    let rows = store.query(
-        "SELECT MAX(version) FROM documents WHERE id = ?",
-        &[Value::from(id)],
-    )?;
+async fn ultima_version(store: &Store, id: &str) -> Result<i64, String> {
+    let rows = store
+        .query(
+            "SELECT MAX(version) FROM documents WHERE id = ?",
+            &[Value::from(id)],
+        )
+        .await?;
     Ok(rows.first().and_then(|row| row[0].as_i64()).unwrap_or(0))
 }
 
@@ -326,7 +332,7 @@ fn ultima_version(store: &Store, id: &str) -> Result<i64, String> {
 ///
 /// El campo lo pide el cliente (`summary`, `content`, `title`): lo que se
 /// devuelve es su valor, tal cual.
-pub fn campo(
+pub async fn campo(
     store: &Store,
     id: &str,
     version: Option<i64>,
@@ -342,14 +348,14 @@ pub fn campo(
         Some(version) => vec![Value::from(id.to_string()), Value::from(version)],
         None => vec![Value::from(id.to_string())],
     };
-    let rows = store.query(&sql, &params)?;
+    let rows = store.query(&sql, &params).await?;
     Ok(rows
         .first()
         .map(|row| row[0].as_str().unwrap_or_default().to_string()))
 }
 
 /// El documento: el vigente, o una versión.
-pub fn documento(
+pub async fn documento(
     store: &Store,
     id: &str,
     version: Option<i64>,
@@ -365,7 +371,7 @@ pub fn documento(
         Some(version) => vec![Value::from(id.to_string()), Value::from(version)],
         None => vec![Value::from(id.to_string())],
     };
-    let rows = store.query(&sql, &params)?;
+    let rows = store.query(&sql, &params).await?;
     Ok(rows.first().map(|row| Documento {
         id: row[0].as_str().unwrap_or_default().to_string(),
         version: row[1].as_i64().unwrap_or_default(),
@@ -385,7 +391,7 @@ pub fn documento(
 }
 
 /// Los documentos vigentes, de los más nuevos a los más viejos.
-pub fn listar(
+pub async fn listar(
     store: &Store,
     proyecto: Option<&str>,
     scope: Option<&str>,
@@ -405,7 +411,7 @@ pub fn listar(
         "SELECT id, version, title, received_at FROM documents WHERE {} ORDER BY received_at DESC LIMIT {limite}",
         clauses.join(" AND ")
     );
-    let rows = store.query(&sql, &params)?;
+    let rows = store.query(&sql, &params).await?;
     Ok(rows
         .iter()
         .map(|row| Resumen {
@@ -427,7 +433,7 @@ pub fn listar(
 /// modelo del documento es el de la consulta) y las palabras (cuántas de las
 /// palabras de la consulta aparecen en el texto). Con las dos, la similitud
 /// pesa más; con una sola, esa.
-pub fn buscar(
+pub async fn buscar(
     store: &Store,
     consulta: &str,
     filtros: &Filtros,
@@ -461,7 +467,7 @@ pub fn buscar(
         "SELECT id, version, title, summary, content, embedding, embedding_model, scope, project FROM documents WHERE {}",
         clauses.join(" AND ")
     );
-    let rows = store.query(&sql, &params)?;
+    let rows = store.query(&sql, &params).await?;
 
     let terms = terms_of(consulta);
     let mut hits: Vec<Hit> = Vec::new();
@@ -589,19 +595,19 @@ pub fn puede_ver(ctx: &tickets::Contexto, scope: &str, proyecto: &str) -> bool {
 /// El render de un documento: el HTML con el theme.
 ///
 /// El theme y el HTML los hace el motor visual: el Core no los reimplementa.
-pub fn renderizar(store: &Store, id: &str) -> Result<String, String> {
-    renderizar_con(store, id, render_visual)
+pub async fn renderizar(store: &Store, id: &str) -> Result<String, String> {
+    renderizar_con(store, id, render_visual).await
 }
 
 /// El render con el motor que trae la interfaz.
 ///
 /// La interfaz que tiene el motor visual embebido lo usa: el HTML es el
 /// mismo y no depende de que el binario esté instalado.
-pub fn renderizar_con<F>(store: &Store, id: &str, render: F) -> Result<String, String>
+pub async fn renderizar_con<F>(store: &Store, id: &str, render: F) -> Result<String, String>
 where
     F: Fn(&str, &str) -> Result<String, String>,
 {
-    let Some(documento) = documento(store, id, None)? else {
+    let Some(documento) = documento(store, id, None).await? else {
         return Err(format!("no está el documento {id}"));
     };
     render(&documento.contenido, &documento.titulo)
@@ -762,26 +768,43 @@ fn binario_embed() -> Option<PathBuf> {
 /// `consulta` distingue una consulta de un documento: el embedder local lo
 /// sabe (el flag `--query`), y la API lo recibe por el prefijo que se
 /// configure.
-pub fn vector(fuente: &Fuente, texto: &str, consulta: bool) -> Option<Vec<f32>> {
+pub async fn vector(fuente: &Fuente, texto: &str, consulta: bool) -> Option<Vec<f32>> {
     match fuente {
-        Fuente::Api { url, key, model } => vector_api(url, key, model, texto, consulta),
+        Fuente::Api { url, key, model } => vector_api(url, key, model, texto, consulta).await,
         Fuente::Local { path, .. } => vector_local(path, texto, consulta),
     }
 }
 
 /// El vector contra una API compatible con `/embeddings`.
-fn vector_api(url: &str, key: &str, model: &str, texto: &str, consulta: bool) -> Option<Vec<f32>> {
+async fn vector_api(
+    url: &str,
+    key: &str,
+    model: &str,
+    texto: &str,
+    consulta: bool,
+) -> Option<Vec<f32>> {
     let prefix = if consulta {
         std::env::var("PRIM_EMBED_PREFIX_QUERY").unwrap_or_default()
     } else {
         std::env::var("PRIM_EMBED_PREFIX_DOCUMENT").unwrap_or_default()
     };
     let request = serde_json::json!({ "model": model, "input": format!("{prefix}{texto}") });
-    let response = ureq::post(&format!("{}/embeddings", url.trim_end_matches('/')))
-        .header("Authorization", &format!("Bearer {key}"))
-        .send_json(request)
+    // La peticion sale por el cliente del runtime: en el binario es `ureq`,
+    // en el Worker es la Fetch API.
+    let url = format!("{}/embeddings", url.trim_end_matches('/'));
+    let respuesta = super::store::cliente()
+        .pedir(super::store::PeticionHttp {
+            metodo: "POST",
+            url: &url,
+            cabeceras: vec![("Authorization", format!("Bearer {key}"))],
+            cuerpo: Some(&request),
+        })
+        .await
         .ok()?;
-    let body: Value = response.into_body().read_json().ok()?;
+    if !(200..300).contains(&respuesta.estado) {
+        return None;
+    }
+    let body: Value = serde_json::from_str(&respuesta.cuerpo).ok()?;
     let vector = body
         .get("data")
         .and_then(Value::as_array)
@@ -858,18 +881,18 @@ pub struct Reembed {
 ///
 /// Solo toca las filas cuyo vector es de otro modelo (o no hay): una llamada
 /// por documento y se puede correr de nuevo.
-pub fn reembed(store: &Store, fuente: &Fuente) -> Result<Reembed, String> {
+pub async fn reembed(store: &Store, fuente: &Fuente) -> Result<Reembed, String> {
     let modelo = fuente.model();
     let rows = store.query(
         "SELECT id, version, content FROM documents WHERE embedding_model <> ? OR embedding_model = ''",
         &[Value::from(modelo.clone())],
-    )?;
+    ).await?;
     let mut resultado = Reembed::default();
     for row in rows {
         let id = row[0].as_str().unwrap_or_default().to_string();
         let version = row[1].as_i64().unwrap_or_default();
         let contenido = row[2].as_str().unwrap_or_default().to_string();
-        let Some(vector) = vector(fuente, &contenido, false) else {
+        let Some(vector) = vector(fuente, &contenido, false).await else {
             resultado.fallidos.push((id, version, String::new()));
             continue;
         };
@@ -882,7 +905,7 @@ pub fn reembed(store: &Store, fuente: &Fuente) -> Result<Reembed, String> {
                 Value::from(id.clone()),
                 Value::from(version),
             ],
-        ) {
+        ).await {
             resultado.fallidos.push((id, version, mensaje));
             continue;
         }
@@ -910,13 +933,13 @@ mod tests {
 
     impl BaseTemporal {
         /// La base nueva, con el esquema listo.
-        fn nueva(nombre: &str) -> BaseTemporal {
+        async fn nueva(nombre: &str) -> BaseTemporal {
             let carpeta =
                 std::env::temp_dir().join(format!("prim-conocimiento-{nombre}-{}", unique()));
             std::fs::create_dir_all(&carpeta).expect("no se pudo crear la carpeta");
             let ruta = carpeta.join("docs.db");
             let store = Store::open(&ruta.to_string_lossy()).expect("no se pudo abrir la base");
-            store.migrate().expect("no se pudo crear el esquema");
+            store.migrate().await.expect("no se pudo crear el esquema");
             BaseTemporal { store, carpeta }
         }
     }
@@ -966,102 +989,134 @@ mod tests {
 
     #[test]
     fn el_mismo_contenido_no_crea_una_version() {
-        let base = BaseTemporal::nueva("duplicado");
-        let ruta = archivo(&base, "nota.md", "el contenido");
-        let ingesta = ingesta(&ruta);
-        let primero =
-            guardar(&base.store, &ingesta, "el contenido", &vector_vacio(), "").expect("guarda");
-        let segundo =
-            guardar(&base.store, &ingesta, "el contenido", &vector_vacio(), "").expect("guarda");
-        assert_eq!(
-            primero,
-            Resultado::Guardado {
-                id: id_de(&ruta),
-                version: 1
-            }
-        );
-        assert_eq!(
-            segundo,
-            Resultado::Duplicado {
-                id: id_de(&ruta),
-                version: 1
-            }
-        );
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("duplicado").await;
+            let ruta = archivo(&base, "nota.md", "el contenido");
+            let ingesta = ingesta(&ruta);
+            let primero = guardar(&base.store, &ingesta, "el contenido", &vector_vacio(), "")
+                .await
+                .expect("guarda");
+            let segundo = guardar(&base.store, &ingesta, "el contenido", &vector_vacio(), "")
+                .await
+                .expect("guarda");
+            assert_eq!(
+                primero,
+                Resultado::Guardado {
+                    id: id_de(&ruta),
+                    version: 1
+                }
+            );
+            assert_eq!(
+                segundo,
+                Resultado::Duplicado {
+                    id: id_de(&ruta),
+                    version: 1
+                }
+            );
+        })
     }
 
     #[test]
     fn un_contenido_nuevo_es_una_version_nueva() {
-        let base = BaseTemporal::nueva("version");
-        let ruta = archivo(&base, "nota.md", "el contenido");
-        let ingesta = ingesta(&ruta);
-        guardar(&base.store, &ingesta, "el contenido", &vector_vacio(), "").expect("guarda");
-        let segunda =
-            guardar(&base.store, &ingesta, "otro contenido", &vector_vacio(), "").expect("guarda");
-        assert_eq!(
-            segunda,
-            Resultado::Guardado {
-                id: id_de(&ruta),
-                version: 2
-            }
-        );
-        // Y la versión nueva es la vigente: la anterior quedó histórica.
-        let documento = documento(&base.store, &id_de(&ruta), None)
-            .expect("lee")
-            .expect("está");
-        assert!(documento.vigente);
-        assert_eq!(documento.version, 2);
-        assert_eq!(documento.contenido, "otro contenido");
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("version").await;
+            let ruta = archivo(&base, "nota.md", "el contenido");
+            let ingesta = ingesta(&ruta);
+            guardar(&base.store, &ingesta, "el contenido", &vector_vacio(), "")
+                .await
+                .expect("guarda");
+            let segunda = guardar(&base.store, &ingesta, "otro contenido", &vector_vacio(), "")
+                .await
+                .expect("guarda");
+            assert_eq!(
+                segunda,
+                Resultado::Guardado {
+                    id: id_de(&ruta),
+                    version: 2
+                }
+            );
+            // Y la versión nueva es la vigente: la anterior quedó histórica.
+            let documento = documento(&base.store, &id_de(&ruta), None)
+                .await
+                .expect("lee")
+                .expect("está");
+            assert!(documento.vigente);
+            assert_eq!(documento.version, 2);
+            assert_eq!(documento.contenido, "otro contenido");
+        })
     }
 
     #[test]
     fn el_buscador_encuentra_por_palabras() {
-        let base = BaseTemporal::nueva("busqueda");
-        let ruta = archivo(&base, "nota.md", "la venta de la casa en 2026");
-        let ingesta = ingesta(&ruta);
-        guardar(
-            &base.store,
-            &ingesta,
-            "la venta de la casa en 2026",
-            &vector_vacio(),
-            "",
-        )
-        .expect("guarda");
-        let hits =
-            buscar(&base.store, "venta casa", &Filtros::default(), 10, None, "").expect("busca");
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].id, id_de(&ruta));
-        assert!(hits[0].score > 0.0);
-        // Una consulta que no matchea: nada.
-        let hits = buscar(&base.store, "perro", &Filtros::default(), 10, None, "").expect("busca");
-        assert!(hits.is_empty());
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("busqueda").await;
+            let ruta = archivo(&base, "nota.md", "la venta de la casa en 2026");
+            let ingesta = ingesta(&ruta);
+            guardar(
+                &base.store,
+                &ingesta,
+                "la venta de la casa en 2026",
+                &vector_vacio(),
+                "",
+            )
+            .await
+            .expect("guarda");
+            let hits = buscar(&base.store, "venta casa", &Filtros::default(), 10, None, "")
+                .await
+                .expect("busca");
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].id, id_de(&ruta));
+            assert!(hits[0].score > 0.0);
+            // Una consulta que no matchea: nada.
+            let hits = buscar(&base.store, "perro", &Filtros::default(), 10, None, "")
+                .await
+                .expect("busca");
+            assert!(hits.is_empty());
+        })
     }
 
     #[test]
     fn el_campo_de_un_documento_es_su_valor() {
-        let base = BaseTemporal::nueva("campo");
-        let ruta = archivo(&base, "nota.md", "el contenido");
-        let ingesta = ingesta(&ruta);
-        guardar(&base.store, &ingesta, "el contenido", &vector_vacio(), "").expect("guarda");
-        let resumen = campo(&base.store, &id_de(&ruta), None, "summary").expect("lee");
-        assert_eq!(resumen, Some("el resumen".to_string()));
-        let contenido = campo(&base.store, &id_de(&ruta), Some(1), "content").expect("lee");
-        assert_eq!(contenido, Some("el contenido".to_string()));
-        assert_eq!(
-            campo(&base.store, "doc-nada", None, "summary").expect("lee"),
-            None
-        );
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("campo").await;
+            let ruta = archivo(&base, "nota.md", "el contenido");
+            let ingesta = ingesta(&ruta);
+            guardar(&base.store, &ingesta, "el contenido", &vector_vacio(), "")
+                .await
+                .expect("guarda");
+            let resumen = campo(&base.store, &id_de(&ruta), None, "summary")
+                .await
+                .expect("lee");
+            assert_eq!(resumen, Some("el resumen".to_string()));
+            let contenido = campo(&base.store, &id_de(&ruta), Some(1), "content")
+                .await
+                .expect("lee");
+            assert_eq!(contenido, Some("el contenido".to_string()));
+            assert_eq!(
+                campo(&base.store, "doc-nada", None, "summary")
+                    .await
+                    .expect("lee"),
+                None
+            );
+        })
     }
 
     #[test]
     fn la_lista_solo_trae_los_vigentes() {
-        let base = BaseTemporal::nueva("lista");
-        let ruta = archivo(&base, "nota.md", "el contenido");
-        let ingesta = ingesta(&ruta);
-        guardar(&base.store, &ingesta, "el contenido", &vector_vacio(), "").expect("guarda");
-        guardar(&base.store, &ingesta, "otro contenido", &vector_vacio(), "").expect("guarda");
-        let lista = listar(&base.store, None, None, 20).expect("lista");
-        assert_eq!(lista.len(), 1);
-        assert_eq!(lista[0].version, 2);
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("lista").await;
+            let ruta = archivo(&base, "nota.md", "el contenido");
+            let ingesta = ingesta(&ruta);
+            guardar(&base.store, &ingesta, "el contenido", &vector_vacio(), "")
+                .await
+                .expect("guarda");
+            guardar(&base.store, &ingesta, "otro contenido", &vector_vacio(), "")
+                .await
+                .expect("guarda");
+            let lista = listar(&base.store, None, None, 20).await.expect("lista");
+            assert_eq!(lista.len(), 1);
+            assert_eq!(lista[0].version, 2);
+        })
     }
 
     #[test]
@@ -1108,16 +1163,19 @@ mod tests {
 
     #[test]
     fn sin_configuracion_no_hay_embeddings() {
-        if fuente().is_none() {
-            assert!(vector(
-                &Fuente::Local {
-                    path: PathBuf::from("/nope"),
-                    model: "x".into(),
-                },
-                "hola",
-                false
-            )
-            .is_none());
-        }
+        crate::bloquear(async {
+            if fuente().is_none() {
+                assert!(vector(
+                    &Fuente::Local {
+                        path: PathBuf::from("/nope"),
+                        model: "x".into(),
+                    },
+                    "hola",
+                    false
+                )
+                .await
+                .is_none());
+            }
+        })
     }
 }

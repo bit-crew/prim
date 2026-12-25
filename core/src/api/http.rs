@@ -31,7 +31,9 @@ pub fn atender(store: &Store, catalogo: &Catalogo, escucha: TcpListener) -> Resu
         let mut flujo = flujo.map_err(|e| format!("no se pudo aceptar la conexión: {e}"))?;
         match leer_peticion(&mut flujo) {
             Ok(peticion) => {
-                let respuesta = responder(store, catalogo, &peticion);
+                // El dispatcher es asíncrono: el servidor de prueba corre
+                // una petición por vez y espera su respuesta.
+                let respuesta = crate::bloquear(responder(store, catalogo, &peticion));
                 flujo
                     .write_all(respuesta.as_bytes())
                     .map_err(|e| format!("no se pudo escribir la respuesta: {e}"))?;
@@ -133,7 +135,7 @@ fn buscar(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// La respuesta HTTP a una petición.
-fn responder(store: &Store, catalogo: &Catalogo, peticion: &PeticionHttp) -> String {
+async fn responder(store: &Store, catalogo: &Catalogo, peticion: &PeticionHttp) -> String {
     if peticion.ruta != RUTA {
         return respuesta_http(
             404,
@@ -161,7 +163,7 @@ fn responder(store: &Store, catalogo: &Catalogo, peticion: &PeticionHttp) -> Str
     }
     match mcp::Peticion::desde_json(&peticion.cuerpo) {
         Ok(peticion) => {
-            let respuesta = mcp::despachar(store, catalogo, &peticion);
+            let respuesta = mcp::despachar(store, catalogo, &peticion).await;
             if !respuesta.hay_respuesta() {
                 // Una notificación no se responde: se acusa recibo.
                 return respuesta_http(202, "Accepted", "{}");
@@ -204,7 +206,7 @@ mod tests {
 
     impl BaseTemporal {
         /// La base nueva, con el esquema listo.
-        fn nueva(nombre: &str) -> BaseTemporal {
+        async fn nueva(nombre: &str) -> BaseTemporal {
             let carpeta = std::env::temp_dir().join(format!(
                 "prim-mcp-http-{nombre}-{}",
                 crate::domain::store::unique()
@@ -212,7 +214,7 @@ mod tests {
             std::fs::create_dir_all(&carpeta).expect("no se pudo crear la carpeta");
             let ruta = carpeta.join("docs.db");
             let store = Store::open(&ruta.to_string_lossy()).expect("no se pudo abrir la base");
-            store.migrate().expect("no se pudo crear el esquema");
+            crate::bloquear(store.migrate()).expect("no se pudo crear el esquema");
             BaseTemporal { store, carpeta }
         }
     }
@@ -242,80 +244,84 @@ mod tests {
 
     #[test]
     fn el_transporte_http_responde_un_post() {
-        let base = BaseTemporal::nueva("post");
-        let catalogo = Catalogo::embebido();
-        let escucha = escuchar(0).expect("no se pudo escuchar");
-        let puerto = escucha.local_addr().expect("direccion").port();
-        let path = std::env::temp_dir().join("docs_http_elicitation.db");
-        let dsn = format!("file:{}", path.to_string_lossy());
-        let catalogo_hilo = catalogo.clone();
-        let servidor = std::thread::spawn(move || {
-            let store = crate::domain::store::Store::open(&dsn).unwrap();
-            let _ = atender(&store, &catalogo_hilo, escucha);
-        });
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("post").await;
+            let catalogo = Catalogo::embebido();
+            let escucha = escuchar(0).expect("no se pudo escuchar");
+            let puerto = escucha.local_addr().expect("direccion").port();
+            let path = std::env::temp_dir().join("docs_http_elicitation.db");
+            let dsn = format!("file:{}", path.to_string_lossy());
+            let catalogo_hilo = catalogo.clone();
+            let servidor = std::thread::spawn(move || {
+                let store = crate::domain::store::Store::open(&dsn).unwrap();
+                let _ = atender(&store, &catalogo_hilo, escucha);
+            });
 
-        let respuesta = post(puerto, r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
-        assert!(respuesta.starts_with("HTTP/1.1 200 OK"), "{respuesta}");
-        assert!(
-            respuesta.contains("Content-Type: application/json"),
-            "{respuesta}"
-        );
-        assert!(respuesta.contains("\"jsonrpc\":\"2.0\""), "{respuesta}");
-        assert!(respuesta.contains("\"id\":1"), "{respuesta}");
-        // El Content-Length es el del cuerpo.
-        let largo = respuesta
-            .split("Content-Length: ")
-            .nth(1)
-            .and_then(|resto| resto.split("\r\n").next())
-            .and_then(|valor| valor.trim().parse::<usize>().ok())
-            .expect("el Content-Length");
-        let cuerpo = respuesta.split("\r\n\r\n").nth(1).expect("el cuerpo");
-        assert_eq!(largo, cuerpo.len());
+            let respuesta = post(puerto, r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+            assert!(respuesta.starts_with("HTTP/1.1 200 OK"), "{respuesta}");
+            assert!(
+                respuesta.contains("Content-Type: application/json"),
+                "{respuesta}"
+            );
+            assert!(respuesta.contains("\"jsonrpc\":\"2.0\""), "{respuesta}");
+            assert!(respuesta.contains("\"id\":1"), "{respuesta}");
+            // El Content-Length es el del cuerpo.
+            let largo = respuesta
+                .split("Content-Length: ")
+                .nth(1)
+                .and_then(|resto| resto.split("\r\n").next())
+                .and_then(|valor| valor.trim().parse::<usize>().ok())
+                .expect("el Content-Length");
+            let cuerpo = respuesta.split("\r\n\r\n").nth(1).expect("el cuerpo");
+            assert_eq!(largo, cuerpo.len());
 
-        // Y una tools/call: la misma respuesta que por el núcleo.
-        let respuesta = post(puerto, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
-        assert!(respuesta.starts_with("HTTP/1.1 200 OK"), "{respuesta}");
-        assert!(respuesta.contains("ticket.open"), "{respuesta}");
-        drop(servidor);
+            // Y una tools/call: la misma respuesta que por el núcleo.
+            let respuesta = post(puerto, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+            assert!(respuesta.starts_with("HTTP/1.1 200 OK"), "{respuesta}");
+            assert!(respuesta.contains("ticket.open"), "{respuesta}");
+            drop(servidor);
+        })
     }
 
     #[test]
     fn el_transporte_http_rechaza_lo_que_no_es_un_post() {
-        let base = BaseTemporal::nueva("rechazo");
-        let catalogo = Catalogo::embebido();
-        let escucha = escuchar(0).expect("no se pudo escuchar");
-        let puerto = escucha.local_addr().expect("direccion").port();
-        let path = std::env::temp_dir().join("docs_http_elicitation.db");
-        let dsn = format!("file:{}", path.to_string_lossy());
-        let catalogo_hilo = catalogo.clone();
-        let servidor = std::thread::spawn(move || {
-            let store = crate::domain::store::Store::open(&dsn).unwrap();
-            let _ = atender(&store, &catalogo_hilo, escucha);
-        });
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("rechazo").await;
+            let catalogo = Catalogo::embebido();
+            let escucha = escuchar(0).expect("no se pudo escuchar");
+            let puerto = escucha.local_addr().expect("direccion").port();
+            let path = std::env::temp_dir().join("docs_http_elicitation.db");
+            let dsn = format!("file:{}", path.to_string_lossy());
+            let catalogo_hilo = catalogo.clone();
+            let servidor = std::thread::spawn(move || {
+                let store = crate::domain::store::Store::open(&dsn).unwrap();
+                let _ = atender(&store, &catalogo_hilo, escucha);
+            });
 
-        // Una ruta que no existe.
-        let mut flujo = TcpStream::connect(("127.0.0.1", puerto)).expect("no se pudo conectar");
-        let peticion = "GET /otra HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
-        flujo
-            .write_all(peticion.as_bytes())
-            .expect("no se pudo escribir");
-        let mut respuesta = String::new();
-        let _ = flujo.read_to_string(&mut respuesta);
-        assert!(respuesta.starts_with("HTTP/1.1 404"), "{respuesta}");
+            // Una ruta que no existe.
+            let mut flujo = TcpStream::connect(("127.0.0.1", puerto)).expect("no se pudo conectar");
+            let peticion = "GET /otra HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+            flujo
+                .write_all(peticion.as_bytes())
+                .expect("no se pudo escribir");
+            let mut respuesta = String::new();
+            let _ = flujo.read_to_string(&mut respuesta);
+            assert!(respuesta.starts_with("HTTP/1.1 404"), "{respuesta}");
 
-        // Un tipo de medio que no es el del protocolo.
-        let mut flujo = TcpStream::connect(("127.0.0.1", puerto)).expect("no se pudo conectar");
-        let cuerpo = "{}";
-        let peticion = format!(
+            // Un tipo de medio que no es el del protocolo.
+            let mut flujo = TcpStream::connect(("127.0.0.1", puerto)).expect("no se pudo conectar");
+            let cuerpo = "{}";
+            let peticion = format!(
             "POST {RUTA} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{cuerpo}",
             cuerpo.len()
         );
-        flujo
-            .write_all(peticion.as_bytes())
-            .expect("no se pudo escribir");
-        let mut respuesta = String::new();
-        let _ = flujo.read_to_string(&mut respuesta);
-        assert!(respuesta.starts_with("HTTP/1.1 415"), "{respuesta}");
-        drop(servidor);
+            flujo
+                .write_all(peticion.as_bytes())
+                .expect("no se pudo escribir");
+            let mut respuesta = String::new();
+            let _ = flujo.read_to_string(&mut respuesta);
+            assert!(respuesta.starts_with("HTTP/1.1 415"), "{respuesta}");
+            drop(servidor);
+        })
     }
 }

@@ -243,9 +243,9 @@ pub struct Contexto {
 
 impl Contexto {
     /// Arma el contexto con el roster.
-    pub fn nuevo(store: &Store, mut actor: Actor) -> Result<Contexto, String> {
+    pub async fn nuevo(store: &Store, mut actor: Actor) -> Result<Contexto, String> {
         let persona = match &actor.id {
-            Some(id) => ticket_store::persona_por_discord(store, id)?,
+            Some(id) => ticket_store::persona_por_discord(store, id).await?,
             None => None,
         };
         if let Some(persona) = &persona {
@@ -254,8 +254,8 @@ impl Contexto {
         Ok(Contexto {
             actor,
             persona,
-            proyectos: ticket_store::proyectos(store)?,
-            grupos: ticket_store::grupos(store)?,
+            proyectos: ticket_store::proyectos(store).await?,
+            grupos: ticket_store::grupos(store).await?,
         })
     }
 
@@ -399,7 +399,7 @@ pub(crate) struct Aprobador {
 ///
 /// El error dice qué falta: sin PO y sin líder que pueda, no hay a quién
 /// preguntarle.
-pub(crate) fn aprobador(
+pub(crate) async fn aprobador(
     store: &Store,
     ctx: &Contexto,
     ticket: &Ticket,
@@ -411,7 +411,7 @@ pub(crate) fn aprobador(
             id: Some(id.clone()),
             work_role: None,
         };
-        let Ok(candidato) = Contexto::nuevo(store, actor) else {
+        let Ok(candidato) = Contexto::nuevo(store, actor).await else {
             continue;
         };
         if permiso_transicion(&candidato, ticket, "APPROVED").is_err() {
@@ -423,6 +423,7 @@ pub(crate) fn aprobador(
             .map(|persona| persona.rol.clone())
             .unwrap_or_default();
         let nombre = ticket_store::entidad(store, &format!("worker:{id}"))
+            .await
             .ok()
             .flatten()
             .map(|entidad| entidad.name)
@@ -988,11 +989,11 @@ pub struct PersonaRoster {
 ///
 /// El texto se busca en el nombre, en el id y en el rol: el nombre es lo que
 /// la gente dice y el id es la identidad. Un texto vacío las trae a todas.
-pub fn buscar_personas(store: &Store, texto: &str) -> Result<Vec<PersonaRoster>, String> {
+pub async fn buscar_personas(store: &Store, texto: &str) -> Result<Vec<PersonaRoster>, String> {
     let filas = store.query(
         "SELECT entity_id, name, feature_json FROM entities WHERE kind IN ('worker', 'person') ORDER BY name ASC",
         &[],
-    )?;
+    ).await?;
     let buscada = texto.trim().to_lowercase();
     let mut personas = Vec::new();
     for fila in &filas {
@@ -1050,23 +1051,25 @@ pub const VERDICTOS: &[&str] = &["aprobado", "aprobado con reparos", "rechazado"
 /// Abre la base y arma el contexto de quien llama.
 ///
 /// Es publico para el crate: el roster usa la misma sesion.
-pub(crate) fn abrir_contexto(args: &[String]) -> Result<(Store, Contexto), (u8, String)> {
-    let store = super::store::open().map_err(|message| (1, message))?;
+pub(crate) async fn abrir_contexto(args: &[String]) -> Result<(Store, Contexto), (u8, String)> {
+    let store = super::store::open().await.map_err(|message| (1, message))?;
     let actor = actor_de(args).map_err(|message| (2, message))?;
-    let ctx = Contexto::nuevo(&store, actor).map_err(|message| (1, message))?;
+    let ctx = Contexto::nuevo(&store, actor)
+        .await
+        .map_err(|message| (1, message))?;
     Ok((store, ctx))
 }
 
 /// `docs ticket`: crea, muestra y mueve un ticket.
-pub fn command_ticket(args: &[String]) -> u8 {
+pub async fn command_ticket(args: &[String]) -> u8 {
     if args.first().map(String::as_str) == Some("create") {
-        return command_ticket_create(&args[1..]);
+        return command_ticket_create(&args[1..]).await;
     }
     let Some(id) = args.first().cloned() else {
         eprintln!("error: falta el id del ticket");
         return 2;
     };
-    let store = match super::store::open() {
+    let store = match super::store::open().await {
         Ok(store) => store,
         Err(message) => {
             eprintln!("error: {message}");
@@ -1080,14 +1083,14 @@ pub fn command_ticket(args: &[String]) -> u8 {
             return 2;
         }
     };
-    let ctx = match Contexto::nuevo(&store, actor) {
+    let ctx = match Contexto::nuevo(&store, actor).await {
         Ok(ctx) => ctx,
         Err(message) => {
             eprintln!("error: {message}");
             return 1;
         }
     };
-    let ticket = match ticket_store::get(&store, &id) {
+    let ticket = match ticket_store::get(&store, &id).await {
         Ok(Some(ticket)) => ticket,
         Ok(None) => {
             eprintln!("error: no está el ticket {id}");
@@ -1123,42 +1126,42 @@ pub fn command_ticket(args: &[String]) -> u8 {
     }
 
     if args.iter().any(|a| a == "--transition") {
-        return transicionar(&store, &ctx, &ticket, args);
+        return transicionar(&store, &ctx, &ticket, args).await;
     }
     if args.iter().any(|a| a == "--version") {
-        return versionar(&store, &ctx, &ticket, args);
+        return versionar(&store, &ctx, &ticket, args).await;
     }
     if args.iter().any(|a| a == "--comment") {
-        return comentar(&store, &ctx, &ticket, args);
+        return comentar(&store, &ctx, &ticket, args).await;
     }
     if args.iter().any(|a| a == "--block") {
-        return bloquear(&store, &ctx, &ticket, args);
+        return bloquear(&store, &ctx, &ticket, args).await;
     }
     if args.iter().any(|a| a == "--resolve-block") {
-        return resolver_bloqueo(&store, &ctx, &ticket, args);
+        return resolver_bloqueo(&store, &ctx, &ticket, args).await;
     }
     if args.iter().any(|a| a == "--verify") {
-        return verificar(&store, &ctx, &ticket, args);
+        return verificar(&store, &ctx, &ticket, args).await;
     }
     if args.iter().any(|a| a == "--verdict") {
-        return veredicto(&store, &ctx, &ticket, args);
+        return veredicto(&store, &ctx, &ticket, args).await;
     }
     if args.iter().any(|a| a == "--merge") {
-        return unificar(&store, &ctx, &ticket, args);
+        return unificar(&store, &ctx, &ticket, args).await;
     }
     if args.iter().any(|a| a == "--blocked-by") {
-        return bloquear_por(&store, &ctx, &ticket, args);
+        return bloquear_por(&store, &ctx, &ticket, args).await;
     }
     if args.iter().any(|a| a == "--unblocks") {
-        return desbloquear_por(&store, &ctx, &ticket, args);
+        return desbloquear_por(&store, &ctx, &ticket, args).await;
     }
 
-    mostrar(&store, &ctx, &ticket, args)
+    mostrar(&store, &ctx, &ticket, args).await
 }
 
 /// `docs tickets`: la lista, con filtro por estado y por ejecutor.
-pub fn command_tickets(args: &[String]) -> u8 {
-    let store = match super::store::open() {
+pub async fn command_tickets(args: &[String]) -> u8 {
+    let store = match super::store::open().await {
         Ok(store) => store,
         Err(message) => {
             eprintln!("error: {message}");
@@ -1172,7 +1175,7 @@ pub fn command_tickets(args: &[String]) -> u8 {
             return 2;
         }
     };
-    let ctx = match Contexto::nuevo(&store, actor) {
+    let ctx = match Contexto::nuevo(&store, actor).await {
         Ok(ctx) => ctx,
         Err(message) => {
             eprintln!("error: {message}");
@@ -1189,7 +1192,7 @@ pub fn command_tickets(args: &[String]) -> u8 {
         role: option(args, "--role"),
         assignee: option(args, "--assignee"),
     };
-    match ticket_store::list(&store, &filtros) {
+    match ticket_store::list(&store, &filtros).await {
         Ok(tickets) => {
             for ticket in tickets
                 .iter()
@@ -1218,7 +1221,7 @@ pub fn command_tickets(args: &[String]) -> u8 {
 }
 
 /// Crea el ticket: queda en DRAFT, con su primera versión.
-fn command_ticket_create(args: &[String]) -> u8 {
+async fn command_ticket_create(args: &[String]) -> u8 {
     let Some(title) = option(args, "--title") else {
         eprintln!("error: falta --title (qué se hace, concreto)");
         return 2;
@@ -1284,14 +1287,14 @@ fn command_ticket_create(args: &[String]) -> u8 {
         return 2;
     }
 
-    let store = match super::store::open() {
+    let store = match super::store::open().await {
         Ok(store) => store,
         Err(message) => {
             eprintln!("error: {message}");
             return 1;
         }
     };
-    let ctx = match Contexto::nuevo(&store, actor) {
+    let ctx = match Contexto::nuevo(&store, actor).await {
         Ok(ctx) => ctx,
         Err(message) => {
             eprintln!("error: {message}");
@@ -1305,7 +1308,7 @@ fn command_ticket_create(args: &[String]) -> u8 {
     // El ticket que este destraba: queda esperando al que se abre.
     let bloqueado = match option(args, "--blocks") {
         Some(id) => {
-            let otro = match ticket_store::get(&store, &id) {
+            let otro = match ticket_store::get(&store, &id).await {
                 Ok(Some(otro)) => otro,
                 Ok(None) => {
                     eprintln!("error: no está el ticket {id}");
@@ -1325,7 +1328,7 @@ fn command_ticket_create(args: &[String]) -> u8 {
         }
         None => None,
     };
-    let id = match ticket_store::siguiente_id(&store) {
+    let id = match ticket_store::siguiente_id(&store).await {
         Ok(id) => id,
         Err(message) => {
             eprintln!("error: {message}");
@@ -1358,14 +1361,17 @@ fn command_ticket_create(args: &[String]) -> u8 {
         Some(otro) => vec![("blocks", serde_json::json!([otro.id.clone()]))],
         None => Vec::new(),
     };
-    if let Err(message) = ticket_store::crear(&store, &ticket, &contract, &ctx.actor, &extra) {
+    if let Err(message) = ticket_store::crear(&store, &ticket, &contract, &ctx.actor, &extra).await
+    {
         eprintln!("error: {message}");
         return 1;
     }
     // Y el ticket bloqueado queda esperando: es un evento suyo.
     if let Some(otro) = bloqueado {
         let note = option(args, "--note").unwrap_or_else(|| format!("queda esperando a {id}"));
-        if let Err(message) = ticket_store::esperar_a(&store, &otro, &ticket, &ctx.actor, &note) {
+        if let Err(message) =
+            ticket_store::esperar_a(&store, &otro, &ticket, &ctx.actor, &note).await
+        {
             eprintln!("error: {message}");
             return 1;
         }
@@ -1375,7 +1381,7 @@ fn command_ticket_create(args: &[String]) -> u8 {
 }
 
 /// Mueve el ticket a otro estado.
-fn transicionar(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
+async fn transicionar(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
     let Some(destino) = option(args, "--transition") else {
         eprintln!("error: falta --transition (el estado destino)");
         return 2;
@@ -1392,9 +1398,9 @@ fn transicionar(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String])
     let note = option(args, "--note").unwrap_or_default();
     // Tomar es atómico: lo decide el motor, no la lectura del estado.
     let resultado = if ticket.state == "READY" && destino == "IN_PROGRESS" {
-        ticket_store::tomar(store, ticket, &ctx.actor)
+        ticket_store::tomar(store, ticket, &ctx.actor).await
     } else {
-        ticket_store::mover(store, ticket, &destino, &ctx.actor, &note)
+        ticket_store::mover(store, ticket, &destino, &ctx.actor, &note).await
     };
     match resultado {
         Ok(()) => {
@@ -1409,7 +1415,7 @@ fn transicionar(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String])
 }
 
 /// Publica una versión nueva del contrato: solo el OAS.
-fn versionar(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
+async fn versionar(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
     if ctx.actor.role != "oas" {
         eprintln!("error: versionar el contrato es del OAS");
         return 1;
@@ -1422,7 +1428,7 @@ fn versionar(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) ->
         }
     };
     let note = option(args, "--note").unwrap_or_default();
-    match ticket_store::nueva_version(store, ticket, &contract, &ctx.actor, &note) {
+    match ticket_store::nueva_version(store, ticket, &contract, &ctx.actor, &note).await {
         Ok((version, hash)) => {
             print_line(&format!("{}: v{version} {hash}", ticket.id));
             0
@@ -1435,7 +1441,7 @@ fn versionar(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) ->
 }
 
 /// Un comentario: no toca el contrato.
-fn comentar(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
+async fn comentar(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
     let Some(note) = option(args, "--note") else {
         eprintln!("error: falta --note (el comentario)");
         return 2;
@@ -1444,7 +1450,7 @@ fn comentar(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> 
         eprintln!("error: {motivo}");
         return 1;
     }
-    match ticket_store::comentario(store, ticket, &ctx.actor, &note) {
+    match ticket_store::comentario(store, ticket, &ctx.actor, &note).await {
         Ok(_) => {
             print_line(&format!("{}: comentario", ticket.id));
             0
@@ -1457,7 +1463,7 @@ fn comentar(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> 
 }
 
 /// Un bloqueo: parcial (el ticket sigue) o total (el ticket para).
-fn bloquear(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
+async fn bloquear(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
     let Some(note) = option(args, "--note") else {
         eprintln!("error: falta --note (qué falta, qué intentó y quién puede decidir)");
         return 2;
@@ -1474,7 +1480,7 @@ fn bloquear(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> 
         );
         return 1;
     }
-    match ticket_store::bloquear(store, ticket, &ctx.actor, &note, total) {
+    match ticket_store::bloquear(store, ticket, &ctx.actor, &note, total).await {
         Ok(id) => {
             print_line(&format!("{}: bloqueo {id}", ticket.id));
             0
@@ -1487,7 +1493,7 @@ fn bloquear(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> 
 }
 
 /// El bloqueo queda resuelto.
-fn resolver_bloqueo(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
+async fn resolver_bloqueo(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
     let Some(bloqueado) = option(args, "--resolve-block") else {
         eprintln!("error: falta --resolve-block <id-evento> (el bloqueo a levantar)");
         return 2;
@@ -1496,7 +1502,7 @@ fn resolver_bloqueo(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[Stri
         eprintln!("error: {motivo}");
         return 1;
     }
-    match ticket_store::resolver_bloqueo(store, ticket, &bloqueado, &ctx.actor) {
+    match ticket_store::resolver_bloqueo(store, ticket, &bloqueado, &ctx.actor).await {
         Ok(()) => {
             print_line(&format!("{}: bloqueo {bloqueado} resuelto", ticket.id));
             0
@@ -1509,7 +1515,7 @@ fn resolver_bloqueo(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[Stri
 }
 
 /// El veredicto de calidad: se escribe y el estado no se mueve.
-fn veredicto(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
+async fn veredicto(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
     let Some(verdict) = option(args, "--verdict") else {
         eprintln!("error: falta --verdict (aprobado, aprobado con reparos o rechazado)");
         return 2;
@@ -1526,7 +1532,7 @@ fn veredicto(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) ->
         return 1;
     }
     let note = option(args, "--note").unwrap_or_default();
-    match ticket_store::veredicto(store, ticket, &ctx.actor, &verdict, &note) {
+    match ticket_store::veredicto(store, ticket, &ctx.actor, &verdict, &note).await {
         Ok(_) => {
             print_line(&format!("{}: veredicto {verdict}", ticket.id));
             0
@@ -1539,7 +1545,7 @@ fn veredicto(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) ->
 }
 
 /// La unificación de duplicados: solo el OAS.
-fn unificar(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
+async fn unificar(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
     let Some(hasta) = option(args, "--into") else {
         eprintln!("error: falta --into (el ticket que sobrevive)");
         return 2;
@@ -1554,7 +1560,7 @@ fn unificar(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> 
     }
     // El ticket que sobrevive tiene que estar: si no, el duplicado queda
     // apuntando a la nada.
-    match ticket_store::get(store, &hasta) {
+    match ticket_store::get(store, &hasta).await {
         Ok(Some(_)) => {}
         Ok(None) => {
             eprintln!("error: no está el ticket {hasta}");
@@ -1566,7 +1572,7 @@ fn unificar(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> 
         }
     }
     let note = option(args, "--note").unwrap_or_default();
-    match ticket_store::unificar(store, ticket, &ctx.actor, &hasta, &note) {
+    match ticket_store::unificar(store, ticket, &ctx.actor, &hasta, &note).await {
         Ok(_) => {
             print_line(&format!("{}: unificado en {hasta}", ticket.id));
             0
@@ -1581,7 +1587,7 @@ fn unificar(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> 
 /// El ticket queda esperando a otro: la pareja del bloqueo.
 ///
 /// El que espera lo declara: el OAS o el ejecutor del ticket.
-fn bloquear_por(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
+async fn bloquear_por(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
     let Some(bloqueador) = option(args, "--blocked-by") else {
         eprintln!("error: falta --blocked-by <T-009> (el ticket que bloquea)");
         return 2;
@@ -1590,7 +1596,7 @@ fn bloquear_por(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String])
         eprintln!("error: {motivo}");
         return 1;
     }
-    let otro = match ticket_store::get(store, &bloqueador) {
+    let otro = match ticket_store::get(store, &bloqueador).await {
         Ok(Some(otro)) => otro,
         Ok(None) => {
             eprintln!("error: no está el ticket {bloqueador}");
@@ -1606,7 +1612,7 @@ fn bloquear_por(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String])
         return 1;
     }
     let note = option(args, "--note").unwrap_or_default();
-    match ticket_store::bloquear_por(store, ticket, &otro, &ctx.actor, &note) {
+    match ticket_store::bloquear_por(store, ticket, &otro, &ctx.actor, &note).await {
         Ok(()) => {
             print_line(&format!("{}: espera a {bloqueador}", ticket.id));
             0
@@ -1619,7 +1625,7 @@ fn bloquear_por(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String])
 }
 
 /// El bloqueo por relación se levanta: solo el OAS.
-fn desbloquear_por(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
+async fn desbloquear_por(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
     let Some(bloqueador) = option(args, "--unblocks") else {
         eprintln!("error: falta --unblocks <T-009> (el ticket que deja de bloquear)");
         return 2;
@@ -1628,7 +1634,7 @@ fn desbloquear_por(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[Strin
         eprintln!("error: levantar el bloqueo de una relación es del OAS");
         return 1;
     }
-    let otro = match ticket_store::get(store, &bloqueador) {
+    let otro = match ticket_store::get(store, &bloqueador).await {
         Ok(Some(otro)) => otro,
         Ok(None) => {
             eprintln!("error: no está el ticket {bloqueador}");
@@ -1640,7 +1646,7 @@ fn desbloquear_por(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[Strin
         }
     };
     // El bloqueo tiene que estar: levantar lo que no está, no levanta nada.
-    let activos = match ticket_store::bloqueos(store, &ticket.id) {
+    let activos = match ticket_store::bloqueos(store, &ticket.id).await {
         Ok(activos) => activos,
         Err(message) => {
             eprintln!("error: {message}");
@@ -1652,7 +1658,7 @@ fn desbloquear_por(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[Strin
         return 1;
     }
     let note = option(args, "--note").unwrap_or_default();
-    match ticket_store::desbloquear_por(store, ticket, &otro, &ctx.actor, &note) {
+    match ticket_store::desbloquear_por(store, ticket, &otro, &ctx.actor, &note).await {
         Ok(()) => {
             print_line(&format!("{}: {bloqueador} ya no lo bloquea", ticket.id));
             0
@@ -1665,7 +1671,7 @@ fn desbloquear_por(store: &Store, ctx: &Contexto, ticket: &Ticket, args: &[Strin
 }
 
 /// El hash de la versión vigente: el ejecutor lo compara antes de empezar.
-fn verificar(_store: &Store, _ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
+async fn verificar(_store: &Store, _ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
     match option(args, "--hash") {
         Some(hash) => {
             if hash == ticket.contract_hash {
@@ -1690,7 +1696,7 @@ fn verificar(_store: &Store, _ctx: &Contexto, ticket: &Ticket, args: &[String]) 
 }
 
 /// Muestra el ticket: el resumen y, si pide, una parte.
-fn mostrar(store: &Store, _ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
+async fn mostrar(store: &Store, _ctx: &Contexto, ticket: &Ticket, args: &[String]) -> u8 {
     if let Some(campo) = option(args, "--field") {
         return match campo.as_str() {
             "state" => {
@@ -1701,7 +1707,7 @@ fn mostrar(store: &Store, _ctx: &Contexto, ticket: &Ticket, args: &[String]) -> 
                 print_line(&ticket.contract_hash);
                 0
             }
-            "contract" => match ticket_store::contrato_texto(store, &ticket.id) {
+            "contract" => match ticket_store::contrato_texto(store, &ticket.id).await {
                 Ok(Some(contract)) => {
                     print_line(&contract);
                     0
@@ -1731,7 +1737,7 @@ fn mostrar(store: &Store, _ctx: &Contexto, ticket: &Ticket, args: &[String]) -> 
                 print_line(&ticket.verdict);
                 0
             }
-            "blockers" => match ticket_store::bloqueos(store, &ticket.id) {
+            "blockers" => match ticket_store::bloqueos(store, &ticket.id).await {
                 Ok(bloqueos) => {
                     for bloqueo in bloqueos {
                         print_line(&format!(
@@ -1746,7 +1752,7 @@ fn mostrar(store: &Store, _ctx: &Contexto, ticket: &Ticket, args: &[String]) -> 
                     1
                 }
             },
-            "blocks" => match ticket_store::bloques_de(store, &ticket.id) {
+            "blocks" => match ticket_store::bloques_de(store, &ticket.id).await {
                 Ok(bloques) => {
                     for bloque in bloques {
                         print_line(&bloque);
@@ -1758,27 +1764,29 @@ fn mostrar(store: &Store, _ctx: &Contexto, ticket: &Ticket, args: &[String]) -> 
                     1
                 }
             },
-            "events" => match ticket_store::eventos_de(store, &format!("ticket:{}", ticket.id)) {
-                Ok(eventos) => {
-                    for evento in eventos {
-                        print_line(&format!(
-                            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                            evento.id,
-                            evento.ts,
-                            evento.kind,
-                            evento.actor,
-                            evento.actor_id,
-                            evento.state,
-                            evento.ref_doc
-                        ));
+            "events" => {
+                match ticket_store::eventos_de(store, &format!("ticket:{}", ticket.id)).await {
+                    Ok(eventos) => {
+                        for evento in eventos {
+                            print_line(&format!(
+                                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                                evento.id,
+                                evento.ts,
+                                evento.kind,
+                                evento.actor,
+                                evento.actor_id,
+                                evento.state,
+                                evento.ref_doc
+                            ));
+                        }
+                        0
                     }
-                    0
+                    Err(message) => {
+                        eprintln!("error: {message}");
+                        1
+                    }
                 }
-                Err(message) => {
-                    eprintln!("error: {message}");
-                    1
-                }
-            },
+            }
             otro => {
                 eprintln!(
                     "error: campo desconocido: {otro} (contract, state, hash, blockers, blocks, events, assignee, project, role, verdict)"
@@ -1813,7 +1821,7 @@ fn mostrar(store: &Store, _ctx: &Contexto, ticket: &Ticket, args: &[String]) -> 
     print_line(&format!("creado: {}", ticket.created_at));
     print_line(&format!("actualizado: {}", ticket.updated_at));
 
-    match ticket_store::bloqueos(store, &ticket.id) {
+    match ticket_store::bloqueos(store, &ticket.id).await {
         Ok(bloqueos) => {
             if !bloqueos.is_empty() {
                 print_line("bloqueos activos:");
@@ -1831,7 +1839,7 @@ fn mostrar(store: &Store, _ctx: &Contexto, ticket: &Ticket, args: &[String]) -> 
         }
     }
 
-    match ticket_store::bloques_de(store, &ticket.id) {
+    match ticket_store::bloques_de(store, &ticket.id).await {
         Ok(bloques) => {
             if !bloques.is_empty() {
                 print_line("bloquea a:");
@@ -1846,7 +1854,7 @@ fn mostrar(store: &Store, _ctx: &Contexto, ticket: &Ticket, args: &[String]) -> 
         }
     }
 
-    if let Ok(Some(contract)) = ticket_store::contrato_texto(store, &ticket.id) {
+    if let Ok(Some(contract)) = ticket_store::contrato_texto(store, &ticket.id).await {
         print_line("contrato:");
         print_line(&contract);
     }
@@ -2139,18 +2147,18 @@ mod tests {
     // -----------------------------------------------------------------------
 
     /// Una base de prueba, en un archivo temporal.
-    fn base(nombre: &str) -> Store {
+    async fn base(nombre: &str) -> Store {
         let path = std::env::temp_dir().join(format!(
             "docs-permisos-{nombre}-{}.db",
             crate::domain::store::unique()
         ));
         let store = Store::open(&path.to_string_lossy()).expect("no se pudo abrir la base");
-        store.migrate().expect("no se pudo crear el esquema");
+        store.migrate().await.expect("no se pudo crear el esquema");
         store
     }
 
     /// Siembra el roster: una persona en un proyecto, con su rol.
-    fn roster(store: &Store, persona_id: &str, rol: &str, proyecto: &str) {
+    async fn roster(store: &Store, persona_id: &str, rol: &str, proyecto: &str) {
         store
             .execute(
                 "INSERT INTO entities (entity_id, kind, name, feature_json, created_ts) VALUES (?, 'worker', ?, ?, '2026-12-17T00:00:00.000Z')",
@@ -2162,7 +2170,7 @@ mod tests {
                             .to_string(),
                     ),
                 ],
-            )
+            ).await
             .expect("no se pudo sembrar la persona");
         store
             .execute(
@@ -2175,12 +2183,12 @@ mod tests {
                             .to_string(),
                     ),
                 ],
-            )
+            ).await
             .expect("no se pudo sembrar el proyecto");
     }
 
     /// El contexto de una persona del roster.
-    fn contexto_de(store: &Store, id: &str) -> Contexto {
+    async fn contexto_de(store: &Store, id: &str) -> Contexto {
         Contexto::nuevo(
             store,
             Actor {
@@ -2189,21 +2197,26 @@ mod tests {
                 work_role: None,
             },
         )
+        .await
         .expect("no se pudo armar el contexto")
     }
 
     /// El contexto del OAS.
-    fn contexto_oas(store: &Store) -> Contexto {
-        Contexto::nuevo(store, actor("oas")).expect("no se pudo armar el contexto")
+    async fn contexto_oas(store: &Store) -> Contexto {
+        Contexto::nuevo(store, actor("oas"))
+            .await
+            .expect("no se pudo armar el contexto")
     }
 
     /// Un ticket creado en la base, con su primer evento.
-    fn ticket_en_base(store: &Store, id: &str) -> Ticket {
+    async fn ticket_en_base(store: &Store, id: &str) -> Ticket {
         let mut nuevo = ticket("DRAFT", "codigo", "bajo");
         nuevo.id = id.to_string();
         ticket_store::crear(store, &nuevo, "el contrato", &actor("oas"), &[])
+            .await
             .expect("no se pudo crear");
         ticket_store::get(store, id)
+            .await
             .expect("no se pudo leer")
             .expect("no está")
     }
@@ -2214,354 +2227,406 @@ mod tests {
 
     #[test]
     fn el_roster_escrito_habilita_los_permisos_del_runtime() {
-        let store = base("roster-cmd");
-        ticket_store::upsert_persona(&store, "111", "Ana", "developer", Some("core"))
-            .expect("no se pudo escribir");
-        ticket_store::upsert_proyecto(&store, "alpha", "Alpha", Some("111"), Some("c1"))
-            .expect("no se pudo escribir");
-        ticket_store::upsert_equipo(&store, "core", "Core", Some("111"))
-            .expect("no se pudo escribir");
-        ticket_store::miembro_de_proyecto(&store, "alpha", "111", false)
-            .expect("no se pudo escribir");
+        crate::bloquear(async {
+            let store = base("roster-cmd").await;
+            ticket_store::upsert_persona(&store, "111", "Ana", "developer", Some("core"))
+                .await
+                .expect("no se pudo escribir");
+            ticket_store::upsert_proyecto(&store, "alpha", "Alpha", Some("111"), Some("c1"))
+                .await
+                .expect("no se pudo escribir");
+            ticket_store::upsert_equipo(&store, "core", "Core", Some("111"))
+                .await
+                .expect("no se pudo escribir");
+            ticket_store::miembro_de_proyecto(&store, "alpha", "111", false)
+                .await
+                .expect("no se pudo escribir");
 
-        // La persona existe para el runtime: ve su proyecto y su rol.
-        let ctx = contexto_de(&store, "111");
-        let suyo = ticket("DRAFT", "codigo", "bajo");
-        assert!(ctx.puede_ver(&suyo));
+            // La persona existe para el runtime: ve su proyecto y su rol.
+            let ctx = contexto_de(&store, "111").await;
+            let suyo = ticket("DRAFT", "codigo", "bajo");
+            assert!(ctx.puede_ver(&suyo));
 
-        // Sin roster, la persona no existe: no ve nada.
-        let sin_roster = contexto_de(&store, "222");
-        assert!(!sin_roster.puede_ver(&suyo));
+            // Sin roster, la persona no existe: no ve nada.
+            let sin_roster = contexto_de(&store, "222").await;
+            assert!(!sin_roster.puede_ver(&suyo));
+        })
     }
 
     #[test]
     fn el_veredicto_usa_el_vocabulario_cerrado_y_no_mueve_el_estado() {
-        let store = base("veredicto-cmd");
-        let guardado = ticket_en_base(&store, "T-001");
-        let ctx = contexto_oas(&store);
+        crate::bloquear(async {
+            let store = base("veredicto-cmd").await;
+            let guardado = ticket_en_base(&store, "T-001").await;
+            let ctx = contexto_oas(&store).await;
 
-        let codigo = veredicto(
-            &store,
-            &ctx,
-            &guardado,
-            &["--verdict".to_string(), "aprobado con reparos".to_string()],
-        );
-        assert_eq!(codigo, 0);
-        let guardado = ticket_store::get(&store, "T-001")
-            .expect("lee")
-            .expect("existe");
-        assert_eq!(guardado.verdict, "aprobado con reparos");
-        assert_eq!(guardado.state, "DRAFT");
+            let codigo = veredicto(
+                &store,
+                &ctx,
+                &guardado,
+                &["--verdict".to_string(), "aprobado con reparos".to_string()],
+            )
+            .await;
+            assert_eq!(codigo, 0);
+            let guardado = ticket_store::get(&store, "T-001")
+                .await
+                .expect("lee")
+                .expect("existe");
+            assert_eq!(guardado.verdict, "aprobado con reparos");
+            assert_eq!(guardado.state, "DRAFT");
 
-        // Un veredicto fuera del vocabulario no pasa.
-        let codigo = veredicto(
-            &store,
-            &ctx,
-            &guardado,
-            &["--verdict".to_string(), "bueno".to_string()],
-        );
-        assert_eq!(codigo, 2);
+            // Un veredicto fuera del vocabulario no pasa.
+            let codigo = veredicto(
+                &store,
+                &ctx,
+                &guardado,
+                &["--verdict".to_string(), "bueno".to_string()],
+            )
+            .await;
+            assert_eq!(codigo, 2);
+        })
     }
 
     #[test]
     fn la_unificacion_es_del_oas_y_cancela_el_duplicado() {
-        let store = base("unificar-cmd");
-        let duplicado = ticket_en_base(&store, "T-001");
-        let _sobreviviente = ticket_en_base(&store, "T-002");
-        let ctx = contexto_oas(&store);
+        crate::bloquear(async {
+            let store = base("unificar-cmd").await;
+            let duplicado = ticket_en_base(&store, "T-001").await;
+            let _sobreviviente = ticket_en_base(&store, "T-002").await;
+            let ctx = contexto_oas(&store).await;
 
-        let codigo = unificar(
-            &store,
-            &ctx,
-            &duplicado,
-            &["--into".to_string(), "T-002".to_string()],
-        );
-        assert_eq!(codigo, 0);
-        let cancelado = ticket_store::get(&store, "T-001")
-            .expect("lee")
-            .expect("existe");
-        assert_eq!(cancelado.state, "CANCELLED");
-        let vivo = ticket_store::get(&store, "T-002")
-            .expect("lee")
-            .expect("existe");
-        assert_eq!(vivo.state, "DRAFT");
+            let codigo = unificar(
+                &store,
+                &ctx,
+                &duplicado,
+                &["--into".to_string(), "T-002".to_string()],
+            )
+            .await;
+            assert_eq!(codigo, 0);
+            let cancelado = ticket_store::get(&store, "T-001")
+                .await
+                .expect("lee")
+                .expect("existe");
+            assert_eq!(cancelado.state, "CANCELLED");
+            let vivo = ticket_store::get(&store, "T-002")
+                .await
+                .expect("lee")
+                .expect("existe");
+            assert_eq!(vivo.state, "DRAFT");
 
-        // Una persona no unifica: solo el OAS.
-        let persona = contexto_de(&store, "222");
-        let codigo = unificar(
-            &store,
-            &persona,
-            &duplicado,
-            &["--into".to_string(), "T-002".to_string()],
-        );
-        assert_eq!(codigo, 1);
+            // Una persona no unifica: solo el OAS.
+            let persona = contexto_de(&store, "222").await;
+            let codigo = unificar(
+                &store,
+                &persona,
+                &duplicado,
+                &["--into".to_string(), "T-002".to_string()],
+            )
+            .await;
+            assert_eq!(codigo, 1);
+        })
     }
 
     #[test]
     fn la_relacion_de_bloqueo_deja_la_pareja_en_el_log() {
-        let store = base("relacion-cmd");
-        let bloqueado = ticket_en_base(&store, "T-001");
-        let _bloqueador = ticket_en_base(&store, "T-002");
-        let ctx = contexto_oas(&store);
+        crate::bloquear(async {
+            let store = base("relacion-cmd").await;
+            let bloqueado = ticket_en_base(&store, "T-001").await;
+            let _bloqueador = ticket_en_base(&store, "T-002").await;
+            let ctx = contexto_oas(&store).await;
 
-        let codigo = bloquear_por(
-            &store,
-            &ctx,
-            &bloqueado,
-            &["--blocked-by".to_string(), "T-002".to_string()],
-        );
-        assert_eq!(codigo, 0);
-        let activos = ticket_store::bloqueos(&store, "T-001").expect("lee");
-        assert_eq!(activos.len(), 1);
-        assert_eq!(activos[0].block_id, "T-002");
-        assert_eq!(
-            ticket_store::bloques_de(&store, "T-002").expect("lee"),
-            vec!["T-001".to_string()]
-        );
+            let codigo = bloquear_por(
+                &store,
+                &ctx,
+                &bloqueado,
+                &["--blocked-by".to_string(), "T-002".to_string()],
+            )
+            .await;
+            assert_eq!(codigo, 0);
+            let activos = ticket_store::bloqueos(&store, "T-001").await.expect("lee");
+            assert_eq!(activos.len(), 1);
+            assert_eq!(activos[0].block_id, "T-002");
+            assert_eq!(
+                ticket_store::bloques_de(&store, "T-002")
+                    .await
+                    .expect("lee"),
+                vec!["T-001".to_string()]
+            );
 
-        // Levantar el bloqueo es del OAS.
-        let persona = contexto_de(&store, "222");
-        let codigo = desbloquear_por(
-            &store,
-            &persona,
-            &bloqueado,
-            &["--unblocks".to_string(), "T-002".to_string()],
-        );
-        assert_eq!(codigo, 1);
+            // Levantar el bloqueo es del OAS.
+            let persona = contexto_de(&store, "222").await;
+            let codigo = desbloquear_por(
+                &store,
+                &persona,
+                &bloqueado,
+                &["--unblocks".to_string(), "T-002".to_string()],
+            )
+            .await;
+            assert_eq!(codigo, 1);
 
-        let codigo = desbloquear_por(
-            &store,
-            &ctx,
-            &bloqueado,
-            &["--unblocks".to_string(), "T-002".to_string()],
-        );
-        assert_eq!(codigo, 0);
-        assert!(ticket_store::bloqueos(&store, "T-001")
-            .expect("lee")
-            .is_empty());
-        assert!(ticket_store::bloques_de(&store, "T-002")
-            .expect("lee")
-            .is_empty());
+            let codigo = desbloquear_por(
+                &store,
+                &ctx,
+                &bloqueado,
+                &["--unblocks".to_string(), "T-002".to_string()],
+            )
+            .await;
+            assert_eq!(codigo, 0);
+            assert!(ticket_store::bloqueos(&store, "T-001")
+                .await
+                .expect("lee")
+                .is_empty());
+            assert!(ticket_store::bloques_de(&store, "T-002")
+                .await
+                .expect("lee")
+                .is_empty());
+        })
     }
 
     #[test]
     fn la_guarda_del_tomar_no_deja_copia_del_responsable() {
-        let store = base("guarda-cmd");
-        let guardado = ticket_en_base(&store, "T-001");
-        ticket_store::mover(&store, &guardado, "APPROVED", &actor("oas"), "aprobado")
-            .expect("no se pudo mover");
-        let guardado = ticket_store::get(&store, "T-001")
-            .expect("lee")
-            .expect("existe");
-        ticket_store::mover(&store, &guardado, "READY", &actor("oas"), "listo")
-            .expect("no se pudo mover");
-        let guardado = ticket_store::get(&store, "T-001")
-            .expect("lee")
-            .expect("existe");
+        crate::bloquear(async {
+            let store = base("guarda-cmd").await;
+            let guardado = ticket_en_base(&store, "T-001").await;
+            ticket_store::mover(&store, &guardado, "APPROVED", &actor("oas"), "aprobado")
+                .await
+                .expect("no se pudo mover");
+            let guardado = ticket_store::get(&store, "T-001")
+                .await
+                .expect("lee")
+                .expect("existe");
+            ticket_store::mover(&store, &guardado, "READY", &actor("oas"), "listo")
+                .await
+                .expect("no se pudo mover");
+            let guardado = ticket_store::get(&store, "T-001")
+                .await
+                .expect("lee")
+                .expect("existe");
 
-        ticket_store::tomar(&store, &guardado, &actor("cag")).expect("no se pudo tomar");
+            ticket_store::tomar(&store, &guardado, &actor("cag"))
+                .await
+                .expect("no se pudo tomar");
 
-        // La fila de la guarda sale con el evento: no queda copia.
-        let filas = store
-            .query("SELECT COUNT(*) FROM ticket_claims", &[])
-            .expect("no se pudo leer");
-        assert_eq!(filas[0][0].as_i64().unwrap_or_default(), 0);
+            // La fila de la guarda sale con el evento: no queda copia.
+            let filas = store
+                .query("SELECT COUNT(*) FROM ticket_claims", &[])
+                .await
+                .expect("no se pudo leer");
+            assert_eq!(filas[0][0].as_i64().unwrap_or_default(), 0);
+        })
     }
 
     #[test]
     fn una_persona_ve_su_proyecto_y_su_rol() {
-        let store = base("visibilidad");
-        roster(&store, "111", "developer", "alpha");
-        let ctx = contexto_de(&store, "111");
+        crate::bloquear(async {
+            let store = base("visibilidad").await;
+            roster(&store, "111", "developer", "alpha").await;
+            let ctx = contexto_de(&store, "111").await;
 
-        let suyo = ticket("DRAFT", "codigo", "bajo");
-        assert!(ctx.puede_ver(&suyo));
+            let suyo = ticket("DRAFT", "codigo", "bajo");
+            assert!(ctx.puede_ver(&suyo));
 
-        let de_otro_rol = ticket("DRAFT", "codigo", "bajo");
-        let de_otro_rol = Ticket {
-            role: "diseñador".to_string(),
-            ..de_otro_rol
-        };
-        assert!(!ctx.puede_ver(&de_otro_rol));
+            let de_otro_rol = ticket("DRAFT", "codigo", "bajo");
+            let de_otro_rol = Ticket {
+                role: "diseñador".to_string(),
+                ..de_otro_rol
+            };
+            assert!(!ctx.puede_ver(&de_otro_rol));
 
-        let de_otro_proyecto = Ticket {
-            project: "beta".to_string(),
-            ..de_otro_rol.clone()
-        };
-        assert!(!ctx.puede_ver(&de_otro_proyecto));
+            let de_otro_proyecto = Ticket {
+                project: "beta".to_string(),
+                ..de_otro_rol.clone()
+            };
+            assert!(!ctx.puede_ver(&de_otro_proyecto));
+        })
     }
 
     #[test]
     fn el_oas_ve_todo_y_el_cag_solo_lo_suyo() {
-        let store = base("visibilidad-agentes");
-        let oas = Contexto::nuevo(
-            &store,
-            Actor {
-                role: "oas".to_string(),
-                id: None,
-                work_role: None,
-            },
-        )
-        .expect("contexto");
-        let cag = Contexto::nuevo(
-            &store,
-            Actor {
-                role: "cag".to_string(),
-                id: None,
-                work_role: None,
-            },
-        )
-        .expect("contexto");
-        let de_una_persona = Ticket {
-            executor: "persona".to_string(),
-            ..ticket("DRAFT", "codigo", "bajo")
-        };
-        assert!(oas.puede_ver(&de_una_persona));
-        assert!(!cag.puede_ver(&de_una_persona));
-        assert!(cag.puede_ver(&ticket("DRAFT", "codigo", "bajo")));
+        crate::bloquear(async {
+            let store = base("visibilidad-agentes").await;
+            let oas = Contexto::nuevo(
+                &store,
+                Actor {
+                    role: "oas".to_string(),
+                    id: None,
+                    work_role: None,
+                },
+            )
+            .await
+            .expect("contexto");
+            let cag = Contexto::nuevo(
+                &store,
+                Actor {
+                    role: "cag".to_string(),
+                    id: None,
+                    work_role: None,
+                },
+            )
+            .await
+            .expect("contexto");
+            let de_una_persona = Ticket {
+                executor: "persona".to_string(),
+                ..ticket("DRAFT", "codigo", "bajo")
+            };
+            assert!(oas.puede_ver(&de_una_persona));
+            assert!(!cag.puede_ver(&de_una_persona));
+            assert!(cag.puede_ver(&ticket("DRAFT", "codigo", "bajo")));
+        })
     }
 
     #[test]
     fn el_po_maneja_los_tickets_de_su_proyecto() {
-        let store = base("po");
-        store
+        crate::bloquear(async {
+            let store = base("po").await;
+            store
             .execute(
                 "INSERT INTO entities (entity_id, kind, name, feature_json, created_ts) VALUES ('project:alpha', 'project', 'alpha', ?, '2026-12-17T00:00:00.000Z')",
                 &[serde_json::Value::from(
                     serde_json::json!({"po": "111", "members": ["111", "222"]}).to_string(),
                 )],
-            )
+            ).await
             .expect("proyecto");
-        store
+            store
             .execute(
                 "INSERT INTO entities (entity_id, kind, name, feature_json, created_ts) VALUES ('worker:111', 'worker', '111', ?, '2026-12-17T00:00:00.000Z')",
                 &[serde_json::Value::from(
                     serde_json::json!({"discord_id": "111", "role": "developer", "team": "core"})
                         .to_string(),
                 )],
-            )
+            ).await
             .expect("persona");
-        let ctx = contexto_de(&store, "111");
-        let de_otro = Ticket {
-            role: "diseñador".to_string(),
-            assignee: "222".to_string(),
-            ..ticket("DRAFT", "codigo", "bajo")
-        };
-        assert!(ctx.manda_en_el_grupo(&de_otro));
-        assert!(ctx.puede_ver(&de_otro));
+            let ctx = contexto_de(&store, "111").await;
+            let de_otro = Ticket {
+                role: "diseñador".to_string(),
+                assignee: "222".to_string(),
+                ..ticket("DRAFT", "codigo", "bajo")
+            };
+            assert!(ctx.manda_en_el_grupo(&de_otro));
+            assert!(ctx.puede_ver(&de_otro));
+        })
     }
 
     #[test]
     fn el_po_ve_los_tickets_sin_asignar_de_su_proyecto() {
-        let store = base("po-visibilidad");
-        // El PO del proyecto, con un rol que no es el del ticket.
-        store
+        crate::bloquear(async {
+            let store = base("po-visibilidad").await;
+            // El PO del proyecto, con un rol que no es el del ticket.
+            store
             .execute(
                 "INSERT INTO entities (entity_id, kind, name, feature_json, created_ts) VALUES ('project:alpha', 'project', 'alpha', ?, '2026-12-17T00:00:00.000Z')",
                 &[serde_json::Value::from(
                     serde_json::json!({"po": "111", "members": ["111"]}).to_string(),
                 )],
-            )
+            ).await
             .expect("proyecto");
-        store
+            store
             .execute(
                 "INSERT INTO entities (entity_id, kind, name, feature_json, created_ts) VALUES ('worker:111', 'worker', '111', ?, '2026-12-17T00:00:00.000Z')",
                 &[serde_json::Value::from(
                     serde_json::json!({"discord_id": "111", "role": "diseñador", "team": "core"})
                         .to_string(),
                 )],
-            )
+            ).await
             .expect("persona");
-        let ctx = contexto_de(&store, "111");
-        // El ticket no tiene responsable: el PO tiene que verlo igual, o no
-        // puede repartirlo.
-        let sin_asignar = Ticket {
-            role: "developer".to_string(),
-            ..ticket("DRAFT", "codigo", "bajo")
-        };
-        assert!(ctx.puede_ver(&sin_asignar));
+            let ctx = contexto_de(&store, "111").await;
+            // El ticket no tiene responsable: el PO tiene que verlo igual, o no
+            // puede repartirlo.
+            let sin_asignar = Ticket {
+                role: "developer".to_string(),
+                ..ticket("DRAFT", "codigo", "bajo")
+            };
+            assert!(ctx.puede_ver(&sin_asignar));
+        })
     }
 
     #[test]
     fn el_lider_ve_los_tickets_sin_asignar_de_su_equipo() {
-        let store = base("lider-visibilidad");
-        // El equipo del rol "developer", con su líder.
-        store
+        crate::bloquear(async {
+            let store = base("lider-visibilidad").await;
+            // El equipo del rol "developer", con su líder.
+            store
             .execute(
                 "INSERT INTO entities (entity_id, kind, name, feature_json, created_ts) VALUES ('team:core', 'team', 'core', ?, '2026-12-17T00:00:00.000Z')",
                 &[serde_json::Value::from(
                     serde_json::json!({"lead": "111", "members": ["222"]}).to_string(),
                 )],
-            )
+            ).await
             .expect("equipo");
-        // El líder tiene otro rol: el ticket es del rol de un miembro.
-        store
+            // El líder tiene otro rol: el ticket es del rol de un miembro.
+            store
             .execute(
                 "INSERT INTO entities (entity_id, kind, name, feature_json, created_ts) VALUES ('worker:111', 'worker', '111', ?, '2026-12-17T00:00:00.000Z')",
                 &[serde_json::Value::from(
                     serde_json::json!({"discord_id": "111", "role": "diseñador", "team": "core"})
                         .to_string(),
                 )],
-            )
+            ).await
             .expect("lider");
-        store
+            store
             .execute(
                 "INSERT INTO entities (entity_id, kind, name, feature_json, created_ts) VALUES ('worker:222', 'worker', '222', ?, '2026-12-17T00:00:00.000Z')",
                 &[serde_json::Value::from(
                     serde_json::json!({"discord_id": "222", "role": "developer", "team": "core"})
                         .to_string(),
                 )],
-            )
+            ).await
             .expect("miembro");
-        let ctx = contexto_de(&store, "111");
-        // El ticket es del equipo (rol "developer") y no tiene responsable.
-        let sin_asignar = Ticket {
-            role: "developer".to_string(),
-            project: "alpha".to_string(),
-            ..ticket("DRAFT", "codigo", "bajo")
-        };
-        assert!(ctx.puede_ver(&sin_asignar));
-        // Uno de otro rol, que no es del equipo, no se ve.
-        let de_otro = Ticket {
-            role: "qa".to_string(),
-            project: "alpha".to_string(),
-            ..ticket("DRAFT", "codigo", "bajo")
-        };
-        assert!(!ctx.puede_ver(&de_otro));
+            let ctx = contexto_de(&store, "111").await;
+            // El ticket es del equipo (rol "developer") y no tiene responsable.
+            let sin_asignar = Ticket {
+                role: "developer".to_string(),
+                project: "alpha".to_string(),
+                ..ticket("DRAFT", "codigo", "bajo")
+            };
+            assert!(ctx.puede_ver(&sin_asignar));
+            // Uno de otro rol, que no es del equipo, no se ve.
+            let de_otro = Ticket {
+                role: "qa".to_string(),
+                project: "alpha".to_string(),
+                ..ticket("DRAFT", "codigo", "bajo")
+            };
+            assert!(!ctx.puede_ver(&de_otro));
+        })
     }
 
     #[test]
     fn abrir_un_ticket_es_del_oas_o_del_rol_de_la_persona() {
-        let store = base("abrir");
-        roster(&store, "111", "developer", "alpha");
-        let ctx = contexto_de(&store, "111");
-        assert!(permiso_abrir(&ctx, "alpha", "developer").is_ok());
-        let error = permiso_abrir(&ctx, "alpha", "diseñador").expect_err("otro rol");
-        assert!(error.contains("tu rol"), "{error}");
-        let error = permiso_abrir(&ctx, "beta", "developer").expect_err("otro proyecto");
-        assert!(error.contains("no estás en el proyecto"), "{error}");
+        crate::bloquear(async {
+            let store = base("abrir").await;
+            roster(&store, "111", "developer", "alpha").await;
+            let ctx = contexto_de(&store, "111").await;
+            assert!(permiso_abrir(&ctx, "alpha", "developer").is_ok());
+            let error = permiso_abrir(&ctx, "alpha", "diseñador").expect_err("otro rol");
+            assert!(error.contains("tu rol"), "{error}");
+            let error = permiso_abrir(&ctx, "beta", "developer").expect_err("otro proyecto");
+            assert!(error.contains("no estás en el proyecto"), "{error}");
+        })
     }
 
     #[test]
     fn el_codigo_lo_aprueba_el_po_o_el_lider_del_grupo() {
-        let store = base("aprobar");
-        roster(&store, "111", "developer", "alpha");
-        let ctx = contexto_de(&store, "111");
-        let codigo = ticket("DRAFT", "codigo", "bajo");
-        let error = permiso_transicion(&ctx, &codigo, "APPROVED").expect_err("no es PO");
-        assert!(error.contains("PO"), "{error}");
+        crate::bloquear(async {
+            let store = base("aprobar").await;
+            roster(&store, "111", "developer", "alpha").await;
+            let ctx = contexto_de(&store, "111").await;
+            let codigo = ticket("DRAFT", "codigo", "bajo");
+            let error = permiso_transicion(&ctx, &codigo, "APPROVED").expect_err("no es PO");
+            assert!(error.contains("PO"), "{error}");
 
-        // Con el PO, sí.
-        store
-            .execute(
-                "UPDATE entities SET feature_json = ? WHERE entity_id = 'project:alpha'",
-                &[serde_json::Value::from(
-                    serde_json::json!({"po": "111", "members": ["111"]}).to_string(),
-                )],
-            )
-            .expect("proyecto");
-        let ctx = contexto_de(&store, "111");
-        assert!(permiso_transicion(&ctx, &codigo, "APPROVED").is_ok());
+            // Con el PO, sí.
+            store
+                .execute(
+                    "UPDATE entities SET feature_json = ? WHERE entity_id = 'project:alpha'",
+                    &[serde_json::Value::from(
+                        serde_json::json!({"po": "111", "members": ["111"]}).to_string(),
+                    )],
+                )
+                .await
+                .expect("proyecto");
+            let ctx = contexto_de(&store, "111").await;
+            assert!(permiso_transicion(&ctx, &codigo, "APPROVED").is_ok());
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -2623,23 +2688,28 @@ mod tests {
 
     #[test]
     fn la_busqueda_del_roster_encuentra_a_la_persona() {
-        let store = base("roster-buscar");
-        roster(&store, "111", "developer", "alpha");
-        ticket_store::upsert_persona(&store, "222", "Beto", "diseñador", Some("core"))
-            .expect("no se pudo escribir");
+        crate::bloquear(async {
+            let store = base("roster-buscar").await;
+            roster(&store, "111", "developer", "alpha").await;
+            ticket_store::upsert_persona(&store, "222", "Beto", "diseñador", Some("core"))
+                .await
+                .expect("no se pudo escribir");
 
-        let por_nombre = buscar_personas(&store, "beto").expect("busqueda");
-        assert_eq!(por_nombre.len(), 1);
-        assert_eq!(por_nombre[0].id, "222");
-        assert_eq!(por_nombre[0].rol, "diseñador");
+            let por_nombre = buscar_personas(&store, "beto").await.expect("busqueda");
+            assert_eq!(por_nombre.len(), 1);
+            assert_eq!(por_nombre[0].id, "222");
+            assert_eq!(por_nombre[0].rol, "diseñador");
 
-        // Por rol también: el rol es parte de lo que la gente dice.
-        let por_rol = buscar_personas(&store, "developer").expect("busqueda");
-        assert_eq!(por_rol.len(), 1);
-        assert_eq!(por_rol[0].id, "111");
+            // Por rol también: el rol es parte de lo que la gente dice.
+            let por_rol = buscar_personas(&store, "developer")
+                .await
+                .expect("busqueda");
+            assert_eq!(por_rol.len(), 1);
+            assert_eq!(por_rol[0].id, "111");
 
-        // Y una persona que no está no aparece.
-        let nadie = buscar_personas(&store, "zeta").expect("busqueda");
-        assert!(nadie.is_empty());
+            // Y una persona que no está no aparece.
+            let nadie = buscar_personas(&store, "zeta").await.expect("busqueda");
+            assert!(nadie.is_empty());
+        })
     }
 }

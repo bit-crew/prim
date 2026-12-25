@@ -28,11 +28,10 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 ureq = { version = "3", features = ["json"] }
 
 # Lo que necesita el modulo wasm: el puente con el runtime y la Fetch API.
-# El `ureq` sin TLS es para el codigo del dominio que llama a una API por
-# HTTP: en el Worker ese camino no se usa (el Store va por la Fetch API).
+# El cliente HTTP del Worker es la Fetch API del runtime: no hay `ureq` ni
+# ningun otro transporte bloqueante en el build de wasm.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"
-ureq = { version = "3", default-features = false, features = ["json"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = [

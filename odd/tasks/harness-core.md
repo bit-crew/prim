@@ -1096,3 +1096,25 @@ gate en verde en cada uno. Cada commit deja el sistema funcionando.
   espera ahora que el agente de codigo reciba tambien `embed`; sigue ignorado
   (e2e: red y release), y hoy la verificacion no aplica porque el release
   publicado todavia no trae el set completo de tools.
+
+- L21 (2026-12-25, implementada): **D7 — el Core es asincrono y el Worker lo
+  puede atender.** El dominio (`core/src/domain/`) deja de ser sincrono: el
+  Store habla con Turso por HTTP y en el Worker el unico cliente es la Fetch
+  API, que es asincrona (L3). El cliente HTTP detras del trait
+  `domain::store::ClienteHttp` ahora es asincrono y generico —una peticion
+  (metodo, url, cabeceras, cuerpo) y una respuesta (estado, cuerpo)—: en el
+  binario lo atiende `ureq` en un hilo aparte (el ejecutor no espera la red) y
+  en el Worker la Fetch API del runtime. Las otras dos salidas del dominio que
+  hablaban HTTP por su cuenta —la API de los embeddings
+  (`conocimiento::vector_api`) y la plataforma de la memoria
+  (`memoria::bajar`)— pasan por el mismo cliente, asi que tambien funcionan en
+  el Worker. Todo lo que toca la base (`Store::query`, `Store::execute`, el
+  esquema, los tickets, el roster, la traza, la memoria y el conocimiento)
+  es `async fn`, y el dispatcher del MCP (`api::mcp::despachar`) tambien. El
+  binario nativo y el tool `docs` tapan el asincronismo con un executor
+  minimo, sin runtime externo: `prim_core::bloquear` (un hilo, un candado y
+  una senal; `core/src/lib.rs`). El punto de entrada del modulo wasm
+  (`core/deploy/worker/src/lib.rs`) devuelve una promesa de JavaScript: el
+  shim (`core/deploy/src/worker.js`) la tiene que esperar. Los transportes
+  nativos (`api::http` y `api::stdio`) son del host: en el Worker no hay
+  sockets ni entrada estandar.
