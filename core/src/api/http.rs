@@ -246,8 +246,12 @@ mod tests {
         let catalogo = Catalogo::embebido();
         let escucha = escuchar(0).expect("no se pudo escuchar");
         let puerto = escucha.local_addr().expect("direccion").port();
+        let path = std::env::temp_dir().join("docs_http_elicitation.db");
+        let dsn = format!("file:{}", path.to_string_lossy());
+        let catalogo_hilo = catalogo.clone();
         let servidor = std::thread::spawn(move || {
-            let _ = atender(&base.store, &catalogo, escucha);
+            let store = crate::domain::store::Store::open(&dsn).unwrap();
+            let _ = atender(&store, &catalogo_hilo, escucha);
         });
 
         let respuesta = post(puerto, r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
@@ -281,8 +285,12 @@ mod tests {
         let catalogo = Catalogo::embebido();
         let escucha = escuchar(0).expect("no se pudo escuchar");
         let puerto = escucha.local_addr().expect("direccion").port();
+        let path = std::env::temp_dir().join("docs_http_elicitation.db");
+        let dsn = format!("file:{}", path.to_string_lossy());
+        let catalogo_hilo = catalogo.clone();
         let servidor = std::thread::spawn(move || {
-            let _ = atender(&base.store, &catalogo, escucha);
+            let store = crate::domain::store::Store::open(&dsn).unwrap();
+            let _ = atender(&store, &catalogo_hilo, escucha);
         });
 
         // Una ruta que no existe.

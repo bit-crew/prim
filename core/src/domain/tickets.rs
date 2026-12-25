@@ -373,6 +373,92 @@ impl Contexto {
 }
 
 // ---------------------------------------------------------------------------
+// Quién aprueba.
+// ---------------------------------------------------------------------------
+
+/// A quién le corresponde aprobar un ticket.
+///
+/// La identidad es la del id de Discord: la sesión la asegura, el dominio
+/// decide a quién se le pregunta.
+#[derive(Debug, Clone)]
+pub(crate) struct Aprobador {
+    /// El id de Discord de quien aprueba.
+    pub id: String,
+    /// El nombre visible, si el roster lo tiene.
+    pub nombre: String,
+    /// El rol de trabajo.
+    pub rol: String,
+}
+
+/// A quién se le pide la aprobación de este ticket.
+///
+/// El PO del proyecto primero; si el proyecto no tiene PO, el líder del
+/// equipo que tiene el ticket. Cada candidato se prueba con las mismas
+/// reglas del permiso —el que no puede aprobar, no entra en la lista—, así
+/// que la lista que sale es la de las personas que de verdad pueden.
+///
+/// El error dice qué falta: sin PO y sin líder que pueda, no hay a quién
+/// preguntarle.
+pub(crate) fn aprobador(
+    store: &Store,
+    ctx: &Contexto,
+    ticket: &Ticket,
+) -> Result<Aprobador, String> {
+    let candidatos = candidatos_a_aprobacion(ctx, ticket);
+    for id in candidatos {
+        let actor = Actor {
+            role: "persona".to_string(),
+            id: Some(id.clone()),
+            work_role: None,
+        };
+        let Ok(candidato) = Contexto::nuevo(store, actor) else {
+            continue;
+        };
+        if permiso_transicion(&candidato, ticket, "APPROVED").is_err() {
+            continue;
+        }
+        let rol = candidato
+            .persona
+            .as_ref()
+            .map(|persona| persona.rol.clone())
+            .unwrap_or_default();
+        let nombre = ticket_store::entidad(store, &format!("worker:{id}"))
+            .ok()
+            .flatten()
+            .map(|entidad| entidad.name)
+            .unwrap_or_default();
+        return Ok(Aprobador { id, nombre, rol });
+    }
+    Err(format!(
+        "no hay a quién pedirle la aprobación de {}: el proyecto {} no tiene PO y ningún líder de su equipo puede aprobarlo",
+        ticket.id, ticket.project
+    ))
+}
+
+/// Los candidatos a aprobar un ticket: el PO del proyecto y los líderes de
+/// los equipos que lo tienen.
+///
+/// La lista es de identidades, no de permisos: el permiso lo aplica
+/// `aprobador`, con las mismas reglas de la transición.
+fn candidatos_a_aprobacion(ctx: &Contexto, ticket: &Ticket) -> Vec<String> {
+    let mut candidatos: Vec<String> = Vec::new();
+    if let Some(proyecto) = ctx.proyectos.iter().find(|p| p.es(&ticket.project)) {
+        if !proyecto.po.is_empty() {
+            candidatos.push(proyecto.po.clone());
+        }
+    }
+    for grupo in &ctx.grupos {
+        if grupo.lead.is_empty() || !ctx.grupo_tiene_el_ticket(grupo, ticket) {
+            continue;
+        }
+        if !candidatos.contains(&grupo.lead) {
+            candidatos.push(grupo.lead.clone());
+        }
+    }
+    candidatos
+}
+
+// ---------------------------------------------------------------------------
 // La máquina de estados.
 // ---------------------------------------------------------------------------
 

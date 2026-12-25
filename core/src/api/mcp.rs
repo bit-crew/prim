@@ -55,6 +55,10 @@ pub struct Peticion {
     pub method: String,
     /// Los parámetros del método.
     pub params: Option<Value>,
+    /// Los metadatos de la petición: `_meta`.
+    ///
+    /// Acá viven las capacidades que declara el cliente.
+    pub meta: Option<Value>,
 }
 
 impl Peticion {
@@ -84,7 +88,30 @@ impl Peticion {
             .to_string();
         let id = objeto.get("id").cloned().filter(|id| !id.is_null());
         let params = objeto.get("params").cloned();
-        Ok(Peticion { id, method, params })
+        let meta = objeto.get("_meta").cloned();
+        Ok(Peticion {
+            id,
+            method,
+            params,
+            meta,
+        })
+    }
+
+    /// La petición, en JSON: la que va del servidor al cliente.
+    ///
+    /// La usa el servidor para preguntar: la petición de elicitation sale
+    /// por el mismo canal, en el orden del protocolo.
+    pub fn a_json(&self) -> Value {
+        let mut objeto = serde_json::Map::new();
+        objeto.insert("jsonrpc".to_string(), Value::from("2.0"));
+        if let Some(id) = &self.id {
+            objeto.insert("id".to_string(), id.clone());
+        }
+        objeto.insert("method".to_string(), Value::from(self.method.clone()));
+        if let Some(params) = &self.params {
+            objeto.insert("params".to_string(), params.clone());
+        }
+        Value::Object(objeto)
     }
 }
 
@@ -171,28 +198,78 @@ impl Respuesta {
 ///
 /// Las notificaciones —las peticiones sin `id`— se procesan y no se
 /// responden: el protocolo lo dice.
+///
+/// Es el camino puro: no hay sesión ni ida y vuelta. El
+/// `despachar_con_estado` de abajo es el camino de los transportes que
+/// pueden preguntar al cliente.
 pub fn despachar(store: &Store, catalogo: &Catalogo, peticion: &Peticion) -> Respuesta {
+    let mut estado = Estado::nuevo();
+    match despachar_con_estado(&mut estado, store, catalogo, peticion) {
+        Despliegue::Respuesta(respuesta) => respuesta,
+        // Sin sesión no hay elicitation: la pregunta no llega a nadie.
+        Despliegue::Pregunta(pregunta) => Respuesta::error(
+            pregunta.llamada,
+            ERROR_INTERNO,
+            "este transporte no puede sostener la aprobación: la aprobación va por el transporte con ida y vuelta",
+        ),
+    }
+}
+
+/// El manejador con estado: la sesión del cliente y las aprobaciones.
+///
+/// Es el camino de los transportes que hacen el ida y vuelta. La respuesta
+/// del cliente a una elicitation puede venir en el request siguiente, en
+/// `inputResponses`: primero se aplica esa, y después se sigue.
+pub fn despachar_con_estado(
+    estado: &mut Estado,
+    store: &Store,
+    catalogo: &Catalogo,
+    peticion: &Peticion,
+) -> Despliegue {
+    // Las respuestas del cliente a una elicitation: las trae el request
+    // siguiente.
+    if let Some(respuestas) = input_responses(peticion) {
+        return Despliegue::Respuesta(responder_input_responses(
+            estado,
+            store,
+            respuestas,
+            peticion.id.clone(),
+        ));
+    }
     let Some(id) = peticion.id.clone() else {
-        return Respuesta::notificacion();
+        return Despliegue::Respuesta(Respuesta::notificacion());
     };
     match peticion.method.as_str() {
-        "initialize" => initialize(id),
-        "server/discover" => Respuesta::resultado(id, descubrir()),
-        "ping" => Respuesta::resultado(id, json!({})),
-        "tools/list" => Respuesta::resultado(id, json!({"tools": herramientas()})),
-        "tools/call" => tools_call(store, id, peticion.params.as_ref()),
-        "resources/list" => Respuesta::resultado(id, recursos(catalogo)),
-        "resources/templates/list" => Respuesta::resultado(id, plantillas_de_recursos()),
-        "resources/read" => resources_read(store, catalogo, id, peticion.params.as_ref()),
-        "prompts/list" => Respuesta::resultado(id, prompts()),
-        "prompts/get" => prompts_get(catalogo, id, peticion.params.as_ref()),
-        "skills/list" => Respuesta::resultado(id, skills_list(catalogo)),
-        "skills/get" => skills_get(catalogo, id, peticion.params.as_ref()),
-        otro => Respuesta::error(
+        "initialize" => {
+            // El cliente declara lo que puede: la negociación es suya.
+            negociar(estado, peticion);
+            Despliegue::Respuesta(initialize(id))
+        }
+        "server/discover" => Despliegue::Respuesta(Respuesta::resultado(id, descubrir())),
+        "ping" => Despliegue::Respuesta(Respuesta::resultado(id, json!({}))),
+        "tools/list" => {
+            Despliegue::Respuesta(Respuesta::resultado(id, json!({"tools": herramientas()})))
+        }
+        "tools/call" => tools_call(estado, store, id, peticion.params.as_ref()),
+        "resources/list" => Despliegue::Respuesta(Respuesta::resultado(id, recursos(catalogo))),
+        "resources/templates/list" => {
+            Despliegue::Respuesta(Respuesta::resultado(id, plantillas_de_recursos()))
+        }
+        "resources/read" => Despliegue::Respuesta(resources_read(
+            store,
+            catalogo,
+            id,
+            peticion.params.as_ref(),
+        )),
+        "prompts/list" => Despliegue::Respuesta(Respuesta::resultado(id, prompts())),
+        "prompts/get" => Despliegue::Respuesta(prompts_get(catalogo, id, peticion.params.as_ref())),
+        "skills/list" => Despliegue::Respuesta(Respuesta::resultado(id, skills_list(catalogo))),
+        "skills/get" => Despliegue::Respuesta(skills_get(catalogo, id, peticion.params.as_ref())),
+        otro => Despliegue::Respuesta(Respuesta::error(
             id,
             ERROR_METODO_DESCONOCIDO,
             format!("método desconocido: {otro}"),
-        ),
+        )),
     }
 }
 
@@ -234,6 +311,7 @@ fn capacidades() -> Value {
         "resources": {"subscribe": false, "listChanged": false},
         "tools": {"listChanged": false},
         "prompts": {"listChanged": false},
+        "elicitation": {"mode": MODO_ELICITACION},
         "extensions": extensiones(),
     })
 }
@@ -318,6 +396,12 @@ fn herramientas_nombradas() -> Vec<Tool> {
             handler: ticket_transition,
         },
         Tool {
+            nombre: "ticket.approve",
+            descripcion: "Pide la aprobación de un ticket a la persona que corresponde, por elicitation: el Core pregunta y la identidad la asegura la sesión.",
+            esquema: esquema_de_aprobar,
+            handler: ticket_approve,
+        },
+        Tool {
             nombre: "ticket.comment",
             descripcion: "Comenta un ticket: el estado no se mueve y el contrato no se toca.",
             esquema: esquema_de_comentar,
@@ -399,50 +483,80 @@ fn herramientas_nombradas() -> Vec<Tool> {
 }
 
 /// El `tools/call`: la operación, con su resultado.
-fn tools_call(store: &Store, id: Value, params: Option<&Value>) -> Respuesta {
+///
+/// La aprobación es la única operación que necesita el ida y vuelta: el Core
+/// pregunta al cliente y espera su respuesta. Las demás contestan de una.
+fn tools_call(estado: &mut Estado, store: &Store, id: Value, params: Option<&Value>) -> Despliegue {
     let Some(params) = params else {
-        return Respuesta::error(id, ERROR_PARAMETROS_INVALIDOS, "faltan los parámetros");
+        return Despliegue::Respuesta(Respuesta::error(
+            id,
+            ERROR_PARAMETROS_INVALIDOS,
+            "faltan los parámetros",
+        ));
     };
     let nombre = params
         .get("name")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let Some(tool) = herramientas_nombradas()
-        .into_iter()
-        .find(|tool| tool.nombre == nombre)
-    else {
-        return Respuesta::error(
-            id,
-            ERROR_PARAMETROS_INVALIDOS,
-            format!("tool desconocida: {nombre}"),
-        );
-    };
     let argumentos = params
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
-    match (tool.handler)(store, &argumentos) {
-        Ok(valor) => Respuesta::resultado(
+    // La aprobación tiene su propio camino: pregunta y espera.
+    if nombre == "ticket.approve" {
+        return match pedir_aprobacion(estado, store, &argumentos, id.clone()) {
+            Ok(despliegue) => despliegue,
+            Err(error) => Despliegue::Respuesta(respuesta_de_error(id, error)),
+        };
+    }
+    let Some(tool) = herramientas_nombradas()
+        .into_iter()
+        .find(|tool| tool.nombre == nombre)
+    else {
+        return Despliegue::Respuesta(Respuesta::error(
             id,
-            json!({
-                "content": [{
-                    "type": "text",
-                    "text": serde_json::to_string_pretty(&valor).unwrap_or_default(),
-                }],
-                "structuredContent": valor,
-                "isError": false,
-            }),
-        ),
+            ERROR_PARAMETROS_INVALIDOS,
+            format!("tool desconocida: {nombre}"),
+        ));
+    };
+    match (tool.handler)(store, &argumentos) {
+        Ok(valor) => Despliegue::Respuesta(Respuesta::resultado(id, resultado_de_tool(valor))),
         Err(ErrorDeTool::Parametros(mensaje)) => {
+            Despliegue::Respuesta(Respuesta::error(id, ERROR_PARAMETROS_INVALIDOS, mensaje))
+        }
+        Err(ErrorDeTool::Dominio(mensaje)) => {
+            Despliegue::Respuesta(Respuesta::resultado(id, error_de_tool(mensaje)))
+        }
+    }
+}
+
+/// El resultado de una tool: el sobre que el protocolo espera.
+fn resultado_de_tool(valor: Value) -> Value {
+    json!({
+        "content": [{
+            "type": "text",
+            "text": serde_json::to_string_pretty(&valor).unwrap_or_default(),
+        }],
+        "structuredContent": valor,
+        "isError": false,
+    })
+}
+
+/// El error de una tool: el mismo sobre, con `isError`.
+fn error_de_tool(mensaje: impl Into<String>) -> Value {
+    json!({
+        "content": [{"type": "text", "text": mensaje.into()}],
+        "isError": true,
+    })
+}
+
+/// La respuesta de una tool que el dominio o el protocolo rechazaron.
+fn respuesta_de_error(id: Value, error: ErrorDeTool) -> Respuesta {
+    match error {
+        ErrorDeTool::Parametros(mensaje) => {
             Respuesta::error(id, ERROR_PARAMETROS_INVALIDOS, mensaje)
         }
-        Err(ErrorDeTool::Dominio(mensaje)) => Respuesta::resultado(
-            id,
-            json!({
-                "content": [{"type": "text", "text": mensaje}],
-                "isError": true,
-            }),
-        ),
+        ErrorDeTool::Dominio(mensaje) => Respuesta::resultado(id, error_de_tool(mensaje)),
     }
 }
 
@@ -527,6 +641,20 @@ fn esquema_de_transicion() -> Value {
             "as": {"type": "string", "description": "el id de Discord de quien llama"},
         },
         "required": ["id", "to"],
+    })
+}
+
+/// El esquema de `ticket.approve`.
+fn esquema_de_aprobar() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "id": {"type": "string", "description": "el id del ticket: T-001"},
+            "note": {"type": "string", "description": "por qué se aprueba: lo que la persona va a leer"},
+            "actor": {"type": "string", "enum": tickets::ACTORES, "description": "el rol de quien llama"},
+            "as": {"type": "string", "description": "el id de Discord de quien llama"},
+        },
+        "required": ["id"],
     })
 }
 
@@ -872,6 +1000,16 @@ fn ticket_transition(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> 
         "state": destino,
         "previous_state": ticket.state,
     }))
+}
+
+/// La aprobación, sin transporte: no hay a quién preguntar.
+///
+/// El camino sin sesión no puede sostener la ida y vuelta de la elicitation:
+/// la aprobación va por el transporte que la sostiene. Nunca se aprueba sola.
+fn ticket_approve(_store: &Store, _args: &Value) -> Result<Value, ErrorDeTool> {
+    Err(dominio(
+        "la aprobación se pide por elicitation: este transporte no la puede sostener",
+    ))
 }
 
 /// Comenta un ticket: el mismo camino que el CLI.
@@ -1380,6 +1518,476 @@ fn memory_query(store: &Store, args: &Value) -> Result<Value, ErrorDeTool> {
 }
 
 // ---------------------------------------------------------------------------
+// La elicitation: el Core pregunta y la persona responde.
+// ---------------------------------------------------------------------------
+
+/// La clave donde el cliente declara sus capacidades.
+///
+/// El cliente la manda en el `initialize`, en `_meta`.
+pub const CLAVE_CAPACIDADES_CLIENTE: &str = "io.modelcontextprotocol/clientCapabilities";
+
+/// El modo de la elicitation: el formulario.
+pub const MODO_ELICITACION: &str = "form";
+
+/// Lo que declaró el cliente: su sesión y lo que puede.
+#[derive(Debug, Clone, Default)]
+struct Cliente {
+    /// El cliente declara la capacidad de elicitation.
+    elicitation: bool,
+    /// La identidad de la sesión del cliente, si la declara.
+    sesion: Option<String>,
+}
+
+/// El estado del servidor entre peticiones.
+///
+/// La sesión del cliente y las aprobaciones que esperan su respuesta.
+#[derive(Debug, Clone, Default)]
+pub struct Estado {
+    /// Lo que declaró el cliente.
+    cliente: Cliente,
+    /// Las aprobaciones que esperan la respuesta del cliente.
+    pendientes: Vec<Aprobacion>,
+    /// El contador de las peticiones de elicitation.
+    secuencia: u64,
+}
+
+impl Estado {
+    /// El estado nuevo: sin cliente y sin pendientes.
+    pub fn nuevo() -> Estado {
+        Estado::default()
+    }
+}
+
+/// Una aprobación que espera la respuesta del cliente.
+#[derive(Debug, Clone)]
+struct Aprobacion {
+    /// El id de la petición de elicitation: el que empareja la respuesta.
+    elicitation_id: Value,
+    /// El id de la tool call que pidió la aprobación.
+    llamada_id: Value,
+    /// El ticket que se aprueba.
+    ticket_id: String,
+    /// La versión del contrato que se aprueba.
+    version: i64,
+    /// La huella del contrato que se aprueba.
+    hash: String,
+    /// A quién se le pidió: la identidad de quien puede aprobar.
+    objetivo: String,
+}
+
+/// Lo que sale del manejador: la respuesta, o la pregunta al cliente.
+pub enum Despliegue {
+    /// La respuesta: se escribe y se sigue.
+    Respuesta(Respuesta),
+    /// La pregunta: el transporte hace el ida y vuelta.
+    Pregunta(Pregunta),
+}
+
+/// La pregunta al cliente: la petición de elicitation y la llamada que espera.
+#[derive(Debug, Clone)]
+pub struct Pregunta {
+    /// La petición, tal como va por el cable.
+    pub peticion: Peticion,
+    /// El id de la tool call que la pidió.
+    pub llamada: Value,
+    /// El ticket que se quiere aprobar.
+    pub ticket_id: String,
+}
+
+/// La negociación: lo que declara el cliente.
+///
+/// El cliente dice si puede responder una elicitation y quién es su sesión:
+/// en `_meta`, bajo `io.modelcontextprotocol/clientCapabilities`.
+fn negociar(estado: &mut Estado, peticion: &Peticion) {
+    let capacidades = peticion
+        .params
+        .as_ref()
+        .and_then(|params| params.get("_meta"))
+        .and_then(|meta| meta.get(CLAVE_CAPACIDADES_CLIENTE))
+        .or_else(|| {
+            peticion
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get(CLAVE_CAPACIDADES_CLIENTE))
+        });
+    let Some(capacidades) = capacidades else {
+        return;
+    };
+    estado.cliente.elicitation = capacidades.get("elicitation").is_some();
+    estado.cliente.sesion = capacidades
+        .get("session")
+        .and_then(|sesion| sesion.get("identity"))
+        .and_then(Value::as_str)
+        .filter(|valor| !valor.trim().is_empty())
+        .map(|valor| valor.to_string());
+}
+
+/// Pide la aprobación de un ticket: la pregunta al cliente.
+///
+/// El Core no aprueba solo: pregunta a la persona que corresponde y espera su
+/// respuesta. Sin la capacidad del cliente, la pregunta no se hace y la
+/// operación falla: nunca un silencio que parezca una aprobación.
+fn pedir_aprobacion(
+    estado: &mut Estado,
+    store: &Store,
+    args: &Value,
+    llamada_id: Value,
+) -> Result<Despliegue, ErrorDeTool> {
+    // El cliente tiene que poder responder: si no, no hay aprobación.
+    if !estado.cliente.elicitation {
+        return Err(dominio(
+            "el cliente no declara la capacidad elicitation: la aprobación no se puede pedir y no se aprueba sola",
+        ));
+    }
+    let id = requerido(args, "id")?;
+    let actor = actor_de(args)?;
+    if actor.role != "oas" {
+        return Err(dominio("pedir la aprobación es del OAS"));
+    }
+    let ctx = tickets::Contexto::nuevo(store, actor).map_err(dominio)?;
+    let Some(ticket) = ticket_store::get(store, &id).map_err(dominio)? else {
+        return Err(dominio(format!("no está el ticket {id}")));
+    };
+    if !ctx.puede_ver(&ticket) {
+        return Err(dominio(format!("no tenés permiso para ver el ticket {id}")));
+    }
+    if ticket.state != "DRAFT" {
+        return Err(dominio(format!(
+            "la aprobación se pide de un ticket en DRAFT (este está en {})",
+            ticket.state
+        )));
+    }
+    // La política manda: si el OAS lo puede aprobar solo, no hay nadie que
+    // conteste.
+    let policy = tickets::Policy::cargar();
+    if policy.puede_autoaprobar(&ticket.kind, &ticket.risk) {
+        return Err(dominio(format!(
+            "por la política, un ticket de tipo {} y riesgo {} lo aprueba el OAS: no hay que preguntarle a una persona",
+            ticket.kind, ticket.risk
+        )));
+    }
+    // A quién se le pregunta: lo decide el dominio, no el agente.
+    let aprobador = tickets::aprobador(store, &ctx, &ticket).map_err(dominio)?;
+    let motivo = opcional(args, "note").unwrap_or_default();
+    let mut mensaje = format!(
+        "Aprobar el ticket {}: {}. Tipo {}, riesgo {}. Se aprueba la versión {} del contrato, huella {}.",
+        ticket.id, ticket.title, ticket.kind, ticket.risk, ticket.version, ticket.contract_hash
+    );
+    if !motivo.is_empty() {
+        mensaje.push_str(&format!(" Motivo: {motivo}."));
+    }
+    estado.secuencia += 1;
+    let elicitation_id = Value::from(format!("elic-{}", estado.secuencia));
+    let peticion = Peticion {
+        id: Some(elicitation_id.clone()),
+        method: "elicitation/create".to_string(),
+        params: Some(json!({
+            "mode": MODO_ELICITACION,
+            "message": mensaje,
+            "requestedSchema": esquema_de_aprobacion(),
+            "_meta": {
+                "io.modelcontextprotocol/target": {
+                    "person": aprobador.id,
+                    "name": aprobador.nombre,
+                    "role": aprobador.rol,
+                    "ticket": ticket.id,
+                    "contract_version": ticket.version,
+                    "contract_hash": ticket.contract_hash,
+                }
+            }
+        })),
+        meta: None,
+    };
+    estado.pendientes.push(Aprobacion {
+        elicitation_id,
+        llamada_id: llamada_id.clone(),
+        ticket_id: ticket.id.clone(),
+        version: ticket.version,
+        hash: ticket.contract_hash.clone(),
+        objetivo: aprobador.id,
+    });
+    Ok(Despliegue::Pregunta(Pregunta {
+        peticion,
+        llamada: llamada_id,
+        ticket_id: ticket.id,
+    }))
+}
+
+/// El esquema de la respuesta: lo que la persona tiene que confirmar.
+///
+/// El ticket, la versión y la huella: lo que se aprueba, exacto. Y quién
+/// aprueba: la identidad la asegura la sesión.
+fn esquema_de_aprobacion() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "ticket_id": {"type": "string", "description": "el ticket que se aprueba"},
+            "contract_version": {"type": "integer", "description": "la versión del contrato que se aprueba"},
+            "contract_hash": {"type": "string", "description": "la huella del contrato que se aprueba"},
+            "approved_by": {"type": "string", "description": "el id de Discord de quien aprueba"},
+            "confirmed": {"type": "boolean", "description": "confirmás que aprobás el contrato"},
+        },
+        "required": ["ticket_id", "contract_version", "contract_hash", "approved_by", "confirmed"],
+    })
+}
+
+/// Aplica la respuesta del cliente a la elicitation que esperaba.
+///
+/// Devuelve la respuesta de la tool call que la pidió, si el id empareja con
+/// una aprobación pendiente. Si no empareja, `None`: la línea no era una
+/// respuesta a una pregunta del Core.
+pub fn responder_elicitacion(
+    estado: &mut Estado,
+    store: &Store,
+    id: &Value,
+    resultado: &Value,
+) -> Option<Respuesta> {
+    let pos = estado
+        .pendientes
+        .iter()
+        .position(|pendiente| &pendiente.elicitation_id == id)?;
+    let pendiente = estado.pendientes.remove(pos);
+    Some(aplicar_respuesta(estado, store, &pendiente, resultado))
+}
+
+/// Lo que dice la respuesta: aceptar, rechazar o cancelar.
+fn aplicar_respuesta(
+    estado: &mut Estado,
+    store: &Store,
+    pendiente: &Aprobacion,
+    resultado: &Value,
+) -> Respuesta {
+    let accion = resultado
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let contenido = resultado.get("content").cloned().unwrap_or(Value::Null);
+    match accion {
+        "accept" => aceptar_aprobacion(estado, store, pendiente, &contenido),
+        "decline" | "cancel" => rechazar_aprobacion(estado, store, pendiente, &contenido, accion),
+        otro => Respuesta::resultado(
+            pendiente.llamada_id.clone(),
+            error_de_tool(format!("acción de elicitation desconocida: {otro}")),
+        ),
+    }
+}
+
+/// La aprobación aceptada: el ticket se mueve y el evento dice quién.
+///
+/// El aprobador y el momento quedan en el evento, con la versión y la huella
+/// del contrato que se aprueba.
+fn aceptar_aprobacion(
+    estado: &mut Estado,
+    store: &Store,
+    pendiente: &Aprobacion,
+    contenido: &Value,
+) -> Respuesta {
+    let aprobado_por = contenido
+        .get("approved_by")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if aprobado_por.is_empty() {
+        return Respuesta::resultado(
+            pendiente.llamada_id.clone(),
+            error_de_tool("la respuesta no dice quién aprobó: la identidad la asegura la sesión"),
+        );
+    }
+    // La identidad de la sesión: la que declaró el cliente.
+    if let Some(sesion) = &estado.cliente.sesion {
+        if sesion != &aprobado_por {
+            return Respuesta::resultado(
+                pendiente.llamada_id.clone(),
+                error_de_tool(format!(
+                    "la identidad de la sesión ({sesion}) no es la de quien aprobó ({aprobado_por})"
+                )),
+            );
+        }
+    }
+    // Solo contesta quien se le preguntó.
+    if aprobado_por != pendiente.objetivo {
+        return Respuesta::resultado(
+            pendiente.llamada_id.clone(),
+            error_de_tool(format!(
+                "la aprobación se le pidió a {} y respondió {}",
+                pendiente.objetivo, aprobado_por
+            )),
+        );
+    }
+    // La confirmación: sin ella no hay aprobación.
+    if contenido.get("confirmed").and_then(Value::as_bool) != Some(true) {
+        return Respuesta::resultado(
+            pendiente.llamada_id.clone(),
+            error_de_tool("la respuesta no confirma la aprobación"),
+        );
+    }
+    // El ticket tiene que estar como estaba cuando se pidió.
+    let Some(ticket) = ticket_store::get(store, &pendiente.ticket_id)
+        .ok()
+        .flatten()
+    else {
+        return Respuesta::resultado(
+            pendiente.llamada_id.clone(),
+            error_de_tool(format!("no está el ticket {}", pendiente.ticket_id)),
+        );
+    };
+    if ticket.state != "DRAFT" {
+        return Respuesta::resultado(
+            pendiente.llamada_id.clone(),
+            error_de_tool(format!(
+                "el ticket {} ya no está en DRAFT (está en {})",
+                ticket.id, ticket.state
+            )),
+        );
+    }
+    if ticket.version != pendiente.version || ticket.contract_hash != pendiente.hash {
+        return Respuesta::resultado(
+            pendiente.llamada_id.clone(),
+            error_de_tool(
+                "el contrato cambió mientras se pedía la aprobación: hay que volver a pedirla",
+            ),
+        );
+    }
+    // Las reglas: quien aprueba tiene que poder aprobarlo.
+    let actor = tickets::Actor {
+        role: "persona".to_string(),
+        id: Some(aprobado_por.clone()),
+        work_role: None,
+    };
+    let ctx = match tickets::Contexto::nuevo(store, actor.clone()) {
+        Ok(ctx) => ctx,
+        Err(mensaje) => {
+            return Respuesta::resultado(pendiente.llamada_id.clone(), error_de_tool(mensaje))
+        }
+    };
+    if let Err(mensaje) = tickets::permiso_transicion(&ctx, &ticket, "APPROVED") {
+        return Respuesta::resultado(pendiente.llamada_id.clone(), error_de_tool(mensaje));
+    }
+    let policy = tickets::Policy::cargar();
+    if let Err(mensaje) = tickets::transicion(&ticket, "APPROVED", &actor, &policy) {
+        return Respuesta::resultado(pendiente.llamada_id.clone(), error_de_tool(mensaje));
+    }
+    // El evento: el aprobador, el momento, la versión y la huella.
+    let ahora = timestamp();
+    let nota = format!("aprobado por {aprobado_por} (elicitation)");
+    let extra = [
+        ("approved_by", json!(aprobado_por)),
+        ("approved_at", json!(ahora)),
+        ("contract_version", json!(pendiente.version)),
+        ("contract_hash", json!(pendiente.hash)),
+    ];
+    if let Err(mensaje) = ticket_store::escribir_evento(
+        store,
+        &ticket,
+        "ticket_approved",
+        "APPROVED",
+        &actor,
+        &nota,
+        &extra,
+    ) {
+        return Respuesta::resultado(pendiente.llamada_id.clone(), error_de_tool(mensaje));
+    }
+    Respuesta::resultado(
+        pendiente.llamada_id.clone(),
+        resultado_de_tool(json!({
+            "id": ticket.id,
+            "state": "APPROVED",
+            "approved_by": aprobado_por,
+            "approved_at": ahora,
+            "contract_version": pendiente.version,
+            "contract_hash": pendiente.hash,
+        })),
+    )
+}
+
+/// La aprobación rechazada: el ticket no se mueve y el intento queda.
+///
+/// El intento se registra como un evento del ticket, con quién y cuándo.
+fn rechazar_aprobacion(
+    estado: &mut Estado,
+    store: &Store,
+    pendiente: &Aprobacion,
+    contenido: &Value,
+    accion: &str,
+) -> Respuesta {
+    // Quién respondió: el contenido, o la sesión del cliente.
+    let quien = contenido
+        .get("approved_by")
+        .and_then(Value::as_str)
+        .filter(|valor| !valor.trim().is_empty())
+        .map(|valor| valor.to_string())
+        .or_else(|| estado.cliente.sesion.clone())
+        .unwrap_or_default();
+    if quien.is_empty() {
+        return Respuesta::resultado(
+            pendiente.llamada_id.clone(),
+            error_de_tool("la respuesta no dice quién respondió: el intento no se puede registrar"),
+        );
+    }
+    let Some(ticket) = ticket_store::get(store, &pendiente.ticket_id)
+        .ok()
+        .flatten()
+    else {
+        return Respuesta::resultado(
+            pendiente.llamada_id.clone(),
+            error_de_tool(format!("no está el ticket {}", pendiente.ticket_id)),
+        );
+    };
+    let actor = tickets::Actor {
+        role: "persona".to_string(),
+        id: Some(quien.clone()),
+        work_role: None,
+    };
+    let nota = format!(
+        "la aprobación de {} fue {} por {}: el ticket sigue en {}",
+        ticket.id, accion, quien, ticket.state
+    );
+    if let Err(mensaje) = ticket_store::comentario(store, &ticket, &actor, &nota) {
+        return Respuesta::resultado(pendiente.llamada_id.clone(), error_de_tool(mensaje));
+    }
+    Respuesta::resultado(pendiente.llamada_id.clone(), error_de_tool(nota))
+}
+
+/// Las respuestas del cliente a las elicitaciones: van en el request
+/// siguiente, en `inputResponses`.
+fn input_responses(peticion: &Peticion) -> Option<&serde_json::Map<String, Value>> {
+    peticion
+        .params
+        .as_ref()
+        .and_then(|params| params.get("inputResponses"))
+        .and_then(Value::as_object)
+}
+
+/// Aplica las respuestas del cliente que vienen en el request siguiente.
+///
+/// La respuesta va con el id del request que la trajo: el cliente la espera
+/// ahí. Si ninguna empareja con una aprobación pendiente, la ida y vuelta no
+/// se sostiene y se dice.
+fn responder_input_responses(
+    estado: &mut Estado,
+    store: &Store,
+    respuestas: &serde_json::Map<String, Value>,
+    id: Option<Value>,
+) -> Respuesta {
+    for (elicitation_id, resultado) in respuestas {
+        let id_elicitacion = Value::from(elicitation_id.clone());
+        if let Some(mut respuesta) =
+            responder_elicitacion(estado, store, &id_elicitacion, resultado)
+        {
+            if let Some(id) = id.clone() {
+                respuesta.id = Some(id);
+            }
+            return respuesta;
+        }
+    }
+    Respuesta::error(
+        id.unwrap_or(Value::Null),
+        ERROR_PARAMETROS_INVALIDOS,
+        "la respuesta del cliente no corresponde a ninguna aprobación pendiente: por HTTP la aprobación va por el transporte con ida y vuelta",
+    )
+}
+
+// ---------------------------------------------------------------------------
 // Los recursos.
 // ---------------------------------------------------------------------------
 
@@ -1757,6 +2365,7 @@ mod tests {
             id: Some(Value::from(1)),
             method: metodo.to_string(),
             params: Some(params),
+            meta: None,
         };
         despachar(store, catalogo, &peticion)
     }
@@ -1877,7 +2486,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("la lista de tools");
-        assert_eq!(tools.len(), 16);
+        assert_eq!(tools.len(), 17);
         let nombres: Vec<&str> = tools
             .iter()
             .filter_map(|tool| tool.get("name").and_then(Value::as_str))
@@ -1888,6 +2497,7 @@ mod tests {
                 "ticket.open",
                 "ticket.validate",
                 "ticket.transition",
+                "ticket.approve",
                 "ticket.comment",
                 "ticket.search",
                 "people.resolve",
@@ -1953,6 +2563,7 @@ mod tests {
             id: None,
             method: "notifications/initialized".to_string(),
             params: None,
+            meta: None,
         };
         let respuesta = despachar(&base.store, &catalogo, &peticion);
         assert!(!respuesta.hay_respuesta());
@@ -3182,5 +3793,342 @@ mod tests {
         );
         assert_eq!(por_cli, por_mcp);
         assert!(por_cli.contains("Ana"), "{por_cli}");
+    }
+
+    // -----------------------------------------------------------------------
+    // La elicitation: el Core pregunta y la persona responde.
+    // -----------------------------------------------------------------------
+
+    /// El roster mínimo: Ana es la PO del proyecto y la líder del equipo.
+    fn roster(store: &Store) {
+        ticket_store::upsert_persona(store, "111", "Ana", "developer", Some("core"))
+            .expect("no se pudo escribir la persona");
+        ticket_store::upsert_proyecto(store, "alpha", "Alfa", Some("111"), None)
+            .expect("no se pudo escribir el proyecto");
+        ticket_store::upsert_equipo(store, "core", "Nucleo", Some("111"))
+            .expect("no se pudo escribir el equipo");
+    }
+
+    /// Llama a un método del MCP con estado: lo que hacen los transportes.
+    fn llamar_con_estado(
+        estado: &mut Estado,
+        store: &Store,
+        catalogo: &Catalogo,
+        metodo: &str,
+        params: Value,
+    ) -> Despliegue {
+        let peticion = Peticion {
+            id: Some(Value::from(1)),
+            method: metodo.to_string(),
+            params: Some(params),
+            meta: None,
+        };
+        despachar_con_estado(estado, store, catalogo, &peticion)
+    }
+
+    /// El cliente declara que puede responder una elicitation.
+    fn declarar_cliente(estado: &mut Estado, store: &Store, catalogo: &Catalogo, sesion: &str) {
+        let _ = llamar_con_estado(
+            estado,
+            store,
+            catalogo,
+            "initialize",
+            json!({
+                "_meta": {
+                    CLAVE_CAPACIDADES_CLIENTE: {
+                        "elicitation": {"mode": MODO_ELICITACION},
+                        "session": {"identity": sesion},
+                    }
+                }
+            }),
+        );
+    }
+
+    /// Un ticket de código, que lo aprueba siempre una persona.
+    fn ticket_de_codigo(store: &Store, catalogo: &Catalogo) {
+        tool(
+            store,
+            catalogo,
+            "ticket.open",
+            json!({
+                "title": "Agregar el comando de tickets",
+                "contract": CONTRATO,
+                "kind": "codigo",
+                "executor": "cag",
+                "project": "alpha",
+                "role": "developer",
+            }),
+        );
+    }
+
+    /// Pide la aprobación: la pregunta que sale al cliente.
+    fn pedir(estado: &mut Estado, store: &Store, catalogo: &Catalogo) -> Pregunta {
+        let despliegue = llamar_con_estado(
+            estado,
+            store,
+            catalogo,
+            "tools/call",
+            json!({
+                "name": "ticket.approve",
+                "arguments": {"id": "T-001", "note": "es necesario y no está duplicado"},
+            }),
+        );
+        match despliegue {
+            Despliegue::Pregunta(pregunta) => pregunta,
+            Despliegue::Respuesta(respuesta) => panic!("no hay pregunta: {respuesta:?}"),
+        }
+    }
+
+    #[test]
+    fn el_initialize_anuncia_la_capacidad_de_elicitation() {
+        let base = BaseTemporal::nueva("capacidad");
+        let catalogo = Catalogo::embebido();
+        let valor = resultado(&llamar(&base.store, &catalogo, "initialize", json!({})));
+        let capacidades = valor.get("capabilities").expect("capacidades");
+        assert_eq!(
+            capacidades
+                .get("elicitation")
+                .and_then(|elicitation| elicitation.get("mode"))
+                .and_then(Value::as_str),
+            Some(MODO_ELICITACION)
+        );
+        // Y el discover lo dice igual.
+        let valor = resultado(&llamar(
+            &base.store,
+            &catalogo,
+            "server/discover",
+            json!({}),
+        ));
+        assert!(
+            valor
+                .get("capabilities")
+                .and_then(|capacidades| capacidades.get("elicitation"))
+                .is_some(),
+            "{valor}"
+        );
+    }
+
+    #[test]
+    fn la_aprobacion_se_pide_a_la_persona_que_corresponde() {
+        let base = BaseTemporal::nueva("preguntar");
+        let catalogo = Catalogo::embebido();
+        roster(&base.store);
+        ticket_de_codigo(&base.store, &catalogo);
+        let mut estado = Estado::nuevo();
+        declarar_cliente(&mut estado, &base.store, &catalogo, "111");
+
+        let pregunta = pedir(&mut estado, &base.store, &catalogo);
+
+        // La pregunta es una elicitation en modo formulario.
+        assert_eq!(pregunta.peticion.method, "elicitation/create");
+        let params = pregunta.peticion.params.expect("los parámetros");
+        assert_eq!(params.get("mode").and_then(Value::as_str), Some("form"));
+        assert!(params.get("requestedSchema").is_some(), "{params}");
+        // El mensaje dice qué ticket, qué tipo y por qué se aprueba.
+        let mensaje = params
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert!(mensaje.contains("T-001"), "{mensaje}");
+        assert!(mensaje.contains("codigo"), "{mensaje}");
+        assert!(mensaje.contains("es necesario"), "{mensaje}");
+        // Y se le pregunta a la PO del proyecto: la que puede aprobarlo.
+        let objetivo = params
+            .get("_meta")
+            .and_then(|meta| meta.get("io.modelcontextprotocol/target"))
+            .and_then(|target| target.get("person"))
+            .and_then(Value::as_str);
+        assert_eq!(objetivo, Some("111"));
+        // El ticket no se movió: la respuesta es lo que lo mueve.
+        let ticket = ticket_store::get(&base.store, "T-001")
+            .expect("lee")
+            .expect("está");
+        assert_eq!(ticket.state, "DRAFT");
+    }
+
+    #[test]
+    fn sin_la_capacidad_del_cliente_la_aprobacion_falla() {
+        let base = BaseTemporal::nueva("sin-capacidad");
+        let catalogo = Catalogo::embebido();
+        roster(&base.store);
+        ticket_de_codigo(&base.store, &catalogo);
+        // El cliente no declara la capacidad de elicitation.
+        let mut estado = Estado::nuevo();
+
+        let respuesta = match llamar_con_estado(
+            &mut estado,
+            &base.store,
+            &catalogo,
+            "tools/call",
+            json!({"name": "ticket.approve", "arguments": {"id": "T-001"}}),
+        ) {
+            Despliegue::Respuesta(respuesta) => respuesta,
+            Despliegue::Pregunta(pregunta) => panic!("preguntó sin la capacidad: {pregunta:?}"),
+        };
+        let valor = respuesta.resultado.expect("el resultado");
+        assert_eq!(
+            valor.get("isError").and_then(Value::as_bool),
+            Some(true),
+            "{valor}"
+        );
+        let texto = valor
+            .get("content")
+            .and_then(Value::as_array)
+            .and_then(|contenido| contenido.first())
+            .and_then(|contenido| contenido.get("text"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert!(texto.contains("elicitation"), "{texto}");
+        // Y el ticket no se movió: nunca un silencio que parezca una aprobación.
+        let ticket = ticket_store::get(&base.store, "T-001")
+            .expect("lee")
+            .expect("está");
+        assert_eq!(ticket.state, "DRAFT");
+    }
+
+    #[test]
+    fn la_aprobacion_aceptada_deja_el_aprobador_en_el_evento() {
+        let base = BaseTemporal::nueva("aceptar");
+        let catalogo = Catalogo::embebido();
+        roster(&base.store);
+        ticket_de_codigo(&base.store, &catalogo);
+        let mut estado = Estado::nuevo();
+        declarar_cliente(&mut estado, &base.store, &catalogo, "111");
+        let pregunta = pedir(&mut estado, &base.store, &catalogo);
+        let hash = ticket_store::get(&base.store, "T-001")
+            .expect("lee")
+            .expect("está")
+            .contract_hash;
+
+        // La persona acepta: responde con su identidad.
+        let respuesta = responder_elicitacion(
+            &mut estado,
+            &base.store,
+            &pregunta.peticion.id.expect("el id"),
+            &json!({
+                "action": "accept",
+                "content": {
+                    "ticket_id": "T-001",
+                    "contract_version": 1,
+                    "contract_hash": hash,
+                    "approved_by": "111",
+                    "confirmed": true,
+                }
+            }),
+        )
+        .expect("la respuesta del cliente");
+        assert!(respuesta.error.is_none(), "{:?}", respuesta.error);
+
+        // El ticket se movió.
+        let ticket = ticket_store::get(&base.store, "T-001")
+            .expect("lee")
+            .expect("está");
+        assert_eq!(ticket.state, "APPROVED");
+        // Y el evento dice quién aprobó, cuándo, y qué contrato se aprobó.
+        let eventos = ticket_store::eventos_de(&base.store, "ticket:T-001").expect("lee");
+        let evento = eventos
+            .iter()
+            .find(|evento| evento.kind == "ticket_approved")
+            .expect("el evento de la aprobación");
+        assert_eq!(evento.actor, "persona");
+        assert_eq!(evento.actor_id, "111");
+        assert!(!evento.ts.is_empty());
+        assert_eq!(
+            evento.features.get("approved_by").and_then(Value::as_str),
+            Some("111")
+        );
+        assert!(evento
+            .features
+            .get("approved_at")
+            .and_then(Value::as_str)
+            .is_some());
+        assert_eq!(
+            evento
+                .features
+                .get("contract_version")
+                .and_then(Value::as_i64),
+            Some(1)
+        );
+        assert_eq!(
+            evento.features.get("contract_hash").and_then(Value::as_str),
+            Some(hash.as_str())
+        );
+    }
+
+    #[test]
+    fn un_decline_deja_el_ticket_como_esta() {
+        let base = BaseTemporal::nueva("decline");
+        let catalogo = Catalogo::embebido();
+        roster(&base.store);
+        ticket_de_codigo(&base.store, &catalogo);
+        let mut estado = Estado::nuevo();
+        declarar_cliente(&mut estado, &base.store, &catalogo, "111");
+        let pregunta = pedir(&mut estado, &base.store, &catalogo);
+
+        // La persona rechaza: no aprueba.
+        let respuesta = responder_elicitacion(
+            &mut estado,
+            &base.store,
+            &pregunta.peticion.id.expect("el id"),
+            &json!({
+                "action": "decline",
+                "content": {"approved_by": "111"},
+            }),
+        )
+        .expect("la respuesta del cliente");
+        let valor = respuesta.resultado.expect("el resultado");
+        assert_eq!(
+            valor.get("isError").and_then(Value::as_bool),
+            Some(true),
+            "{valor}"
+        );
+
+        // El ticket sigue como estaba.
+        let ticket = ticket_store::get(&base.store, "T-001")
+            .expect("lee")
+            .expect("está");
+        assert_eq!(ticket.state, "DRAFT");
+        // Y el intento queda registrado: quién y cuándo.
+        let eventos = ticket_store::eventos_de(&base.store, "ticket:T-001").expect("lee");
+        let intento = eventos
+            .iter()
+            .find(|evento| evento.actor_id == "111" && evento.kind == "ticket_commented")
+            .expect("el intento");
+        assert!(!intento.ts.is_empty());
+        assert!(intento.note.contains("decline"), "{}", intento.note);
+    }
+
+    #[test]
+    fn responder_por_otro_no_aproba() {
+        let base = BaseTemporal::nueva("otro");
+        let catalogo = Catalogo::embebido();
+        roster(&base.store);
+        ticket_de_codigo(&base.store, &catalogo);
+        let mut estado = Estado::nuevo();
+        declarar_cliente(&mut estado, &base.store, &catalogo, "111");
+        let pregunta = pedir(&mut estado, &base.store, &catalogo);
+
+        // Responde alguien que no es a quien se le preguntó.
+        let respuesta = responder_elicitacion(
+            &mut estado,
+            &base.store,
+            &pregunta.peticion.id.expect("el id"),
+            &json!({
+                "action": "accept",
+                "content": {"approved_by": "222", "confirmed": true},
+            }),
+        )
+        .expect("la respuesta del cliente");
+        let valor = respuesta.resultado.expect("el resultado");
+        assert_eq!(
+            valor.get("isError").and_then(Value::as_bool),
+            Some(true),
+            "{valor}"
+        );
+        // El ticket no se movió.
+        let ticket = ticket_store::get(&base.store, "T-001")
+            .expect("lee")
+            .expect("está");
+        assert_eq!(ticket.state, "DRAFT");
     }
 }
