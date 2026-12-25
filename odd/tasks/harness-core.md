@@ -504,7 +504,9 @@ Tailscale"):
 - **El Core se protege con Cloudflare Access**: una politica de *Service Auth*
   para las maquinas (los headers `CF-Access-Client-Id` y
   `CF-Access-Client-Secret`, que van en el `.env.local`) y una politica *Allow*
-  para las personas, con el IdP de la organizacion.
+  para las personas, con el IdP de la organizacion: **Discord** (el conector
+  OIDC generico contra el descubrimiento de Discord; el paso a paso esta en
+  `core/deploy/README.md`).
 - **Tailscale** queda para la red privada de la organizacion: los nodos, las
   ACLs y el acceso del hardware.
 - Y un detalle que hay que no olvidar: la ruta `*.workers.dev` puede **esquivar**
@@ -656,6 +658,14 @@ El dueno lo aclaro el 2026-12-17 (corrigiendo una lectura anterior mia):
   el axioma) y la maquina tiene que estar encendida.
 - *Recomendacion*: **(a)**, con (b) como la opcion para quien no quiera
   exponer nada publico.
+- **El IdP es Discord** (L22): la persona entra con "Login with Discord" y
+  no hay correo ni contrasena. La clave de identidad de la sesion del Core es
+  el **ID de usuario de Discord**, no el correo. Access no tiene un IdP de
+  Discord propio, asi que el IdP se declara con el conector **OIDC generico**
+  contra el documento de descubrimiento de Discord
+  (`https://discord.com/.well-known/openid-configuration`). La identidad
+  llega al Worker en el JWT de Access (`Cf-Access-Jwt-Assertion`), en el claim
+  `sub` del IdP; el paso a paso esta en `core/deploy/README.md`.
 
 
 ### 3.2 Los riesgos
@@ -1118,3 +1128,44 @@ gate en verde en cada uno. Cada commit deja el sistema funcionando.
   shim (`core/deploy/src/worker.js`) la tiene que esperar. Los transportes
   nativos (`api::http` y `api::stdio`) son del host: en el Worker no hay
   sockets ni entrada estandar.
+
+- L22 (2026-12-25, parent): **D7 — Discord como IdP de Cloudflare Access, y
+  los detalles de M2 (`prim install core`).** El IdP de las personas es
+  **Discord**: la persona hace "Login with Discord" (sin correo ni contraseña)
+  y lo que Access le entrega al Worker es el **ID de usuario de Discord**, que
+  es la clave de identidad de Prim. Verificado contra la documentación
+  oficial: **Cloudflare Access no tiene un IdP de Discord propio** (no está en
+  la lista de IdP de la documentación de Access ni en los tipos de la API de
+  identity providers), así que el IdP se declara con el conector **OIDC
+  genérico** apuntando al documento de descubrimiento de Discord
+  (`https://discord.com/.well-known/openid-configuration`), que es un OIDC
+  completo: `authorization_endpoint` (`https://discord.com/api/oauth2/authorize`),
+  `token_endpoint` (`https://discord.com/api/oauth2/token`),
+  `userinfo_endpoint` y `jwks_uri` (`https://discord.com/api/oauth2/keys`),
+  con PKCE `S256` y firma `RS256`, los dos que Access soporta. La redirect URI
+  de la aplicación de Discord es la de Access
+  (`https://<team-name>.cloudflareaccess.com/cdn-cgi/access/callback`). La
+  identidad viaja al Worker en el JWT de Access: el header
+  `Cf-Access-Authenticated-User-Email` (puede venir vacío, porque Discord solo
+  devuelve el correo si la cuenta lo tiene verificado) y, sobre todo, el
+  header `Cf-Access-Jwt-Assertion`, cuyo payload trae `aud`, `iss`, `exp`,
+  `sub` y el claim `custom` con los claims OIDC declarados en el IdP: ahí va
+  el `sub` de Discord, que es el ID de usuario. El Worker tiene que
+  **validar** el JWT (firma con las claves del equipo en
+  `https://<team-name>.cloudflareaccess.com/cdn-cgi/access/certs`, más `aud` y
+  `exp`), no solo ver que el header está. La política de Access del Worker es
+  *Allow*, pero la regla no puede ser "Everyone" (con Discord, cualquier
+  cuenta del mundo completa el login): o el selector *OIDC Claim* con el ID de
+  cada miembro, o la regla *Emails* si se pide el scope `email`. Todo el paso
+  a paso queda en `core/deploy/README.md`.
+  **M2:** el instalador (`src/lifecycle.rs`) ya estaba; lo que faltaba era
+  dejar claro qué necesita el Core de la configuración. El `.env.local` de la
+  organización lleva ahora, explícitas, las variables de Discord: el IdP
+  (`PRIM_DISCORD_CLIENT_ID` y `PRIM_DISCORD_CLIENT_SECRET`, los que se
+  pegan en Access) y el bot (`PRIM_DISCORD_BOT_TOKEN` y
+  `PRIM_DISCORD_GUILD_ID`, el id del servidor que creó la persona). El login
+  **no usa un token**: el token es el del bot, y el IdP vive en el panel de
+  Access. Falta (fuera de las superficies de esta etapa): el instalador no
+  lista todavía el IdP de Discord ni el service token de Access entre sus
+  pasos manuales, y el Core todavía no lee la identidad del JWT: las dos cosas
+  son de la etapa siguiente del Worker.
