@@ -163,7 +163,7 @@ async fn responder(store: &Store, catalogo: &Catalogo, peticion: &PeticionHttp) 
     }
     match mcp::Peticion::desde_json(&peticion.cuerpo) {
         Ok(peticion) => {
-            let respuesta = mcp::despachar(store, catalogo, &peticion).await;
+            let respuesta = mcp::despachar(store, catalogo, &peticion, None).await;
             if !respuesta.hay_respuesta() {
                 // Una notificación no se responde: se acusa recibo.
                 return respuesta_http(202, "Accepted", "{}");
@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn el_transporte_http_responde_un_post() {
         crate::bloquear(async {
-            let base = BaseTemporal::nueva("post").await;
+            let _base = BaseTemporal::nueva("post").await;
             let catalogo = Catalogo::embebido();
             let escucha = escuchar(0).expect("no se pudo escuchar");
             let puerto = escucha.local_addr().expect("direccion").port();
@@ -286,7 +286,7 @@ mod tests {
     #[test]
     fn el_transporte_http_rechaza_lo_que_no_es_un_post() {
         crate::bloquear(async {
-            let base = BaseTemporal::nueva("rechazo").await;
+            let _base = BaseTemporal::nueva("rechazo").await;
             let catalogo = Catalogo::embebido();
             let escucha = escuchar(0).expect("no se pudo escuchar");
             let puerto = escucha.local_addr().expect("direccion").port();

@@ -52,14 +52,15 @@ fn base(dsn: &str, token: &str) -> Result<Store, String> {
 /// sale es el cuerpo de la respuesta, en JSON.
 ///
 /// Lo que sale es una promesa: el dispatcher es asincrono y su respuesta sale
-/// cuando termina. El shim la espera.
+/// El shim la espera.
 #[wasm_bindgen]
-pub fn mcp_responder(peticion: &str, dsn: &str, token: &str) -> JsValue {
+pub fn mcp_responder(peticion: &str, dsn: &str, token: &str, identidad_json: &str) -> JsValue {
     let peticion = peticion.to_string();
     let dsn = dsn.to_string();
     let token = token.to_string();
+    let identidad_json = identidad_json.to_string();
     let futuro = async move {
-        match atender(&peticion, &dsn, &token).await {
+        match atender(&peticion, &dsn, &token, &identidad_json).await {
             Ok(cuerpo) => Ok(JsValue::from_str(&cuerpo)),
             Err(mensaje) => Err(JsValue::from_str(&mensaje)),
         }
@@ -68,7 +69,12 @@ pub fn mcp_responder(peticion: &str, dsn: &str, token: &str) -> JsValue {
 }
 
 /// La peticion atendida: el cuerpo de la respuesta, en JSON.
-async fn atender(peticion: &str, dsn: &str, token: &str) -> Result<String, String> {
+async fn atender(
+    peticion: &str,
+    dsn: &str,
+    token: &str,
+    identidad_json: &str,
+) -> Result<String, String> {
     let store = base(dsn, token)?;
     let peticion = match mcp::Peticion::desde_json(peticion) {
         Ok(peticion) => peticion,
@@ -81,7 +87,14 @@ async fn atender(peticion: &str, dsn: &str, token: &str) -> Result<String, Strin
             .to_string());
         }
     };
-    let respuesta = mcp::despachar(&store, catalogo(), &peticion).await;
+    let identidad = if identidad_json.is_empty() {
+        None
+    } else {
+        Some(prim_core::Identidad::desde_json(
+            identidad_json,
+        )?)
+    };
+    let respuesta = mcp::despachar(&store, catalogo(), &peticion, identidad).await;
     if !respuesta.hay_respuesta() {
         // Una notificacion no se responde: el shim contesta 202.
         return Ok(String::new());
