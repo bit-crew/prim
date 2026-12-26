@@ -43,23 +43,33 @@ vocabulario cerrado: `decision`, `convencion`, `historial`, `traspaso`.
 | | Que hace | Como |
 |---|---|---|
 | **El agente de codigo** | escribe | hace append de la linea en su repo y commitea |
-| **El OAS** | lee | consulta el cuaderno por el Core (`memory.query`) |
+| **El OAS** | lee y escribe | consulta el cuaderno por el Core (`memory.query`) y publica con `memory.write` |
 
 El agente de codigo escribe **en su maquina**, con las credenciales que ya
-tiene del repo: no hay credenciales nuevas y el Core no escribe.
+tiene del repo: no hay credenciales nuevas.
 
-El Core **solo lee**: baja el archivo por la API de la plataforma —github,
-gitlab o codeberg—, filtra por los proyectos de quien llama y busca por
-texto. La respuesta dice de donde salio: el repo y la rama. El token de
-lectura lo declara la organizacion (`gop.token`), con permisos 0600.
+El Core **lee y escribe**: baja el archivo por la API de la plataforma
+—github, gitlab o codeberg—, filtra por los proyectos de quien llama y busca
+por texto. La respuesta dice de donde salio: el repo y la rama. El token lo
+declara la organizacion (`gop.token`), con permisos 0600.
 
-**El camino de escritura del Core todavia no existe.** Cuando exista, el OAS
-podra publicar al cuaderno. Por ahora no: el OAS consulta y no escribe.
+## La escritura
+
+`memory.write` publica una memoria en el cuaderno. El Core hace append de la
+linea y commitea por la misma API: baja el archivo con su sha, appendea la
+linea y manda el archivo entero, en base64, en un commit.
+
+El tipo es del vocabulario cerrado —`decision`, `convencion`, `historial`,
+`traspaso`— y un tipo fuera de ese vocabulario se rechaza antes de escribir.
+
+En GitHub y Codeberg el commit es un PUT sobre el archivo, con el sha del
+anterior; en GitLab es un POST con el contenido crudo, en una accion del
+commit. El cuaderno es append-only: lo que hay no se reescribe.
 
 ## La consulta
 
-Una sola tool: `memory.query`. Devuelve las memorias que matchean con el
-texto, con el repo y la rama de donde salieron.
+Una tool de consulta: `memory.query`. Devuelve las memorias que matchean con
+el texto, con el repo y la rama de donde salieron.
 
 El filtro lo aplica el Core, no el cliente: un agente ve el cuaderno entero
 —pertenece a la organizacion— y una persona ve solo los proyectos donde

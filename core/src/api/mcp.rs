@@ -205,9 +205,17 @@ impl Respuesta {
 /// Es el camino puro: no hay sesión ni ida y vuelta. El
 /// `despachar_con_estado` de abajo es el camino de los transportes que
 /// pueden preguntar al cliente.
-pub async fn despachar(store: &Store, catalogo: &Catalogo, peticion: &Peticion) -> Respuesta {
+///
+/// La identidad es la que impone el transporte: sin ella, la sesion la
+/// dicen los argumentos de la llamada.
+pub async fn despachar(
+    store: &Store,
+    catalogo: &Catalogo,
+    peticion: &Peticion,
+    identidad: Option<Identidad>,
+) -> Respuesta {
     let mut estado = Estado::nuevo();
-    match despachar_con_estado(&mut estado, store, catalogo, peticion).await {
+    match despachar_con_estado(&mut estado, store, catalogo, peticion, identidad).await {
         Despliegue::Respuesta(respuesta) => respuesta,
         // Sin sesión no hay elicitation: la pregunta no llega a nadie.
         Despliegue::Pregunta(pregunta) => Respuesta::error(
@@ -228,6 +236,7 @@ pub async fn despachar_con_estado(
     store: &Store,
     catalogo: &Catalogo,
     peticion: &Peticion,
+    identidad: Option<Identidad>,
 ) -> Despliegue {
     // Las respuestas del cliente a una elicitation: las trae el request
     // siguiente.
@@ -250,7 +259,16 @@ pub async fn despachar_con_estado(
         "tools/list" => {
             Despliegue::Respuesta(Respuesta::resultado(id, json!({"tools": herramientas()})))
         }
-        "tools/call" => tools_call(estado, store, id, peticion.params.as_ref()).await,
+        "tools/call" => {
+            tools_call(
+                estado,
+                store,
+                id,
+                peticion.params.as_ref(),
+                identidad.as_ref(),
+            )
+            .await
+        }
         "resources/list" => Despliegue::Respuesta(Respuesta::resultado(id, recursos(catalogo))),
         "resources/templates/list" => {
             Despliegue::Respuesta(Respuesta::resultado(id, plantillas_de_recursos()))
@@ -324,7 +342,78 @@ fn extensiones() -> Value {
 // Las tools.
 // ---------------------------------------------------------------------------
 
+/// La identidad de quien llama: la dice el transporte.
+///
+/// El Core no la inventa: la puerta —el Worker, el HTTP local, el stdio— la
+/// trae, y el Core aplica los permisos del actor que dice la sesion.
+///
+/// Dos formas:
+/// - `persona`: la persona que entro por el IdP. El id es el de Discord.
+/// - `agente`: el agente que entra por el service token. El id es el del
+///   cliente de Access.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identidad {
+    /// Quien llama: `persona` o `agente`.
+    pub actor: String,
+    /// La identidad: el id de Discord de la persona o el id del cliente.
+    pub id: String,
+}
+
+impl Identidad {
+    /// La identidad que dice un JSON: `{"actor": "persona", "id": "123456"}`.
+    ///
+    /// Es lo que pasa del transporte al Core: un texto, para que la puerta no
+    /// dependa del protocolo.
+    pub fn desde_json(texto: &str) -> Result<Identidad, String> {
+        let valor: Value =
+            serde_json::from_str(texto).map_err(|e| format!("la identidad no es JSON: {e}"))?;
+        let objeto = valor
+            .as_object()
+            .ok_or_else(|| "la identidad no es un objeto".to_string())?;
+        let actor = objeto
+            .get("actor")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|actor| !actor.is_empty())
+            .ok_or_else(|| "la identidad no dice quien llama".to_string())?;
+        let id = objeto
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "la identidad no dice el id".to_string())?;
+        Ok(Identidad {
+            actor: actor.to_string(),
+            id: id.trim().to_string(),
+        })
+    }
+
+    /// El actor del dominio: el rol y la identidad de quien llama.
+    ///
+    /// La persona es `persona`, con su id de Discord. El agente es el OAS:
+    /// el que consume el Core por MCP.
+    pub fn actor_dominio(&self) -> Result<tickets::Actor, String> {
+        let role = match self.actor.as_str() {
+            "persona" => "persona",
+            "agente" => "oas",
+            otro => return Err(format!("actor desconocido en la identidad: {otro}")),
+        };
+        let id = if self.id.is_empty() {
+            None
+        } else {
+            Some(self.id.clone())
+        };
+        if role == "persona" && id.is_none() {
+            return Err("la identidad de la persona necesita su id".to_string());
+        }
+        Ok(tickets::Actor {
+            role: role.to_string(),
+            id,
+            work_role: None,
+        })
+    }
+}
+
 /// El error de una tool: o son los argumentos, o es la regla del dominio.
+#[derive(Debug)]
 enum ErrorDeTool {
     /// Los argumentos no sirven: es un error de protocolo.
     Parametros(String),
@@ -359,7 +448,7 @@ struct Tool {
     /// El esquema de la entrada.
     esquema: fn() -> Value,
     /// El handler: la entrada es lo que dice el llamador.
-    handler: for<'a> fn(&'a Store, &'a Value) -> HandlerTool<'a>,
+    handler: for<'a> fn(&'a Store, &'a Value, Option<&'a Identidad>) -> HandlerTool<'a>,
 }
 
 /// Las tools del servidor.
@@ -496,6 +585,7 @@ async fn tools_call(
     store: &Store,
     id: Value,
     params: Option<&Value>,
+    identidad: Option<&Identidad>,
 ) -> Despliegue {
     let Some(params) = params else {
         return Despliegue::Respuesta(Respuesta::error(
@@ -514,7 +604,7 @@ async fn tools_call(
         .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
     // La aprobación tiene su propio camino: pregunta y espera.
     if nombre == "ticket.approve" {
-        return match pedir_aprobacion(estado, store, &argumentos, id.clone()).await {
+        return match pedir_aprobacion(estado, store, &argumentos, id.clone(), identidad).await {
             Ok(despliegue) => despliegue,
             Err(error) => Despliegue::Respuesta(respuesta_de_error(id, error)),
         };
@@ -529,7 +619,7 @@ async fn tools_call(
             format!("tool desconocida: {nombre}"),
         ));
     };
-    match (tool.handler)(store, &argumentos).await {
+    match (tool.handler)(store, &argumentos, identidad).await {
         Ok(valor) => Despliegue::Respuesta(Respuesta::resultado(id, resultado_de_tool(valor))),
         Err(ErrorDeTool::Parametros(mensaje)) => {
             Despliegue::Respuesta(Respuesta::error(id, ERROR_PARAMETROS_INVALIDOS, mensaje))
@@ -574,7 +664,13 @@ fn respuesta_de_error(id: Value, error: ErrorDeTool) -> Respuesta {
 ///
 /// La identidad la porta la sesión —Discord, el IdP, la CLI local—, no el
 /// agente: el Core aplica los permisos del actor que dice la sesión.
-fn actor_de(args: &Value) -> Result<tickets::Actor, ErrorDeTool> {
+///
+/// Si el transporte impone una identidad, manda ella: los argumentos de la
+/// llamada son el override local, no la puerta.
+fn actor_de(args: &Value, identidad: Option<&Identidad>) -> Result<tickets::Actor, ErrorDeTool> {
+    if let Some(identidad) = identidad {
+        return identidad.actor_dominio().map_err(param);
+    }
     let rol = opcional(args, "actor").unwrap_or_else(|| "oas".to_string());
     if !tickets::ACTORES.contains(&rol.as_str()) {
         return Err(param(format!(
@@ -872,7 +968,11 @@ fn esquema_de_consultar_memoria() -> Value {
 }
 
 /// Abre un ticket: el mismo camino que el CLI.
-fn ticket_open<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+fn ticket_open<'a>(
+    store: &'a Store,
+    args: &'a Value,
+    identidad: Option<&'a Identidad>,
+) -> HandlerTool<'a> {
     Box::pin(async move {
         let titulo = requerido(args, "title")?;
         let contrato = requerido(args, "contract")?;
@@ -908,7 +1008,7 @@ fn ticket_open<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
             return Err(param("el contrato está vacío"));
         }
 
-        let actor = actor_de(args)?;
+        let actor = actor_de(args, identidad)?;
         let ctx = tickets::Contexto::nuevo(store, actor.clone())
             .await
             .map_err(dominio)?;
@@ -979,7 +1079,11 @@ fn ticket_open<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
 }
 
 /// Valida un contrato: informa, no cambia nada.
-fn ticket_validate<'a>(_store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+fn ticket_validate<'a>(
+    _store: &'a Store,
+    args: &'a Value,
+    _identidad: Option<&'a Identidad>,
+) -> HandlerTool<'a> {
     Box::pin(async move {
         let contrato = requerido(args, "contract")?;
         let validacion = tickets::validar_contrato(&contrato);
@@ -991,11 +1095,15 @@ fn ticket_validate<'a>(_store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
 }
 
 /// Mueve un ticket: el mismo camino que el CLI.
-fn ticket_transition<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+fn ticket_transition<'a>(
+    store: &'a Store,
+    args: &'a Value,
+    identidad: Option<&'a Identidad>,
+) -> HandlerTool<'a> {
     Box::pin(async move {
         let id = requerido(args, "id")?;
         let destino = requerido(args, "to")?;
-        let actor = actor_de(args)?;
+        let actor = actor_de(args, identidad)?;
         let ctx = tickets::Contexto::nuevo(store, actor.clone())
             .await
             .map_err(dominio)?;
@@ -1030,7 +1138,11 @@ fn ticket_transition<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
 ///
 /// El camino sin sesión no puede sostener la ida y vuelta de la elicitation:
 /// la aprobación va por el transporte que la sostiene. Nunca se aprueba sola.
-fn ticket_approve<'a>(_store: &'a Store, _args: &'a Value) -> HandlerTool<'a> {
+fn ticket_approve<'a>(
+    _store: &'a Store,
+    _args: &'a Value,
+    _identidad: Option<&'a Identidad>,
+) -> HandlerTool<'a> {
     Box::pin(async move {
         Err(dominio(
             "la aprobación se pide por elicitation: este transporte no la puede sostener",
@@ -1039,11 +1151,15 @@ fn ticket_approve<'a>(_store: &'a Store, _args: &'a Value) -> HandlerTool<'a> {
 }
 
 /// Comenta un ticket: el mismo camino que el CLI.
-fn ticket_comment<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+fn ticket_comment<'a>(
+    store: &'a Store,
+    args: &'a Value,
+    identidad: Option<&'a Identidad>,
+) -> HandlerTool<'a> {
     Box::pin(async move {
         let id = requerido(args, "id")?;
         let nota = requerido(args, "note")?;
-        let actor = actor_de(args)?;
+        let actor = actor_de(args, identidad)?;
         let ctx = tickets::Contexto::nuevo(store, actor.clone())
             .await
             .map_err(dominio)?;
@@ -1064,9 +1180,13 @@ fn ticket_comment<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
 }
 
 /// Lista los tickets: los mismos filtros del CLI.
-fn ticket_search<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+fn ticket_search<'a>(
+    store: &'a Store,
+    args: &'a Value,
+    identidad: Option<&'a Identidad>,
+) -> HandlerTool<'a> {
     Box::pin(async move {
-        let actor = actor_de(args)?;
+        let actor = actor_de(args, identidad)?;
         let ctx = tickets::Contexto::nuevo(store, actor)
             .await
             .map_err(dominio)?;
@@ -1114,7 +1234,11 @@ fn ticket_de_json(ticket: &tickets::Ticket) -> Value {
 }
 
 /// Busca en el roster: una persona, un proyecto o un equipo.
-fn people_resolve<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+fn people_resolve<'a>(
+    store: &'a Store,
+    args: &'a Value,
+    _identidad: Option<&'a Identidad>,
+) -> HandlerTool<'a> {
     Box::pin(async move {
         let texto = requerido(args, "query")?;
         let buscada = texto.to_lowercase();
@@ -1177,12 +1301,16 @@ fn people_resolve<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
 }
 
 /// Registra a una persona: el mismo camino que el CLI.
-fn person_upsert<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+fn person_upsert<'a>(
+    store: &'a Store,
+    args: &'a Value,
+    identidad: Option<&'a Identidad>,
+) -> HandlerTool<'a> {
     Box::pin(async move {
         let id = requerido(args, "id")?;
         let nombre = requerido(args, "name")?;
         let rol = requerido(args, "role")?;
-        let actor = actor_de(args)?;
+        let actor = actor_de(args, identidad)?;
         let ctx = tickets::Contexto::nuevo(store, actor)
             .await
             .map_err(dominio)?;
@@ -1206,11 +1334,15 @@ fn person_upsert<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
 }
 
 /// Registra un proyecto: el mismo camino que el CLI.
-fn project_upsert<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+fn project_upsert<'a>(
+    store: &'a Store,
+    args: &'a Value,
+    identidad: Option<&'a Identidad>,
+) -> HandlerTool<'a> {
     Box::pin(async move {
         let id = requerido(args, "id")?;
         let nombre = requerido(args, "name")?;
-        let actor = actor_de(args)?;
+        let actor = actor_de(args, identidad)?;
         let ctx = tickets::Contexto::nuevo(store, actor)
             .await
             .map_err(dominio)?;
@@ -1232,12 +1364,16 @@ fn project_upsert<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
 }
 
 /// Agrega o saca a una persona de un proyecto.
-fn project_member<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+fn project_member<'a>(
+    store: &'a Store,
+    args: &'a Value,
+    identidad: Option<&'a Identidad>,
+) -> HandlerTool<'a> {
     Box::pin(async move {
         let proyecto = requerido(args, "project")?;
         let persona = requerido(args, "person")?;
         let quitar = args.get("remove").and_then(Value::as_bool).unwrap_or(false);
-        let actor = actor_de(args)?;
+        let actor = actor_de(args, identidad)?;
         let ctx = tickets::Contexto::nuevo(store, actor)
             .await
             .map_err(dominio)?;
@@ -1254,11 +1390,15 @@ fn project_member<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
 }
 
 /// Registra un equipo: el mismo camino que el CLI.
-fn team_upsert<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+fn team_upsert<'a>(
+    store: &'a Store,
+    args: &'a Value,
+    identidad: Option<&'a Identidad>,
+) -> HandlerTool<'a> {
     Box::pin(async move {
         let id = requerido(args, "id")?;
         let nombre = requerido(args, "name")?;
-        let actor = actor_de(args)?;
+        let actor = actor_de(args, identidad)?;
         let ctx = tickets::Contexto::nuevo(store, actor)
             .await
             .map_err(dominio)?;
@@ -1273,12 +1413,16 @@ fn team_upsert<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
 }
 
 /// Agrega o saca a una persona de un equipo.
-fn team_member<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+fn team_member<'a>(
+    store: &'a Store,
+    args: &'a Value,
+    identidad: Option<&'a Identidad>,
+) -> HandlerTool<'a> {
     Box::pin(async move {
         let equipo = requerido(args, "team")?;
         let persona = requerido(args, "person")?;
         let quitar = args.get("remove").and_then(Value::as_bool).unwrap_or(false);
-        let actor = actor_de(args)?;
+        let actor = actor_de(args, identidad)?;
         let ctx = tickets::Contexto::nuevo(store, actor)
             .await
             .map_err(dominio)?;
@@ -1295,11 +1439,15 @@ fn team_member<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
 }
 
 /// Ingiere un documento: el mismo camino que el CLI.
-fn knowledge_ingest<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+fn knowledge_ingest<'a>(
+    store: &'a Store,
+    args: &'a Value,
+    identidad: Option<&'a Identidad>,
+) -> HandlerTool<'a> {
     Box::pin(async move {
         let ruta = requerido(args, "path")?;
         let resumen = requerido(args, "summary")?;
-        let actor = actor_de(args)?;
+        let actor = actor_de(args, identidad)?;
         let ctx = tickets::Contexto::nuevo(store, actor.clone())
             .await
             .map_err(dominio)?;
@@ -1388,10 +1536,14 @@ fn knowledge_ingest<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
 }
 
 /// Busca documentos: por texto y por similitud.
-fn knowledge_query<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+fn knowledge_query<'a>(
+    store: &'a Store,
+    args: &'a Value,
+    identidad: Option<&'a Identidad>,
+) -> HandlerTool<'a> {
     Box::pin(async move {
         let consulta = requerido(args, "query")?;
-        let actor = actor_de(args)?;
+        let actor = actor_de(args, identidad)?;
         let ctx = tickets::Contexto::nuevo(store, actor)
             .await
             .map_err(dominio)?;
@@ -1440,11 +1592,15 @@ fn knowledge_query<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
 }
 
 /// Trae un documento: el vigente o una versión.
-fn knowledge_get<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+fn knowledge_get<'a>(
+    store: &'a Store,
+    args: &'a Value,
+    identidad: Option<&'a Identidad>,
+) -> HandlerTool<'a> {
     Box::pin(async move {
         let id = requerido(args, "id")?;
         let version = args.get("version").and_then(Value::as_i64);
-        let actor = actor_de(args)?;
+        let actor = actor_de(args, identidad)?;
         let ctx = tickets::Contexto::nuevo(store, actor)
             .await
             .map_err(dominio)?;
@@ -1492,10 +1648,14 @@ fn knowledge_get<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
 }
 
 /// Trae un documento como HTML con el theme.
-fn knowledge_render<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+fn knowledge_render<'a>(
+    store: &'a Store,
+    args: &'a Value,
+    identidad: Option<&'a Identidad>,
+) -> HandlerTool<'a> {
     Box::pin(async move {
         let id = requerido(args, "id")?;
-        let actor = actor_de(args)?;
+        let actor = actor_de(args, identidad)?;
         let ctx = tickets::Contexto::nuevo(store, actor)
             .await
             .map_err(dominio)?;
@@ -1524,8 +1684,15 @@ fn knowledge_render<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
 ///
 /// Los proyectos los deriva el Core de quien llama: el cliente pide, el Core
 /// decide.
-async fn sesion_de(store: &Store, args: &Value) -> Result<memoria::Sesion, ErrorDeTool> {
-    let actor = actor_de(args)?;
+///
+/// La identidad la impone el transporte: si la hay, arma la sesion con ella
+/// y los argumentos de la llamada no mandan.
+async fn sesion_de(
+    store: &Store,
+    args: &Value,
+    identidad: Option<&Identidad>,
+) -> Result<memoria::Sesion, ErrorDeTool> {
+    let actor = actor_de(args, identidad)?;
     memoria::Sesion::de_actor(store, &actor)
         .await
         .map_err(dominio)
@@ -1575,9 +1742,13 @@ fn repo_de_memoria(config: &crate::config::Configuracion) -> Result<memoria::Rep
 ///
 /// El Core baja el archivo, filtra por los proyectos de quien llama y busca
 /// por texto. La respuesta dice de donde salio: el repo y la rama.
-fn memory_query<'a>(store: &'a Store, args: &'a Value) -> HandlerTool<'a> {
+fn memory_query<'a>(
+    store: &'a Store,
+    args: &'a Value,
+    identidad: Option<&'a Identidad>,
+) -> HandlerTool<'a> {
     Box::pin(async move {
-        let sesion = sesion_de(store, args).await?;
+        let sesion = sesion_de(store, args, identidad).await?;
         let kind = opcional(args, "kind");
         if let Some(kind) = &kind {
             if !memoria::KINDS.contains(&kind.as_str()) {
@@ -1731,6 +1902,7 @@ async fn pedir_aprobacion(
     store: &Store,
     args: &Value,
     llamada_id: Value,
+    identidad: Option<&Identidad>,
 ) -> Result<Despliegue, ErrorDeTool> {
     // El cliente tiene que poder responder: si no, no hay aprobación.
     if !estado.cliente.elicitation {
@@ -1739,7 +1911,7 @@ async fn pedir_aprobacion(
         ));
     }
     let id = requerido(args, "id")?;
-    let actor = actor_de(args)?;
+    let actor = actor_de(args, identidad)?;
     if actor.role != "oas" {
         return Err(dominio("pedir la aprobación es del OAS"));
     }
@@ -2481,7 +2653,7 @@ mod tests {
             params: Some(params),
             meta: None,
         };
-        despachar(store, catalogo, &peticion).await
+        despachar(store, catalogo, &peticion, None).await
     }
 
     /// El resultado de una llamada, o el panic del test.
@@ -2689,7 +2861,7 @@ mod tests {
                 params: None,
                 meta: None,
             };
-            let respuesta = despachar(&base.store, &catalogo, &peticion).await;
+            let respuesta = despachar(&base.store, &catalogo, &peticion, None).await;
             assert!(!respuesta.hay_respuesta());
         })
     }
@@ -4104,7 +4276,7 @@ mod tests {
             params: Some(params),
             meta: None,
         };
-        despachar_con_estado(estado, store, catalogo, &peticion).await
+        despachar_con_estado(estado, store, catalogo, &peticion, None).await
     }
 
     /// El cliente declara que puede responder una elicitation.
@@ -4413,6 +4585,134 @@ mod tests {
                 assert!(!intento.ts.is_empty());
                 assert!(intento.note.contains("decline"), "{}", intento.note);
             })
+        })
+    }
+
+    /// La identidad de una persona del roster.
+    fn identidad(id: &str) -> Identidad {
+        Identidad {
+            actor: "persona".to_string(),
+            id: id.to_string(),
+        }
+    }
+
+    /// Llama a una tool con la identidad que impone el transporte.
+    async fn tool_con_identidad(
+        store: &Store,
+        catalogo: &Catalogo,
+        nombre: &str,
+        argumentos: Value,
+        identidad: Option<&Identidad>,
+    ) -> Value {
+        let peticion = Peticion {
+            id: Some(Value::from(1)),
+            method: "tools/call".to_string(),
+            params: Some(json!({"name": nombre, "arguments": argumentos})),
+            meta: None,
+        };
+        let respuesta = despachar(store, catalogo, &peticion, identidad.cloned()).await;
+        let valor = resultado(&respuesta);
+        assert_eq!(
+            valor.get("isError").and_then(Value::as_bool),
+            Some(false),
+            "{valor}"
+        );
+        valor
+            .get("structuredContent")
+            .cloned()
+            .expect("la tool no devuelve structuredContent")
+    }
+
+    /// La identidad del transporte manda sobre los argumentos de la llamada.
+    #[test]
+    fn la_identidad_del_transporte_manda_sobre_los_argumentos() {
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("identidad").await;
+            let catalogo = Catalogo::embebido();
+            roster(&base.store).await;
+            // Bruno no esta en ningun proyecto.
+            ticket_store::upsert_persona(&base.store, "222", "Bruno", "developer", None)
+                .await
+                .expect("no se pudo escribir la persona");
+            ticket_de_codigo(&base.store, &catalogo).await;
+
+            // Ana (la PO de Alfa) ve el ticket, aunque los argumentos digan
+            // Bruno: la identidad la impone el transporte.
+            let valor = tool_con_identidad(
+                &base.store,
+                &catalogo,
+                "ticket.search",
+                json!({"actor": "persona", "as": "222"}),
+                Some(&identidad("111")),
+            )
+            .await;
+            let tickets = valor
+                .get("tickets")
+                .and_then(Value::as_array)
+                .expect("la lista");
+            assert_eq!(tickets.len(), 1, "{valor}");
+
+            // Y Bruno no lo ve, aunque los argumentos digan Ana.
+            let valor = tool_con_identidad(
+                &base.store,
+                &catalogo,
+                "ticket.search",
+                json!({"actor": "persona", "as": "111"}),
+                Some(&identidad("222")),
+            )
+            .await;
+            let tickets = valor
+                .get("tickets")
+                .and_then(Value::as_array)
+                .expect("la lista");
+            assert!(tickets.is_empty(), "{valor}");
+        })
+    }
+
+    /// La identidad se lee del JSON que trae el transporte.
+    #[test]
+    fn la_identidad_se_lee_del_json() {
+        let identidad = Identidad::desde_json(r#"{"actor":"persona","id":"123456"}"#)
+            .expect("la identidad de la persona");
+        assert_eq!(identidad.actor, "persona");
+        assert_eq!(identidad.id, "123456");
+        let actor = identidad.actor_dominio().expect("el actor");
+        assert_eq!(actor.role, "persona");
+        assert_eq!(actor.id.as_deref(), Some("123456"));
+
+        // El agente: el rol del OAS, con su id de cliente.
+        let identidad = Identidad::desde_json(r#"{"actor":"agente","id":"abc.def"}"#)
+            .expect("la identidad del agente");
+        let actor = identidad.actor_dominio().expect("el actor");
+        assert_eq!(actor.role, "oas");
+        assert_eq!(actor.id.as_deref(), Some("abc.def"));
+
+        // Lo que no se puede leer, se dice: la identidad no se inventa.
+        assert!(Identidad::desde_json("no es json").is_err());
+        assert!(Identidad::desde_json(r#"{"id":"123"}"#).is_err());
+        assert!(Identidad::desde_json(r#"{"actor":"persona"}"#).is_err());
+        // Y una persona sin id no tiene actor.
+        let identidad =
+            Identidad::desde_json(r#"{"actor":"persona","id":""}"#).expect("la identidad");
+        assert!(identidad.actor_dominio().is_err());
+    }
+
+    /// La sesion de la llamada se arma con la identidad del transporte.
+    #[test]
+    fn la_sesion_se_arma_con_la_identidad_del_transporte() {
+        crate::bloquear(async {
+            let base = BaseTemporal::nueva("sesion").await;
+            roster(&base.store).await;
+            let sesion = sesion_de(
+                &base.store,
+                &json!({"actor": "persona", "as": "222"}),
+                Some(&identidad("111")),
+            )
+            .await
+            .expect("la sesion");
+            assert_eq!(sesion.rol, "persona");
+            assert_eq!(sesion.identidad, "111");
+            assert_eq!(sesion.proyectos, vec!["alpha".to_string()]);
         })
     }
 
